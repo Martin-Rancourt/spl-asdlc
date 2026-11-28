@@ -430,16 +430,14 @@ jobs:
               refuse "$FORCE_VERSION already has a cycle ($first): finish or abandon it before patching $production."
             fi
             branch="${BRANCH_PREFIX}$(date -u +%Y-%m-%d-%H-%M)-utc"
-            for name in "${names[@]}"; do
+            # No cycle in flight leaves names empty: bash 3.2 (macOS) reads
+            # an empty "${names[@]}" as unbound under set -u.
+            for name in ${names[@]+"${names[@]}"}; do
               if [ "$name" = "$branch" ]; then
                 refuse "$branch is already in flight (a cycle opened this minute): dispatch the patch again in a minute."
               fi
             done
             git checkout --quiet -B "$branch" "refs/tags/$production^{commit}"
-            # Some Git/platform combinations can leave the new branch on the
-            # previously checked-out commit. The patch must answer only for
-            # the published tag, so make that starting point explicit.
-            git reset --hard --quiet "refs/tags/$production^{commit}"
             head="$(git rev-parse HEAD)"
             echo "production=$production" >> "$out"
           else
@@ -514,10 +512,6 @@ jobs:
           if ! git fetch --quiet --no-tags origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"; then
             refuse "Could not read origin/$DEFAULT_BRANCH: whether each PR is merged into it cannot be known."
           fi
-          # Fetching the default branch must not change the patch's starting
-          # point. Reassert it before ancestry checks and cherry-picks; this
-          # also makes every metadata refusal leave the published tag intact.
-          git reset --hard --quiet "refs/tags/$PRODUCTION^{commit}"
           git rev-list --reverse --topo-order "refs/remotes/origin/$DEFAULT_BRANCH" > "$work/order"
           : > "$work/picks"
           IFS=, read -ra numbers <<< "$PULLS"
