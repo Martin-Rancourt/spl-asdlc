@@ -731,3 +731,22 @@ fn a_request_no_later_comment_of_the_round_withdrew_still_stands() {
         "a reviewer outside the approvers is judged as spec 04 §6 says, not here"
     );
 }
+
+#[test]
+fn only_a_merge_into_the_default_or_a_release_branch_counts() {
+    assert!(merge_counts("main", "main", "release/"));
+    assert!(merge_counts(
+        "release/2026-11-29-12-35-utc",
+        "main",
+        "release/"
+    ));
+    assert!(merge_counts("trunk", "trunk", "release/"));
+    assert!(!merge_counts("scratch-x", "main", "release/"));
+    assert!(!merge_counts("feat/change-9", "main", "release/"));
+    assert!(!merge_counts("", "main", "release/"));
+    assert!(!merge_counts("releases", "main", "release/"));
+    assert!(
+        !merge_counts("main", "trunk", ""),
+        "an empty prefix is no release branch"
+    );
+}

@@ -1481,6 +1481,19 @@ pub fn after_merge(
     open: &OpenPrs,
 ) {
     let object = format!("pr#{} {}", pr.number, ticket.key);
+    // A merge into a branch no review guards records nothing and moves
+    // nothing (spec 04 §10), whoever merged it.
+    match t.github.default_branch(&t.repo) {
+        Ok(default) => {
+            if !review::merge_counts(&pr.base_ref, &default, t.config.release_machinery()) {
+                return;
+            }
+        }
+        Err(e) => {
+            t.unreadable(report, &object, format!("the default branch: {e}"));
+            return;
+        }
+    }
     let mut state = ticket.state.status;
     let mut next = "none — its state is left alone.".to_string();
     if matches!(

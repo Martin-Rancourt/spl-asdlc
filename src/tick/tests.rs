@@ -1515,6 +1515,70 @@ fn a_pr_merged_outside_the_bridge_is_swept_once() {
     assert_eq!(w.tracker.writes().len(), after, "once");
 }
 
+/// A PR merged outside the bridge into `base`, for ABC-9 at In Review with
+/// every box checked, then swept by one tick.
+fn swept_merge_into(base: &str) -> World {
+    let w = World::new();
+    let mut pr = pull_request(9);
+    pr.state = PrState::Merged;
+    pr.base_ref = base.into();
+    pr.merged_at = crate::github::Timestamp::parse("2026-10-05T10:00:00Z");
+    pr.merged_by = Some(Actor {
+        login: "someone-login".into(),
+        is_bot: false,
+    });
+    w.ticket("ABC-9", Status::InReview, &pr);
+    check_every_box(&w, "ABC-9");
+    w.github
+        .state
+        .borrow_mut()
+        .merged_pulls
+        .insert(repo(), Ok(vec![pr]));
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    w
+}
+
+#[test]
+fn a_pr_merged_into_a_branch_no_review_guards_moves_no_ticket_and_leaves_no_merge_record() {
+    // An agent with push merges a PR named after the ticket into a branch it
+    // created: no review saw it, so it counts for nothing (spec 04 §10).
+    let w = swept_merge_into("scratch-x");
+    assert_eq!(w.tracker.item("ABC-9").state.status, Some(Status::InReview));
+    let comments = w.tracker.comments("ABC-9").unwrap();
+    assert!(
+        comments
+            .iter()
+            .all(|c| !c.body.lines().any(|l| l.starts_with("merged_pr: "))),
+        "no merge record: {comments:?}"
+    );
+}
+
+#[test]
+fn the_merge_record_names_the_default_or_release_branch_the_pr_was_merged_into() {
+    for base in ["main", "release/2026-10-05-10-00-utc"] {
+        let w = swept_merge_into(base);
+        assert_eq!(
+            w.tracker.item("ABC-9").state.status,
+            Some(Status::ToDeploy),
+            "{base}"
+        );
+        let comments = w.tracker.comments("ABC-9").unwrap();
+        let record = comments
+            .iter()
+            .find(|c| c.body.lines().any(|l| l.starts_with("merged_pr: ")))
+            .unwrap_or_else(|| panic!("a merge record for {base}: {comments:?}"));
+        assert!(
+            record
+                .body
+                .lines()
+                .any(|l| l == format!("merged_into: {base}")),
+            "{}",
+            record.body
+        );
+    }
+}
+
 #[test]
 fn a_task_named_by_a_pr_merged_outside_the_bridge_is_made_a_ticket_then_swept() {
     // ASDLC-JA74: To Deploy is a ticket's status, never a task's.

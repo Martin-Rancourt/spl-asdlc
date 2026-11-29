@@ -269,12 +269,23 @@ fn merged(t: &Tick, log: &mut ActionLog, report: &mut Report, open: &OpenPrs) {
         }
     };
     let branch_prefix = t.config.release_machinery();
+    // Only a merge into the default branch or a release branch counts
+    // (spec 04 §10): the others are left alone, ticket and record.
+    let default = match t.github.default_branch(&t.repo) {
+        Ok(b) => b,
+        Err(e) => {
+            t.unreadable(report, "merged PRs", format!("the default branch: {e}"));
+            return;
+        }
+    };
     for pr in prs {
         if !t.in_time() {
             report.out_of_time = true;
             return;
         }
-        if review::excluded_from_merge_pass(&pr, branch_prefix).is_some() {
+        if review::excluded_from_merge_pass(&pr, branch_prefix).is_some()
+            || !review::merge_counts(&pr.base_ref, &default, branch_prefix)
+        {
             continue;
         }
         let object = format!("pr#{}", pr.number);

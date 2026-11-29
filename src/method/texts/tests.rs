@@ -649,7 +649,9 @@ fn a_merge_is_said_once_with_its_machine_fields() {
         "In Progress",
         "its implementer resumes.",
     );
-    assert!(c.contains("merged_pr: https://github.com/example-org/acme/pull/9"));
+    assert!(
+        c.contains("merged_pr: https://github.com/example-org/acme/pull/9\nmerged_into: main\n")
+    );
     assert!(c.contains("merged_by: bridge\n"));
     assert!(c.contains("state: In Progress\nnext: its implementer resumes."));
     let outside = merged_comment("u", "main", &MergedBy::Outside("someone"), "To Deploy", "x");
