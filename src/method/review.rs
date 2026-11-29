@@ -323,6 +323,67 @@ pub fn changes_requested_at_head(pr: &PullRequest, approvers: &[String]) -> Opti
     })
 }
 
+/// The approvers whose request for changes an angle review of their own
+/// withdrew (spec 04 §6), as GitHub spelt them: the login's latest stateful
+/// review asks for changes on an older head than `head_sha`, and a
+/// `COMMENTED` review it submitted after that request names one of
+/// `angle_keys`, the angle sub-items of the PR's current round. An angle
+/// comments when it finds no blocker (`docs/agents/review-pr.md` step 6), so
+/// that review is the login's current word; GitHub keeps the request standing
+/// all the same, as a `COMMENTED` review never clears it. A request at the
+/// head is never withdrawn: it is the implementer's turn.
+pub fn withdrawn_requests<'a>(
+    reviews: &'a [Review],
+    approvers: &[String],
+    head_sha: &str,
+    angle_keys: &[String],
+) -> Vec<&'a str> {
+    if angle_keys.is_empty() {
+        return Vec::new();
+    }
+    latest_stateful(reviews)
+        .into_iter()
+        .filter(|r| {
+            r.state.eq_ignore_ascii_case("CHANGES_REQUESTED")
+                && r.commit_sha.as_deref() != Some(head_sha)
+        })
+        .filter_map(|r| {
+            let login = r.author.as_deref()?;
+            if !approvers.iter().any(|a| same_login(a, login)) {
+                return None;
+            }
+            let at = reviews.iter().position(|o| std::ptr::eq(o, r))?;
+            let key = login_key(login);
+            reviews[at + 1..]
+                .iter()
+                .any(|o| {
+                    o.state.eq_ignore_ascii_case("COMMENTED")
+                        && o.author.as_deref().is_some_and(|a| login_key(a) == key)
+                        && angle_keys.iter().any(|k| names_key(&o.body, k))
+                })
+                .then_some(login)
+        })
+        .collect()
+}
+
+/// Whether `text` names the item `key`, without regard to case, the key not
+/// part of a longer word or id (`ABC-1` is not named by `ABC-12`).
+fn names_key(text: &str, key: &str) -> bool {
+    let key = key.trim();
+    if key.is_empty() {
+        return false;
+    }
+    let hay = text.to_ascii_lowercase();
+    let needle = key.to_ascii_lowercase();
+    let bytes = hay.as_bytes();
+    let word = |i: usize| bytes.get(i).is_some_and(|b| b.is_ascii_alphanumeric());
+    hay.match_indices(&needle).any(|(at, m)| {
+        (at == 0 || !word(at - 1))
+            && !word(at + m.len())
+            && !(bytes.get(at + m.len()) == Some(&b'-') && word(at + m.len() + 1))
+    })
+}
+
 /// A request for changes standing from a reviewer outside the approvers
 /// (an angle's reviewer, a passer-by): GitHub keeps it blocking the merge,
 /// whatever the head, until it is dismissed or its author reviews again.

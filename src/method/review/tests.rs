@@ -644,3 +644,90 @@ fn the_requests_for_changes_standing_besides_the_approvers_are_told_app_or_perso
         "an App of a person approver's name is not that approver"
     );
 }
+
+// ---- spec 04 §6: an angle's later no-blocker review withdraws its request ----
+
+fn commented(login: &str, sha: &str, body: &str) -> Review {
+    Review {
+        body: body.into(),
+        ..review(login, "COMMENTED", sha)
+    }
+}
+
+#[test]
+fn a_later_comment_naming_a_sub_item_of_the_round_withdraws_an_older_request() {
+    let angle = bot("angle-app");
+    let approvers = [angle.clone(), "coord".to_string()];
+    let keys = s(&["ABC-K7QF"]);
+    let reviews = [
+        review(&angle, "CHANGES_REQUESTED", "h1"),
+        review(&angle, "CHANGES_REQUESTED", "h2"),
+        commented(
+            &bot("Angle-App"),
+            "h3",
+            "No blocker. Reviewed for abc-k7qf.",
+        ),
+    ];
+    assert_eq!(
+        withdrawn_requests(&reviews, &approvers, "h4", &keys),
+        vec![angle.as_str()]
+    );
+    // The login then counts no more among the approvers: no request stands.
+    assert_eq!(approval(&reviews, &s(&["coord"]), "h4"), Approval::Missing);
+}
+
+#[test]
+fn a_request_no_later_comment_of_the_round_withdrew_still_stands() {
+    let angle = bot("angle-app");
+    let approvers = [angle.clone()];
+    let keys = s(&["ABC-K7QF"]);
+    let request = || review(&angle, "CHANGES_REQUESTED", "h2");
+    for (case, reviews, head) in [
+        ("no later review", vec![request()], "h4"),
+        (
+            "a comment before the request",
+            vec![commented(&angle, "h1", "Reviewed for ABC-K7QF."), request()],
+            "h4",
+        ),
+        (
+            "a comment naming another item",
+            vec![
+                request(),
+                commented(&angle, "h3", "Reviewed for ABC-K7QF2."),
+            ],
+            "h4",
+        ),
+        (
+            "a comment naming no item",
+            vec![request(), commented(&angle, "h3", "No blocker.")],
+            "h4",
+        ),
+        (
+            "another login's comment",
+            vec![
+                request(),
+                commented("passer-by", "h3", "Reviewed for ABC-K7QF."),
+            ],
+            "h4",
+        ),
+        (
+            "a request at the head",
+            vec![request(), commented(&angle, "h2", "Reviewed for ABC-K7QF.")],
+            "h2",
+        ),
+    ] {
+        assert!(
+            withdrawn_requests(&reviews, &approvers, head, &keys).is_empty(),
+            "{case}"
+        );
+    }
+    let reviews = [request(), commented(&angle, "h3", "Reviewed for ABC-K7QF.")];
+    assert!(
+        withdrawn_requests(&reviews, &approvers, "h4", &[]).is_empty(),
+        "no round, nothing withdrawn"
+    );
+    assert!(
+        withdrawn_requests(&reviews, &s(&["coord"]), "h4", &keys).is_empty(),
+        "a reviewer outside the approvers is judged as spec 04 §6 says, not here"
+    );
+}

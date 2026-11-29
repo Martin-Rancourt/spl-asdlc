@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use crate::action_log::ActionLog;
-use crate::github::{PrState, PullRequest, RequiredChecks};
+use crate::github::{PrState, PullRequest, RequiredChecks, same_login};
 use crate::method::business_rules;
 use crate::method::checks::{self, CheckState};
 use crate::method::contract;
@@ -30,7 +30,7 @@ use crate::method::review::{self, Approval, BranchState, ReviewFacts};
 use crate::method::texts::{self, BridgeItem, protocol};
 use crate::method::ticket_state::{self, Facts, OpenPr};
 use crate::method::vocabulary::{Status, TICKETLESS_LABEL, angle_label};
-use crate::tracker::{Item, ItemKind, NewItem, RelationKind};
+use crate::tracker::{Comment, Item, ItemKind, NewItem, RelationKind};
 
 use super::identity;
 use super::link::{self, Linked};
@@ -925,7 +925,15 @@ fn one(
     }
 
     // ---- In Review: changes requested, or the merge ----
-    let approval = review::pr_approval(&pr, &t.config.review.coordinators);
+    let coordinators = counted_coordinators(
+        t,
+        report,
+        &object,
+        &pr,
+        &ticket.key,
+        read_children.as_deref(),
+    )?;
+    let approval = review::pr_approval(&pr, &coordinators);
     if let Approval::ChangesRequested { by } = &approval {
         if changes_at_head.is_none() {
             t.wait(
@@ -957,7 +965,7 @@ fn one(
                 && plan.holds.is_empty()
                 && review::unresolved_threads(&pr) == Some(0)
                 && branch == BranchState::Current
-                && superseded(&pr, &t.config.review.coordinators).is_ok()
+                && superseded(&pr, &coordinators).is_ok()
             {
                 approval_notice(t, log, report, &pr, read_children.as_deref().unwrap_or(&[]));
             }
@@ -968,7 +976,7 @@ fn one(
     // Another reviewer's standing request for changes: a person's holds the
     // PR; an App's is superseded by the approval at the head and dismissed
     // at the merge (spec 04 §6).
-    let dismiss = match superseded(&pr, &t.config.review.coordinators) {
+    let dismiss = match superseded(&pr, &coordinators) {
         Ok(d) => d,
         Err(why) => {
             t.wait(report, &pr, why);
@@ -2373,6 +2381,113 @@ fn angles_open(children: &[Item], pr: &PullRequest) -> Vec<String> {
         .collect()
 }
 
+/// Of the PR's round `scopes`, the round opened last: its round comment is
+/// the latest of the PR's the bridge wrote on the ticket.
+fn latest_round<'a>(
+    comments: &[Comment],
+    pr: &PullRequest,
+    scopes: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let prefix = format!("{}@", pr.url);
+    scopes
+        .filter_map(|scope| {
+            let head = scope.strip_prefix(&prefix)?;
+            let marker = texts::marker("review-round", &[("pr", &pr.url), ("head", head)]);
+            comments
+                .iter()
+                .rposition(|x| x.by_bridge && texts::has_marker(&x.body, &marker))
+                .map(|at| (at, scope))
+        })
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, scope)| scope)
+}
+
+/// The keys of the angle sub-items of the PR's current review round: the
+/// round at its head when it has one, else the round opened last
+/// ([`latest_round`]).
+fn current_round_angles(
+    t: &Tick,
+    ticket: &str,
+    children: &[Item],
+    pr: &PullRequest,
+) -> Result<Vec<String>, String> {
+    let prefix = format!("{}@", pr.url);
+    let angles: Vec<(&Item, String)> = children
+        .iter()
+        .filter_map(
+            |c| match texts::bridge_item(&c.description, c.parent.as_deref()) {
+                Some(BridgeItem::Angle { scope, .. }) if scope.starts_with(&prefix) => {
+                    Some((c, scope))
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    if angles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let at_head = texts::round_scope(&pr.url, &pr.head_sha);
+    let scope = if angles.iter().any(|(_, s)| *s == at_head) {
+        at_head
+    } else {
+        let comments = t
+            .tracker
+            .comments(ticket)
+            .map_err(|e| format!("the ticket's comments: {e}"))?;
+        match latest_round(&comments, pr, angles.iter().map(|(_, s)| s.as_str())) {
+            Some(scope) => scope.to_string(),
+            None => return Ok(Vec::new()),
+        }
+    };
+    Ok(angles
+        .into_iter()
+        .filter(|(_, s)| *s == scope)
+        .map(|(c, _)| c.key.clone())
+        .collect())
+}
+
+/// The coordinators whose word counts on this PR In Review: all of them,
+/// but a login whose request for changes on an older head its own angle
+/// review of the current round withdrew since ([`review::withdrawn_requests`]).
+/// That request is then judged as any reviewer's beside the coordinators
+/// (spec 04 §6): an App's is dismissed under the approval at the head, a
+/// person's holds the PR. `None` when the round could not be read.
+fn counted_coordinators(
+    t: &Tick,
+    report: &mut Report,
+    object: &str,
+    pr: &PullRequest,
+    ticket: &str,
+    children: Option<&[Item]>,
+) -> Option<Vec<String>> {
+    let coordinators = &t.config.review.coordinators;
+    let older = review::latest_stateful(&pr.reviews).into_iter().any(|r| {
+        r.state.eq_ignore_ascii_case("CHANGES_REQUESTED")
+            && r.commit_sha.as_deref() != Some(pr.head_sha.as_str())
+            && r.author
+                .as_deref()
+                .is_some_and(|l| coordinators.iter().any(|c| same_login(c, l)))
+    });
+    let Some(children) = children.filter(|_| older) else {
+        return Some(coordinators.clone());
+    };
+    let keys = match current_round_angles(t, ticket, children, pr) {
+        Ok(keys) => keys,
+        Err(e) => {
+            t.unreadable(report, object, e);
+            return None;
+        }
+    };
+    let withdrawn = review::withdrawn_requests(&pr.reviews, coordinators, &pr.head_sha, &keys);
+    Some(
+        coordinators
+            .iter()
+            .filter(|c| !withdrawn.iter().any(|w| same_login(c, w)))
+            .cloned()
+            .collect(),
+    )
+}
+
 /// The PR's current round consolidation item served again (ASDLC-WMTX):
 /// its coordinator closes it once the approval is submitted, so a PR still
 /// waiting on an approval at its head (the head moved since, or none was
@@ -2410,19 +2525,8 @@ fn reopen_consolidation(
             return;
         }
     };
-    // The round opened last: its round comment is the latest of the PR's.
-    let latest = ours
-        .iter()
-        .filter_map(|(c, scope)| {
-            let head = &scope[prefix.len()..];
-            let marker = texts::marker("review-round", &[("pr", &pr.url), ("head", head)]);
-            comments
-                .iter()
-                .rposition(|x| x.by_bridge && texts::has_marker(&x.body, &marker))
-                .map(|at| (at, *c))
-        })
-        .max_by_key(|(at, _)| *at)
-        .map(|(_, c)| c);
+    let latest = latest_round(&comments, pr, ours.iter().map(|(_, s)| s.as_str()))
+        .and_then(|scope| ours.iter().find(|(_, s)| s == scope).map(|(c, _)| *c));
     let Some(item) = latest.filter(|c| c.state.status == Some(Status::Done)) else {
         return;
     };

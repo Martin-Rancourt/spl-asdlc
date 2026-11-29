@@ -3736,6 +3736,173 @@ fn a_dry_run_prints_the_dismissals_before_the_merge() {
     assert!(dismissal < merge, "{intents:?}");
 }
 
+// ---- spec 04 §6: an angle's later no-blocker review withdraws its request for changes ----
+
+/// A World whose angle reviewer, an App, is a coordinator too.
+fn angle_coordinator() -> World {
+    let mut w = World::new();
+    w.config.review.coordinators.push(bot("angle-app"));
+    w
+}
+
+/// The key of an angle sub-item of the PR's round at `head`.
+fn round_angle(w: &World, pr: &PullRequest, head: &str) -> String {
+    let scope = texts::round_scope(&pr.url, head);
+    children_of(w, "ABC-7")
+        .into_iter()
+        .find(|c| {
+            matches!(
+                texts::bridge_item(&c.description, c.parent.as_deref()),
+                Some(BridgeItem::Angle { scope: s, .. }) if s == scope
+            )
+        })
+        .map(|c| c.key)
+        .expect("the round has an angle sub-item")
+}
+
+/// The angle App's two requests for changes at two older heads, ids 41 and
+/// 42, oldest first.
+fn two_requests() -> Vec<Review> {
+    vec![
+        changes(&bot("angle-app"), 41, "older-1"),
+        changes(&bot("angle-app"), 42, "older-2"),
+    ]
+}
+
+#[test]
+fn an_angles_no_blocker_review_of_the_current_round_withdraws_its_requests_for_changes() {
+    let w = angle_coordinator();
+    let pr = in_review(&w, 7);
+    let key = round_angle(&w, &pr, &pr.head_sha);
+    let mut pr = approved(&w, pr);
+    let mut reviews = two_requests();
+    reviews.push(review(
+        &bot("angle-app"),
+        "COMMENTED",
+        "older-3",
+        &format!("No blocker. Reviewed for {key}."),
+    ));
+    reviews.append(&mut pr.reviews);
+    pr.reviews = reviews;
+    w.open(pr);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(
+        !report
+            .waiting_lines()
+            .iter()
+            .any(|l| l.contains("requested changes on an older head")),
+        "{:?}",
+        report.waiting_lines()
+    );
+    let writes = w.github_writes();
+    let merged = writes
+        .iter()
+        .position(|l| l == "merge example-org/acme#7 at head-7 squash")
+        .expect("the PR is merged");
+    for id in [41, 42] {
+        let dismissed = writes
+            .iter()
+            .position(|l| l.starts_with(&format!("dismiss-review example-org/acme#7 {id}: ")))
+            .unwrap_or_else(|| panic!("review {id} is dismissed: {writes:?}"));
+        assert!(dismissed < merged, "{writes:?}");
+    }
+}
+
+#[test]
+fn a_request_for_changes_no_review_of_the_current_round_withdrew_still_holds_the_pr() {
+    for (case, later) in [
+        ("no later review", None),
+        (
+            "a comment naming no sub-item of the round",
+            Some("No blocker."),
+        ),
+        (
+            "a comment naming another item",
+            Some("No blocker. Reviewed for ABC-999."),
+        ),
+        ("a comment before the latest request", Some("before")),
+    ] {
+        let w = angle_coordinator();
+        let pr = in_review(&w, 7);
+        let key = round_angle(&w, &pr, &pr.head_sha);
+        let mut pr = approved(&w, pr);
+        let mut reviews = two_requests();
+        match later {
+            None => {}
+            Some("before") => reviews.insert(
+                1,
+                review(
+                    &bot("angle-app"),
+                    "COMMENTED",
+                    "older-1",
+                    &format!("No blocker. Reviewed for {key}."),
+                ),
+            ),
+            Some(body) => reviews.push(review(&bot("angle-app"), "COMMENTED", "older-3", body)),
+        }
+        reviews.append(&mut pr.reviews);
+        pr.reviews = reviews;
+        w.open(pr);
+        let (report, _) = w.tick(false);
+        assert!(report.ok(), "{case}: {report:?}");
+        assert_eq!(
+            report.waiting_lines(),
+            vec![format!(
+                "waiting: pr#7 {} requested changes on an older head and has not reviewed head-7 since",
+                bot("angle-app")
+            )],
+            "{case}"
+        );
+        let writes = w.github_writes();
+        assert!(
+            !writes
+                .iter()
+                .any(|l| l.starts_with("dismiss-review") || l.starts_with("merge")),
+            "{case}: {writes:?}"
+        );
+    }
+}
+
+#[test]
+fn a_no_blocker_review_withdraws_a_request_after_the_head_moved_past_its_round() {
+    // The coordinator pushed its fixes after the angle's review: the round
+    // stays the one at head-7, the latest the bridge opened.
+    let w = angle_coordinator();
+    let pr = in_review(&w, 7);
+    let key = round_angle(&w, &pr, &pr.head_sha);
+    let mut pr = approved(&w, pr);
+    pr.reviews.pop();
+    let mut reviews = two_requests();
+    reviews.push(review(
+        &bot("angle-app"),
+        "COMMENTED",
+        "head-7",
+        &format!("No blocker. Reviewed for {key}."),
+    ));
+    reviews.append(&mut pr.reviews);
+    pr.head_sha = "head-7b".into();
+    reviews.push(review("coordinator-login", "APPROVED", "head-7b", "ok"));
+    pr.reviews = reviews;
+    w.open(pr);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    let writes = w.github_writes();
+    assert!(
+        writes.contains(&"merge example-org/acme#7 at head-7b squash".to_string()),
+        "{:?} {writes:?}",
+        report.waiting_lines()
+    );
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|l| l.starts_with("dismiss-review"))
+            .count(),
+        2,
+        "{writes:?}"
+    );
+}
+
 // ---- the business-rule guard reads `.spl-asdlc/business-rules/` (spec 02) ----
 
 /// A ready PR whose ticket cites `id` in its Business rules, every box
