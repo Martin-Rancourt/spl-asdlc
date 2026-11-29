@@ -172,6 +172,17 @@ pub trait LivelaStore {
         target: &str,
     ) -> Result<(), String>;
     fn add_web_link(&mut self, id: &str, url: &str, title: &str) -> Result<(), String>;
+    /// Whether this store removes a web link ([`Self::remove_web_link`]):
+    /// until it does, a link the bridge laid stays until a person removes
+    /// it (ASDLC-85SU).
+    fn removes_web_links(&self) -> bool {
+        false
+    }
+    /// Remove the web link `url` from the item, signed by the current
+    /// author; a link not there is a no-op.
+    fn remove_web_link(&mut self, _id: &str, url: &str) -> Result<(), String> {
+        Err(format!("this Livela removes no web link ({url})"))
+    }
     /// Record the status of the PR an item's web link names: `code` is
     /// [`PrStatus::code`] (the GitHub sync, `crate::sync`).
     fn set_pr_status(&mut self, id: &str, url: &str, code: &str) -> Result<(), String>;
@@ -1007,6 +1018,20 @@ impl<S: LivelaStore> Tracker for Livela<S> {
         }
         self.as_bridge(format!("link of {pr_url} on {key}"), |s, _| {
             s.add_web_link(&id, pr_url, title)
+        })
+    }
+
+    fn unlinks_prs(&self) -> bool {
+        self.store.borrow().removes_web_links()
+    }
+
+    fn unlink_pr(&self, key: &str, pr_url: &str) -> TResult<()> {
+        let id = self.id_of(key)?;
+        if !self.store.borrow().find_by_web_link(pr_url).contains(&id) {
+            return Ok(());
+        }
+        self.as_bridge(format!("unlink of {pr_url} from {key}"), |s, _| {
+            s.remove_web_link(&id, pr_url)
         })
     }
 

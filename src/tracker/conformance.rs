@@ -222,6 +222,39 @@ fn suite(
         none.is_empty(),
         &format!("found {none:?} by an unlinked URL"),
     )?;
+    // A link removed (the GitHub sync drops a link the PR no longer names,
+    // ASDLC-85SU), the other kept; removing it again writes nothing.
+    if tracker.unlinks_prs() {
+        let dropped = format!("https://github.com/example-org/conformance/pull/{run_id}1");
+        step(
+            r,
+            "link a PR to unlink",
+            tracker.link_pr(&children[0].key, &dropped, "conformance PR"),
+        )?;
+        for _ in 0..2 {
+            step(
+                r,
+                "unlink PR",
+                tracker.unlink_pr(&children[0].key, &dropped),
+            )?;
+        }
+        let gone = step(
+            r,
+            "find an unlinked PR",
+            tracker.items_linked_to_pr(&dropped),
+        )?;
+        check(
+            gone.is_empty(),
+            &format!("found {gone:?} by a removed link"),
+        )?;
+        let kept = step(r, "find by PR URL", tracker.items_linked_to_pr(&pr_url))?;
+        check(
+            kept == vec![children[0].key.clone()],
+            &format!("found {kept:?} by the PR URL once another link was removed"),
+        )?;
+    } else {
+        r.not_offered.push("PR unlink".to_string());
+    }
     // The status of the linked PR (the GitHub sync), read back; none on a
     // PR the item does not link.
     let released = PrStatus::Released(format!("conformance-v{run_id}"));

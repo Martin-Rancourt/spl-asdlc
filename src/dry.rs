@@ -523,6 +523,20 @@ impl Tracker for DryTracker<'_> {
             .push(format!("tracker: link {key} to {pr_url}"));
         Ok(())
     }
+    fn unlinks_prs(&self) -> bool {
+        self.inner.unlinks_prs()
+    }
+    fn unlink_pr(&self, key: &str, pr_url: &str) -> TResult<()> {
+        if !self.inner.unlinks_prs() {
+            return Err(crate::tracker::TrackerError::refused(
+                format!("link of {pr_url} on {key}"),
+                "this tracker removes no PR link",
+            ));
+        }
+        self.intents
+            .push(format!("tracker: unlink {key} from {pr_url}"));
+        Ok(())
+    }
     fn holds_decisions(&self) -> bool {
         self.inner.holds_decisions()
     }

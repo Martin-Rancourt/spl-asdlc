@@ -556,6 +556,21 @@ pub trait Tracker {
     /// Attach the PR to the item; a link already there is a no-op. `key` is
     /// the item's key as the tracker reads it back ([`Item::key`]).
     fn link_pr(&self, key: &str, pr_url: &str, title: &str) -> TResult<()>;
+    /// Whether the tracker can remove the link of a PR from an item
+    /// ([`Tracker::unlink_pr`]). Without it, a link stays until a person
+    /// removes it.
+    fn unlinks_prs(&self) -> bool {
+        false
+    }
+    /// Remove the PR's link from the item: the GitHub sync drops a link the
+    /// bridge laid once the PR no longer names the item (ASDLC-85SU). A link
+    /// not there is a no-op.
+    fn unlink_pr(&self, key: &str, pr_url: &str) -> TResult<()> {
+        Err(TrackerError::refused(
+            format!("link of {pr_url} on {key}"),
+            "this tracker removes no PR link",
+        ))
+    }
 
     /// Whether the tracker holds the status of a linked PR on the item
     /// ([`Tracker::record_pr_status`]).

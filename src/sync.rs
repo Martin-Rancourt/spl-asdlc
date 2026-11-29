@@ -5,7 +5,8 @@
 //!
 //! - it links a PR that names a ticket of the project to that ticket
 //!   ([`names_item`]), as a tracker's own GitHub integration does; a link a
-//!   person removed is never laid again;
+//!   person removed is never laid again, and a link the bridge laid that
+//!   the open PR no longer names is removed ([`drop_stale`]);
 //! - it records on each open ticket the status of each PR linked to it
 //!   ([`PrStatus`]): draft, open with its checks, held by the ticket's
 //!   contract ([`held`]), merged, released in a tag, closed.
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::action_log::ActionLog;
+use crate::action_log::{ActionLog, Outcome};
 use crate::config::Config;
 use crate::github::{CompareStatus, GitHub, PrState, PullRequest, RepoSlug, Timestamp};
 use crate::job::{Host, PassOutcome, RepositoryHost};
@@ -40,6 +41,7 @@ use crate::method::checks::{self, CheckState};
 use crate::method::contract::Verdict;
 use crate::method::release::shape::Shape;
 use crate::quota::Pace;
+use crate::tick::link::link_action_url;
 use crate::tracker::{Checks, PrReviews, PrStatus, Tracker};
 
 /// The PRs after the checkpoint one pass handles at most, oldest first: a
@@ -124,8 +126,10 @@ struct Memory {
     since: Option<String>,
     #[serde(default)]
     handled_at_since: BTreeSet<u64>,
-    /// `(PR URL, ticket)`: the links this sync laid. One the tracker no
-    /// longer has, a person removed: it is never laid again.
+    /// `(PR URL, ticket)`: the links the bridge laid, this sync or the
+    /// tick's merge pass ([`TickLinks`]). One the tracker no longer has, a
+    /// person removed: it is never laid again. One the open PR no longer
+    /// names, the sync removes, and forgets (ASDLC-85SU).
     laid: BTreeSet<(String, String)>,
     /// The PRs linked to a ticket still open, by URL, and the PRs whose
     /// last handling failed: read again until every ticket they are linked
@@ -171,6 +175,7 @@ fn save(path: &Path, memory: &Memory) -> std::io::Result<()> {
 struct Tally {
     read: usize,
     links: usize,
+    unlinks: usize,
     statuses: usize,
     reviews: usize,
     failures: Vec<String>,
@@ -190,9 +195,8 @@ fn run(
     let Some(repo) = RepoSlug::parse(&config.product.repository) else {
         return PassOutcome::failed("product.repository is not <owner>/<repo>");
     };
-    let path = log_path
-        .or_else(|| ActionLog::default_path(&repo, env))
-        .map(|p| memory_path(&p));
+    let log = log_path.or_else(|| ActionLog::default_path(&repo, env));
+    let path = log.as_deref().map(memory_path);
     // One sync at a time per repository; its own lock, apart from the tick's.
     let _lock = match &path {
         Some(p) => {
@@ -259,6 +263,7 @@ fn run(
     let over = || deadline.is_some_and(|d| now() >= d);
     let mut tally = Tally::default();
     let mut releases = Releases::new(config, &repo, github);
+    let mut tick_links = TickLinks::new(log, &repo);
     let mut stop = None;
     let mut checkpointed = 0;
     // The PRs handled in this pass, by URL: a followed one is not read twice.
@@ -296,6 +301,7 @@ fn run(
                     tracker,
                     &prefixes,
                     &mut releases,
+                    &mut tick_links,
                     pr,
                     &mut memory,
                     &mut tally,
@@ -384,6 +390,7 @@ fn run(
                             tracker,
                             &prefixes,
                             &mut releases,
+                            &mut tick_links,
                             pr,
                             &mut memory,
                             &mut tally,
@@ -406,6 +413,12 @@ fn run(
         "{repo}: GitHub sync: {} PR(s) read, {} link(s) laid, {} status(es) recorded",
         tally.read, tally.links, tally.statuses
     );
+    if tally.unlinks > 0 {
+        message.push_str(&format!(
+            ", {} link(s) the PR no longer names removed",
+            tally.unlinks
+        ));
+    }
     if tally.reviews > 0 {
         message.push_str(&format!(", {} review mirror(s) recorded", tally.reviews));
     }
@@ -481,17 +494,117 @@ enum Stop {
     Unreadable,
 }
 
-/// Link `pr` to the tickets it names, then record its status on them.
+/// Link `pr` to the tickets it names, drop the links the bridge laid that
+/// it no longer names, then record its status on the tickets it is linked to.
 fn handle(
     tracker: &dyn Tracker,
     prefixes: &[String],
     releases: &mut Releases,
+    tick_links: &mut TickLinks,
     pr: &PullRequest,
     memory: &mut Memory,
     tally: &mut Tally,
 ) -> Result<(), String> {
-    link(tracker, prefixes, pr, memory, tally)?;
+    link(tracker, prefixes, tick_links, pr, memory, tally)?;
+    drop_stale(tracker, pr, memory, tally)?;
     record(tracker, releases, pr, memory, tally)
+}
+
+/// The links the tick's merge pass laid: the `link <PR URL>` entries done
+/// in the action log beside the sync's memory, read once per pass and only
+/// when needed. A log that cannot be read says no link is the tick's: the
+/// link is then kept, as a person's would be.
+struct TickLinks {
+    log: Option<PathBuf>,
+    repo: String,
+    pairs: Option<BTreeSet<(String, String)>>,
+}
+
+impl TickLinks {
+    fn new(log: Option<PathBuf>, repo: &RepoSlug) -> TickLinks {
+        TickLinks {
+            log,
+            repo: repo.to_string(),
+            pairs: None,
+        }
+    }
+
+    /// Whether the tick laid the link of `url` on `key`.
+    fn laid(&mut self, url: &str, key: &str) -> bool {
+        let (log, repo) = (&self.log, &self.repo);
+        self.pairs
+            .get_or_insert_with(|| {
+                let entries = log
+                    .as_deref()
+                    .and_then(|p| ActionLog::read(p).ok())
+                    .map(|(e, _)| e)
+                    .unwrap_or_default();
+                entries
+                    .into_iter()
+                    .filter(|e| &e.repo == repo && e.outcome == Outcome::Done)
+                    .filter_map(|e| {
+                        let url = link_action_url(&e.action)?.to_string();
+                        Some((url, e.object))
+                    })
+                    .collect()
+            })
+            .iter()
+            .any(|(u, k)| u == url && k.eq_ignore_ascii_case(key))
+    }
+}
+
+/// Whether the PR still names the ticket `key`, by any rule the bridge
+/// links on: the sync's ([`names_item`]) or the tracker's item links in the
+/// body, which the tick reads too. In doubt, it does: the link stays.
+fn still_named(tracker: &dyn Tracker, pr: &PullRequest, key: &str) -> bool {
+    names_item(key, &pr.head_ref, &pr.title, &pr.body)
+        || tracker
+            .keys_in_text(&pr.body)
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(key))
+}
+
+/// Remove from the tracker each link the bridge laid on an open PR
+/// ([`Memory::laid`]) that the PR no longer names in its branch, its title
+/// or its body (ASDLC-85SU): a renamed PR is then judged on the links it
+/// still has. A link a person laid is never in the memory, so never
+/// removed; nor is one on a merged or closed PR, which a release reads. A
+/// tracker that removes no link keeps them all.
+fn drop_stale(
+    tracker: &dyn Tracker,
+    pr: &PullRequest,
+    memory: &mut Memory,
+    tally: &mut Tally,
+) -> Result<(), String> {
+    if pr.state != PrState::Open {
+        return Ok(());
+    }
+    let stale: Vec<String> = memory
+        .laid
+        .iter()
+        .filter(|(url, key)| *url == pr.url && !still_named(tracker, pr, key))
+        .map(|(_, key)| key.clone())
+        .collect();
+    if stale.is_empty() || !tracker.unlinks_prs() {
+        return Ok(());
+    }
+    let linked = tracker
+        .items_linked_to_pr(&pr.url)
+        .map_err(|e| e.to_string())?;
+    for key in stale {
+        // Gone already: a person removed it, and the memory keeps it so
+        // that it is never laid again.
+        if !linked.iter().any(|k| k.eq_ignore_ascii_case(&key)) {
+            continue;
+        }
+        tracker
+            .unlink_pr(&key, &pr.url)
+            .map_err(|e| e.to_string())?;
+        // Forgotten: a PR that names the ticket again is linked again.
+        memory.laid.remove(&(pr.url.clone(), key));
+        tally.unlinks += 1;
+    }
+    Ok(())
 }
 
 /// The prefixes of the project's tickets: `tracker.team_keys`, or the
@@ -504,9 +617,12 @@ fn prefixes(config: &Config, tracker: &dyn Tracker) -> crate::tracker::TResult<V
 }
 
 /// Link `pr` to each ticket of the project it names and does not link yet.
+/// A link already there that the tick laid is noted as the bridge's, so that
+/// it is dropped too once the PR no longer names it.
 fn link(
     tracker: &dyn Tracker,
     prefixes: &[String],
+    tick_links: &mut TickLinks,
     pr: &PullRequest,
     memory: &mut Memory,
     tally: &mut Tally,
@@ -532,7 +648,13 @@ fn link(
             Err(e) => return Err(e.to_string()),
         };
         let pair = (pr.url.clone(), item.key.clone());
-        if linked.iter().any(|k| k.eq_ignore_ascii_case(&item.key)) || memory.laid.contains(&pair) {
+        if memory.laid.contains(&pair) {
+            continue;
+        }
+        if linked.iter().any(|k| k.eq_ignore_ascii_case(&item.key)) {
+            if tick_links.laid(&pr.url, &item.key) {
+                memory.laid.insert(pair);
+            }
             continue;
         }
         tracker

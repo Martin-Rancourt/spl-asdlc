@@ -350,6 +350,7 @@ A second `DaemonJob` per project, beside the bridge's, also in the runner's code
 What a pass writes, through the adapter only, each write signed by `spl-asdlc` with the store's author restored:
 
 - the link of a PR that names a ticket of the project, by Livela's rules (`pr_names_item`, SID-1219): the ticket's id in the branch or the title, or in the body on purpose only (a line `Refs`, `Closes`, `Fixes`, `Resolves`, or `livela://item/<id>`); a draft is linked like any PR; a link already there is not written again, and a link a person removed is never laid again;
+- the removal of a link the bridge laid (this sync, or the bridge's tick, as its action log beside the memory says) once the open PR no longer names its ticket in its branch, its title or its body (ASDLC-85SU), through `LivelaStore::remove_web_link` on a store that offers it (`livela-contract.md` §5); a link a person laid is never removed, nor a link of a merged or closed PR;
 - the status of each PR linked to an open ticket (`set_pr_status`): draft, open with its checks (passing, failing, pending), merged, released in `<tag>`, or closed; a status already recorded is never written again, so a pass with nothing new writes nothing.
 
 What it never writes: a status, an assignee, a label, a description, a comment, anything on GitHub. Those stay the bridge's, which moves the tickets from the facts as before.
