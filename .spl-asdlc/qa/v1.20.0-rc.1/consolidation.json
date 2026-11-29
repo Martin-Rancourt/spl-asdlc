@@ -1,0 +1,23 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v1.20.0-rc.1",
+  "item": "ASDLC-MABE",
+  "verdict": "go",
+  "between_angles": "Security is the only configured release angle at the candidate (.spl-asdlc/config.toml has one [[release.angles]] entry, key security), so there is no second angle whose assumptions can leave a gap. I compared the complete v1.19.0..v1.20.0-rc.1 change set (76 files) with the security report's checked scope: it covers the updater and binary provenance path, reusable and publication workflows, tracker socket boundary, merge and merge-back authorization, release lifecycle and contract checks, action logging, synchronization, backoff, doctor checks, repository rulesets, prior findings, and the release gate. I also checked the boundary between the new updater attestation policy and every workflow path that installs or publishes the binary; that cross-check confirms security-1 and security-2 rather than exposing an unowned third path. Build, lint, tests and packaging remain the release gate's responsibility. No other concern was found unowned or between angles.",
+  "findings": [
+    {
+      "angle": "security",
+      "id": "security-1",
+      "decision": "accepted",
+      "blocking": false,
+      "reason": "Accepted as reported. The reusable workflows resolve and execute a release archive using only the checksum published beside it, while the updater's author and provenance checks do not cover those installation paths. The report identifies each affected workflow, the privilege available when the binary runs, the attacker prerequisite, and an actionable regression test. It remains non-blocking because exploitation first requires contents-write access to the spl-asdlc repository; this is a material supply-chain hardening gap to file for later, not a reason to stop this candidate."
+    },
+    {
+      "angle": "security",
+      "id": "security-2",
+      "decision": "accepted",
+      "blocking": false,
+      "reason": "Accepted as reported. The attestation proves that binaries.yml ran at the release tag but does not bind the attested source commit to main or a release branch, and the live v*.*.* ruleset does not restrict tag creation. The report faithfully describes the required App-token capability, the affected updater and runner path, and a testable trust check. It remains non-blocking because the scenario requires control of the release App's installation token, already a highly privileged credential; the missing defense in depth should be fixed without holding this candidate."
+    }
+  ]
+}

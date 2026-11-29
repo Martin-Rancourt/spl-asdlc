@@ -1,0 +1,41 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v1.20.0-rc.1",
+  "angle": "security",
+  "item": "ASDLC-H7TB",
+  "verdict": "go",
+  "checked": [
+    "Tag annotation of v1.20.0-rc.1 at 62ea22b, the tip of release/2026-11-29-20-57-utc: Release-Class routine, base v1.19.0, surfaces none (this repository's [review] angles = [] carries no reviewed path, so every candidate is routine); branch qa/v1.20.0-rc.1/security cut from the tag",
+    "git diff v1.19.0..v1.20.0-rc.1: 76 files, the 19 PRs merged to main after the v1.19 branch was cut (#240 to #264, #268) plus the v1.19.0-rc.2 QA records; reviewed by surface, not line by line",
+    "Project checklist: cargo test --locked at v1.20.0-rc.1 pass (1479 passed, 0 failed, 2 ignored, tests/workflows/ 238 included); scripts/check-no-instance-names.sh pass (exit 0, identifier forms only: SPL_ASDLC_FORBIDDEN_WORDS is a CI secret, not set locally); release-gate on 62ea22b: completed, success",
+    "src/update.rs (ASDLC-9FEC): candidate releases filtered on author = the release App's bot account, archive checked against SHA256SUMS then against a provenance attestation whose statement names the subject digest, the SLSA predicate, this repository, a GitHub-hosted runner and builder binaries.yml@refs/tags/v<X.Y.Z>; the Sigstore signature is not verified (documented); Snappy decoder bounds (MAX_BUNDLE, offsets, trailing bytes) and the 64 MiB download limit read",
+    "binaries.yml, release-gate.yml, release-publish.yml: the new binaries job of the gate grants contents/id-token/attestations write to binaries.yml but its release job runs only with attach true; the build jobs keep contents: read; attest-build-provenance pinned by full commit; the rc-tag version check accepts v<X.Y.Z>-rc.<N> only when attach is false",
+    "Reusable workflows' binary fetch (asdlc-release-cut.yml, asdlc-pr-checks.yml, asdlc-pr-guards.yml, asdlc-release-gate.yml, 'Fetch spl-asdlc'): tag resolution for latest / v<X.Y> / v<X.Y.Z>, then SHA256SUMS only (security-1)",
+    "asdlc-release-publish.yml: the tip-delta allowlist now also admits <record>/consolidation.json rendered for RC_TAG only; App token minting in the reusable workflows (repositories narrowed only for the method-token read)",
+    "src/tracker/livela/socket.rs (ASDLC-EVS8): every write signed as the bridge participant, a foreign author in the request or in comment/log/request_decision/withdraw_decision refused, peer uid checked against the server's own uid, request lines capped at 4 MiB",
+    "src/method/review.rs and src/tick/merge.rs (ASDLC-H3MY): a merge counts only into the default branch or a branch under the release prefix; this repository's release/** ruleset carries pull_request and required_status_checks, so a writer-created release/<x> branch is guarded too",
+    "src/tick/merge_back.rs (ASDLC-5TM3), src/tick/contract_check.rs (ASDLC-4YBP, http(s) links only), src/tick/backoff.rs and src/action_log.rs (no token or key value reaches the journal), src/tick/several_tickets.rs, src/sync.rs, src/doctor.rs tag-ruleset check (ASDLC-BUKD)",
+    "GitHub rulesets re-read via the API: main and release/** unchanged; tag ruleset v*.*.* unchanged since 2026-11-29 16:44 UTC (deletion, update, non_fast_forward: no creation rule, no refs/tags/v* for the moving tags); bypass_actors reads null for a token without admin",
+    "Open findings of earlier candidates accepted non-blocking and ticketed (v1.19.0-rc.1 security-1 note marker and security-2 carry identity, v1.19.0-rc.2 security-1 moving tags out of the ruleset): not re-reported, to avoid duplicate tickets; security-2 below is a distinct gap in the 9FEC fix of v1.18.0-rc.1 security-3"
+  ],
+  "findings": [
+    {
+      "id": "security-1",
+      "blocking": false,
+      "summary": "The reusable workflows every caller runs still install the spl-asdlc binary from any non-draft, non-prerelease release of the requested line, checked only against the SHA256SUMS of the same release: ASDLC-9FEC's author and attestation checks cover `spl-asdlc update` and `runner` only.",
+      "anchor": ".github/workflows/asdlc-release-cut.yml:656-736 ('Fetch spl-asdlc'); same step in asdlc-pr-checks.yml:689-701, asdlc-pr-guards.yml:517-529, asdlc-release-gate.yml:503-577 (gh release download then the SHA256SUMS line)",
+      "evidence": "Read at v1.20.0-rc.1. For `spl-asdlc-version: v<X.Y>` the step lists the releases and picks the highest patch among non-draft, non-prerelease ones, with no author filter (`latest` takes gh release view; `v<X.Y.Z>` takes the tag as named), downloads `<name>.tar.gz` and `SHA256SUMS` from that same release, checks the one line, extracts and runs the binary in a job that holds the caller's App installation token (GH_TOKEN of the step and later steps). The v1.18.0-rc.1 security-3 evidence already named this CI path; its fix (d2fb3e4, ASDLC-9FEC) changed src/update.rs only. Attacker: any token with contents write on this repository (a write collaborator's or an agent's token, leaked or prompt-injected; the tag ruleset does not restrict creating a v*.*.* tag). It creates v1.17.99 (or v1.<line>.<higher>) with a crafted archive and its checksum. Impact: at their next run, every caller pinned on that line (this repository's own release-cut.yml uses v1.17) runs the crafted binary with its App token, i.e. write on the caller repository and whatever else the installation covers. Needs a write token, hence non-blocking, the same grading as v1.18.0-rc.1 security-3. Obvious fix: apply the updater's rule in the workflows too (author = the release App's bot account in the release listing, and `gh attestation verify --repo <owner>/spl-asdlc --signer-workflow .../binaries.yml` on the archive).",
+      "testable": true,
+      "proposed_test": "tests/workflows: the Fetch spl-asdlc step of each reusable workflow refuses a release whose author is not the App, and an archive with no build provenance attestation of binaries.yml at its tag"
+    },
+    {
+      "id": "security-2",
+      "blocking": false,
+      "summary": "The updater's attestation check pins the builder to binaries.yml at refs/tags/v<X.Y.Z>, a tag name, not to a commit on main or a release branch; since nothing restricts creating a v*.*.* tag, the attestation adds no barrier beyond the author check, and the App's token alone yields a release every runner installs.",
+      "anchor": "src/update.rs:238-266 (attested: builder = <repo>/.github/workflows/binaries.yml@refs/tags/<tag>), src/update.rs:3-8 (module threat model); GitHub tag ruleset v*.*.* (rules deletion, update, non_fast_forward)",
+      "evidence": "Read at v1.20.0-rc.1 and against the live rulesets. The statement checks are subject digest, predicate, repository, GitHub-hosted runner and runDetails.builder.id; the source commit (resolvedDependencies digest) is not compared with anything, and the Sigstore signature is not verified (documented). The tag ruleset has no creation rule. Scenario: a holder of the App installation token (the bridge host, or any workflow that mints it from SPL_ASDLC_APP_PRIVATE_KEY without `repositories:` narrowing, which is the case of the first mint in asdlc-release-cut.yml and asdlc-release-publish.yml) pushes an unprotected branch with a crafted binaries.yml or source, tags it v1.99.0 and publishes a release as the App; the release:published event runs release-publish.yml from that tag, whose binaries.yml at the tag attests the archives with a genuine signature and builder binaries.yml@refs/tags/v1.99.0. Author and attestation both pass: every `spl-asdlc runner` on major 1 installs it within its interval, with its host's App key and tracker key. The module comment's claim that a contents-write token can neither publish as the App nor attest holds for a person's token, not for the App's own. Needs the App's token, hence non-blocking. Obvious fix: a `creation` rule on refs/tags/v*.*.* restricted to the release publication, and checking that the attested source commit is reachable from the default branch or a release branch.",
+      "testable": true,
+      "proposed_test": "update: an archive whose attestation names binaries.yml at the release tag but a source commit outside the default and release branches is not installed"
+    }
+  ]
+}
