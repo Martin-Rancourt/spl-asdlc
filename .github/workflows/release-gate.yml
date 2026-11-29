@@ -64,14 +64,17 @@ jobs:
 
   # The publication's build of every target, on the candidate's tag, with
   # nothing attached; beside the suites, so it adds no time to them. A
-  # dispatch on a branch has no candidate to build. `contents: write` is
-  # the grant binaries.yml's attach job asks for: GitHub checks it before
-  # the run starts, and with `attach: false` that job never runs; the build
-  # jobs keep `contents: read`.
+  # dispatch on a branch has no candidate to build. `contents: write`,
+  # `id-token: write` and `attestations: write` are the grants binaries.yml's
+  # attach job asks for, to attest and attach the archives: GitHub checks
+  # them before the run starts, and with `attach: false` that job never
+  # runs; the build jobs keep `contents: read`.
   binaries:
     if: github.ref_type == 'tag'
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/binaries.yml
     with:
       tag: ${{ github.ref_name }}

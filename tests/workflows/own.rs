@@ -480,11 +480,20 @@ fn the_publication_builds_the_binaries_of_the_published_release_then_moves_its_m
         call["with"]["tag"].as_str(),
         Some("${{ github.event.release.tag_name || inputs.release-tag }}")
     );
-    assert_eq!(
-        keys(&call["permissions"]),
-        BTreeSet::from(["contents".to_string()])
-    );
-    assert_eq!(call["permissions"]["contents"].as_str(), Some("write"));
+    // What binaries.yml's attach job asks for: attach, and attest
+    // (ASDLC-9FEC).
+    assert_eq!(keys(&call["permissions"]), attach_grants());
+    for grant in attach_grants() {
+        assert_eq!(call["permissions"][grant.as_str()].as_str(), Some("write"));
+    }
+}
+
+/// The grants of binaries.yml's attach job, which attaches the archives and
+/// attests them: its callers grant them too.
+fn attach_grants() -> BTreeSet<String> {
+    ["attestations", "contents", "id-token"]
+        .map(str::to_string)
+        .into()
 }
 
 /// The minor tag's step, run as shipped with `gh` stubbed.
@@ -675,16 +684,30 @@ fn the_binaries_are_built_by_the_gate_and_the_publication_only() {
             "{trigger}"
         );
     }
-    // The one write is the release job's.
+    // The writes are the release job's: attach, and attest (ASDLC-9FEC).
     assert_eq!(binaries["permissions"]["contents"].as_str(), Some("read"));
     for (id, job) in jobs(&binaries) {
-        let want = if id == "release" { "write" } else { "read" };
-        assert_eq!(
-            keys(&job["permissions"]),
-            BTreeSet::from(["contents".to_string()]),
-            "{id}"
-        );
-        assert_eq!(job["permissions"]["contents"].as_str(), Some(want), "{id}");
+        if id == "release" {
+            assert_eq!(keys(&job["permissions"]), attach_grants(), "{id}");
+            for grant in attach_grants() {
+                assert_eq!(
+                    job["permissions"][grant.as_str()].as_str(),
+                    Some("write"),
+                    "{id}"
+                );
+            }
+        } else {
+            assert_eq!(
+                keys(&job["permissions"]),
+                BTreeSet::from(["contents".to_string()]),
+                "{id}"
+            );
+            assert_eq!(
+                job["permissions"]["contents"].as_str(),
+                Some("read"),
+                "{id}"
+            );
+        }
         assert_eq!(
             job["env"]["TAG"].as_str(),
             Some("${{ inputs.tag }}"),
@@ -793,6 +816,42 @@ fn a_build_that_attaches_nothing_uploads_and_attaches_nothing() {
         binaries["jobs"]["build"]["env"]["ATTACH"].as_str(),
         Some("${{ inputs.attach }}")
     );
+}
+
+/// ASDLC-9FEC: the updaters install only an archive whose build provenance
+/// binaries.yml attested (src/update.rs). The attach job attests every
+/// archive before it attaches any, and both callers grant what it asks.
+#[test]
+fn the_archives_are_attested_before_they_are_attached() {
+    let binaries = own("binaries.yml");
+    let steps: Vec<_> = crate::harness::steps(&binaries)
+        .into_iter()
+        .filter(|(job, _)| job == "release")
+        .map(|(_, s)| s)
+        .collect();
+    let attest = steps
+        .iter()
+        .position(|s| {
+            s["uses"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("actions/attest-build-provenance@"))
+        })
+        .expect("the attach job attests the archives");
+    assert_eq!(
+        steps[attest]["with"]["subject-path"].as_str(),
+        Some("dist/spl-asdlc-*"),
+        "every archive, named as the updater asks for it"
+    );
+    assert!(steps[attest]["if"].is_badvalue());
+    let attach = steps
+        .iter()
+        .position(|s| s["name"].as_str() == Some("Create or update the release"))
+        .expect("the attach step");
+    assert!(attest < attach, "attested before attached");
+    for caller in ["release-gate.yml", "release-publish.yml"] {
+        let call = &own(caller)["jobs"]["binaries"];
+        assert_eq!(keys(&call["permissions"]), attach_grants(), "{caller}");
+    }
 }
 
 /// The version step of binaries.yml, run as shipped.

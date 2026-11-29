@@ -1,12 +1,44 @@
 //! Stable binary updates, constrained by the host's explicitly chosen major.
+//!
+//! A release is installed only when this repository's App published it and
+//! its archive carries a build provenance attestation of this repository's
+//! binaries workflow, run at the release's own tag (ASDLC-9FEC): a token
+//! with `contents: write` can create a release and upload an archive and its
+//! `SHA256SUMS`, but can neither publish as the App nor write an
+//! attestation, which takes `attestations: write`.
+//!
+//! What stays unverified: the updater reads the attestation from GitHub's
+//! store for this repository and checks its statement, not its Sigstore
+//! signature, certificate chain or transparency-log entry, which would need
+//! a Sigstore client. `gh attestation verify <archive> --repo <owner>/<repo>`
+//! checks those by hand (`docs/setup/bridge.md`, "The binary").
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use base64::Engine;
 use semver::Version;
 use serde::Deserialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// The slug of the App that publishes this repository's releases: the
+/// bridge's App tags and publishes a release on its GO, and appears as the
+/// author `<slug>[bot]` (of every release `v<X.Y.Z>` so far). A release
+/// anyone else published, a person or another bot, is never installed by
+/// the updater. Bound to [`REPOSITORY`], as both name this repository: a
+/// fork that publishes its own releases changes both.
+const PUBLISHER_SLUG: &str = "spl-asdlc";
+
+/// The publishing App's bot login, `<slug>[bot]`.
+fn publisher() -> String {
+    format!("{PUBLISHER_SLUG}[bot]")
+}
+
+/// The workflow that builds the archives and attests them. It is a reusable
+/// workflow: the attestation's builder is it, whichever workflow called it.
+const BUILD_WORKFLOW: &str = ".github/workflows/binaries.yml";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,11 +69,27 @@ struct Release {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    author: Option<Author>,
 }
+#[derive(Debug, Deserialize)]
+struct Author {
+    login: String,
+}
+/// Whether the App of [`PUBLISHER_SLUG`] published the release. A login
+/// that ends in `[bot]` is an App's: no person can take it.
+fn published_by_the_app(r: &Release) -> bool {
+    r.author
+        .as_ref()
+        .is_some_and(|a| a.login.eq_ignore_ascii_case(&publisher()))
+}
+/// The highest stable release of `major` above `current` that the App
+/// published. A release anyone else published is passed over: it is neither
+/// installed nor allowed to hold the App's back.
 fn candidate(releases: &[Release], current: &Version, major: u64) -> Option<Version> {
     releases
         .iter()
-        .filter(|r| !r.draft && !r.prerelease)
+        .filter(|r| !r.draft && !r.prerelease && published_by_the_app(r))
         .filter_map(|r| Version::parse(r.tag_name.strip_prefix('v')?).ok())
         .filter(|v| v.major == major && v.pre.is_empty() && v.build.is_empty() && v > current)
         .max()
@@ -64,15 +112,21 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
         .read_to_vec()
         .map_err(|e| e.to_string())
 }
-fn latest(current: &Version, major: u64) -> Result<Option<Version>, String> {
-    let slug = REPOSITORY
+/// What the updater reads, by URL: [`download`], or a test's answers.
+type Fetch<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>, String>;
+
+fn slug() -> Result<&'static str, String> {
+    REPOSITORY
         .strip_prefix("https://github.com/")
-        .ok_or("not a GitHub repository")?;
+        .ok_or_else(|| "not a GitHub repository".to_string())
+}
+fn latest(fetch: Fetch, current: &Version, major: u64) -> Result<Option<Version>, String> {
+    let slug = slug()?;
     let mut best = None;
     // Do not use /latest: an older major can still receive patches. Exhaust the
     // release list; refuse a truncated history rather than guessing its winner.
     for page in 1..=100 {
-        let bytes = download(&format!(
+        let bytes = fetch(&format!(
             "https://api.github.com/repos/{slug}/releases?per_page=100&page={page}"
         ))?;
         let releases: Vec<Release> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
@@ -108,6 +162,176 @@ fn verify(bytes: &[u8], sums: &[u8], name: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The predicate of a GitHub build provenance attestation
+/// (`actions/attest-build-provenance`) and its build type.
+const PROVENANCE: &str = "https://slsa.dev/provenance/v1";
+const GITHUB_WORKFLOW_BUILD: &str = "https://actions.github.io/buildtypes/workflow/v1";
+
+/// Whether `bundle`, a Sigstore bundle as GitHub's attestations API serves
+/// it, attests the build provenance of the archive `name` whose sha256 is
+/// `digest`, built on a GitHub-hosted runner by `builder`
+/// (`https://github.com/<owner>/<repo>/<workflow>@<ref>`) in `repository`
+/// (`https://github.com/<owner>/<repo>`). Its statement is read, not its
+/// signature (module documentation).
+fn attests(
+    bundle: &Value,
+    repository: &str,
+    builder: &str,
+    name: &str,
+    digest: &str,
+) -> Result<(), String> {
+    let envelope = &bundle["dsseEnvelope"];
+    if envelope["payloadType"].as_str() != Some("application/vnd.in-toto+json") {
+        return Err("not an in-toto statement".into());
+    }
+    let payload = base64::engine::general_purpose::STANDARD
+        .decode(envelope["payload"].as_str().unwrap_or_default())
+        .map_err(|e| format!("statement: {e}"))?;
+    let statement: Value =
+        serde_json::from_slice(&payload).map_err(|e| format!("statement: {e}"))?;
+    if statement["_type"].as_str() != Some("https://in-toto.io/Statement/v1")
+        || statement["predicateType"].as_str() != Some(PROVENANCE)
+    {
+        return Err("not a build provenance statement".into());
+    }
+    let subject = statement["subject"].as_array().is_some_and(|all| {
+        all.iter().any(|s| {
+            s["name"].as_str() == Some(name)
+                && s["digest"]["sha256"]
+                    .as_str()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(digest))
+        })
+    });
+    if !subject {
+        return Err(format!("its subjects do not include {name} at this digest"));
+    }
+    let definition = &statement["predicate"]["buildDefinition"];
+    let same = |v: &Value, want: &str| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(want));
+    if definition["buildType"].as_str() != Some(GITHUB_WORKFLOW_BUILD)
+        || !same(
+            &definition["externalParameters"]["workflow"]["repository"],
+            repository,
+        )
+    {
+        return Err(format!("not built by a workflow of {repository}"));
+    }
+    let built_by = &statement["predicate"]["runDetails"]["builder"]["id"];
+    if !same(built_by, builder) {
+        return Err(format!(
+            "built by {}, not {builder}",
+            built_by.as_str().unwrap_or("an unnamed builder")
+        ));
+    }
+    if definition["internalParameters"]["github"]["runner_environment"].as_str()
+        != Some("github-hosted")
+    {
+        return Err("not built on a GitHub-hosted runner".into());
+    }
+    Ok(())
+}
+
+/// Check that the archive `name` of the release `tag` has a build provenance
+/// attestation of [`BUILD_WORKFLOW`] run at `tag` in this repository. A
+/// release published before its workflow attested its archives has none,
+/// and is not installed.
+fn attested(fetch: Fetch, tag: &str, name: &str, archive: &[u8]) -> Result<(), String> {
+    let slug = slug()?;
+    let digest = format!("{:x}", Sha256::digest(archive));
+    let repository = format!("https://github.com/{slug}");
+    let builder = format!("{repository}/{BUILD_WORKFLOW}@refs/tags/{tag}");
+    let refused = |why: String| format!("{name} has no valid build provenance attestation: {why}");
+    let listing = fetch(&format!(
+        "https://api.github.com/repos/{slug}/attestations/sha256:{digest}?per_page=100&predicate_type=provenance"
+    ))
+    .map_err(refused)?;
+    let listing: Value = serde_json::from_slice(&listing).map_err(|e| refused(e.to_string()))?;
+    let mut why = "GitHub lists none".to_string();
+    for attestation in listing["attestations"].as_array().into_iter().flatten() {
+        // The API serves the bundle inline, or at `bundle_url`
+        // Snappy-compressed.
+        let bundle = match (&attestation["bundle"], attestation["bundle_url"].as_str()) {
+            (b, _) if b.is_object() => Ok(b.clone()),
+            (_, Some(url)) if url.starts_with("https://") => fetch(url)
+                .and_then(|b| unsnappy(&b))
+                .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())),
+            _ => Err("an attestation with no bundle".to_string()),
+        };
+        match bundle.and_then(|b| attests(&b, &repository, &builder, name, &digest)) {
+            Ok(()) => return Ok(()),
+            Err(e) => why = e,
+        }
+    }
+    Err(refused(why))
+}
+
+/// The largest bundle the updater decompresses.
+const MAX_BUNDLE: usize = 16 * 1024 * 1024;
+
+/// Decompress a Snappy block (`application/x-snappy`, the format of an
+/// attestation's `bundle_url`): the length as a varint, then literals and
+/// copies of earlier output.
+fn unsnappy(input: &[u8]) -> Result<Vec<u8>, String> {
+    let bad = || "invalid Snappy data".to_string();
+    let mut at = 0usize;
+    let mut take = |n: usize| -> Result<&[u8], String> {
+        let bytes = input
+            .get(at..at.checked_add(n).ok_or_else(bad)?)
+            .ok_or_else(bad)?;
+        at += n;
+        Ok(bytes)
+    };
+    let mut len = 0usize;
+    for shift in (0..=28).step_by(7) {
+        let b = take(1)?[0];
+        len |= usize::from(b & 0x7f) << shift;
+        if b < 0x80 {
+            break;
+        }
+        if shift == 28 {
+            return Err(bad());
+        }
+    }
+    if len > MAX_BUNDLE {
+        return Err("attestation bundle too large".into());
+    }
+    let le = |b: &[u8]| {
+        b.iter()
+            .rev()
+            .fold(0usize, |n, &x| (n << 8) | usize::from(x))
+    };
+    let mut out = Vec::with_capacity(len);
+    while out.len() < len {
+        let tag = take(1)?[0];
+        let size = usize::from(tag >> 2);
+        let (n, offset) = match tag & 3 {
+            0 => {
+                let n = match size {
+                    0..60 => size,
+                    _ => le(take(size - 59)?),
+                } + 1;
+                out.extend_from_slice(take(n)?);
+                continue;
+            }
+            1 => (
+                (size & 7) + 4,
+                (usize::from(tag >> 5) << 8) | usize::from(take(1)?[0]),
+            ),
+            2 => (size + 1, le(take(2)?)),
+            _ => (size + 1, le(take(4)?)),
+        };
+        if offset == 0 || offset > out.len() || out.len() + n > len {
+            return Err(bad());
+        }
+        for _ in 0..n {
+            out.push(out[out.len() - offset]);
+        }
+    }
+    if out.len() != len || at != input.len() {
+        return Err(bad());
+    }
+    Ok(out)
+}
 fn installed(path: &Path) -> Result<Version, String> {
     let out = Command::new(path)
         .arg("--version")
@@ -135,21 +359,30 @@ impl Drop for Stage {
 /// the caller explicitly selected it; even then an older version is refused.
 /// The caller must run the returned executable on its next pass.
 pub fn update(path: &Path, major: u64) -> Result<Option<Version>, String> {
+    update_from(&download, path, major)
+}
+
+/// [`update`], reading through `fetch`. Only a release the App published,
+/// whose archive matches its `SHA256SUMS` and has a build provenance
+/// attestation of [`BUILD_WORKFLOW`] at the release's tag, is installed.
+fn update_from(fetch: Fetch, path: &Path, major: u64) -> Result<Option<Version>, String> {
     let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
     let lock_path = crate::lock::TickLock::beside(&path);
     let _lock = crate::lock::TickLock::try_acquire(&lock_path)
         .map_err(|e| e.to_string())?
         .ok_or("another updater is running")?;
     let current = installed(&path)?;
-    let Some(next) = latest(&current, major)? else {
+    let Some(next) = latest(fetch, &current, major)? else {
         return Ok(None);
     };
     let base = format!("spl-asdlc-v{next}-{}", target()?);
     let suffix = if cfg!(windows) { "zip" } else { "tar.gz" };
     let name = format!("{base}.{suffix}");
     let url = format!("{REPOSITORY}/releases/download/v{next}");
-    let archive = download(&format!("{url}/{name}"))?;
-    let sums = download(&format!("{url}/SHA256SUMS"))?;
+    let archive = fetch(&format!("{url}/{name}"))?;
+    let sums = fetch(&format!("{url}/SHA256SUMS"))?;
+    verify(&archive, &sums, &name)?;
+    attested(fetch, &format!("v{next}"), &name, &archive)?;
     install(&path, &current, &next, &base, &name, &archive, &sums)?;
     Ok(Some(next))
 }
@@ -272,16 +505,50 @@ pub fn runner(file: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// An App's bot login.
+    fn bot(slug: &str) -> String {
+        format!("{slug}[bot]")
+    }
     fn releases() -> Vec<Release> {
+        let app = format!(r#""author":{{"login":"{}"}}"#, publisher());
         serde_json::from_str(
-            r#"[
-            {"tag_name":"v2.0.0"}, {"tag_name":"v1.19.0"},
-            {"tag_name":"v1.18.5"}, {"tag_name":"v1.20.0-rc.1"},
-            {"tag_name":"v1.21.0","prerelease":true},
-            {"tag_name":"v1.22.0","draft":true}, {"tag_name":"staging"}
-        ]"#,
+            &r#"[
+            {"tag_name":"v2.0.0",APP}, {"tag_name":"v1.19.0",APP},
+            {"tag_name":"v1.18.5",APP}, {"tag_name":"v1.20.0-rc.1",APP},
+            {"tag_name":"v1.21.0","prerelease":true,APP},
+            {"tag_name":"v1.22.0","draft":true,APP}, {"tag_name":"staging",APP},
+            {"tag_name":"v1.24.0","author":{"login":"WORKFLOW"}},
+            {"tag_name":"v1.25.0","author":{"login":"a-writer"}},
+            {"tag_name":"v1.26.0"}
+        ]"#
+            .replace("APP", &app)
+            .replace("WORKFLOW", &bot("github-actions")),
         )
         .unwrap()
+    }
+    #[test]
+    fn only_a_release_the_app_published_is_a_candidate() {
+        // ASDLC-9FEC: v1.24.0 to v1.26.0 were published by a workflow's
+        // token, a person and nobody known: passed over, never installed,
+        // and they do not hold back the App's v1.19.0.
+        assert_eq!(
+            candidate(&releases(), &Version::new(1, 18, 0), 1),
+            Some(Version::new(1, 19, 0))
+        );
+        assert_eq!(
+            candidate(&releases()[7..], &Version::new(1, 18, 0), 1),
+            None
+        );
+        let upper: Vec<Release> = serde_json::from_str(&format!(
+            r#"[{{"tag_name":"v1.19.0","author":{{"login":"{}"}}}}]"#,
+            publisher().to_uppercase()
+        ))
+        .unwrap();
+        assert_eq!(
+            candidate(&upper, &Version::new(1, 18, 0), 1),
+            Some(Version::new(1, 19, 0)),
+            "GitHub logins are case-insensitive"
+        );
     }
     #[test]
     fn updates_patches_and_minors_without_crossing_the_requested_major() {
@@ -340,6 +607,266 @@ mod tests {
             .is_err()
         );
     }
+    /// A Snappy block of literals only, as a test's `bundle_url` serves it.
+    fn snappy(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut n = data.len();
+        loop {
+            let b = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(b);
+                break;
+            }
+            out.push(b | 0x80);
+        }
+        for chunk in data.chunks(65536) {
+            // Tag 61: the literal's length minus one in two bytes.
+            out.push(61 << 2);
+            out.extend_from_slice(&((chunk.len() - 1) as u16).to_le_bytes());
+            out.extend_from_slice(chunk);
+        }
+        out
+    }
+    #[test]
+    fn a_snappy_block_is_decompressed_and_a_broken_one_refused() {
+        // "abc", then a copy of 6 bytes 3 back (tag 1), then a copy of 2
+        // bytes 9 back (tag 2): "abcabcabcab".
+        let block = [11, 8, b'a', b'b', b'c', 0x09, 3, 0x06, 9, 0];
+        assert_eq!(unsnappy(&block).unwrap(), b"abcabcabcab");
+        let long = vec![7u8; 70_000];
+        assert_eq!(unsnappy(&snappy(&long)).unwrap(), long);
+        // A copy before the start, a short or overlong block, a huge length.
+        for broken in [
+            &[3, 0x09, 3][..],
+            &[4, 8, b'a', b'b'][..],
+            &[1, 0, b'a', b'b'][..],
+            &[0xff, 0xff, 0xff, 0xff, 0x0f][..],
+        ] {
+            assert!(unsnappy(broken).is_err(), "{broken:?}");
+        }
+    }
+
+    /// The release the update tests publish: v1.1.0 of this host's target.
+    struct Published {
+        name: String,
+        archive: Vec<u8>,
+        sums: Vec<u8>,
+    }
+    /// A build provenance bundle of `subject` (name, sha256), built by
+    /// `builder` on `runner`.
+    fn bundle(subject: (&str, &str), builder: &str, runner: &str) -> Value {
+        let repository = REPOSITORY;
+        let statement = serde_json::json!({
+            "_type": "https://in-toto.io/Statement/v1",
+            "subject": [
+                {"name": "other.tar.gz", "digest": {"sha256": "00"}},
+                {"name": subject.0, "digest": {"sha256": subject.1}}
+            ],
+            "predicateType": PROVENANCE,
+            "predicate": {
+                "buildDefinition": {
+                    "buildType": GITHUB_WORKFLOW_BUILD,
+                    "externalParameters": {"workflow": {
+                        "ref": "refs/tags/v1.1.0",
+                        "repository": repository,
+                        "path": ".github/workflows/release-publish.yml"
+                    }},
+                    "internalParameters": {"github": {
+                        "event_name": "release",
+                        "runner_environment": runner
+                    }}
+                },
+                "runDetails": {"builder": {"id": builder}}
+            }
+        });
+        serde_json::json!({
+            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+            "verificationMaterial": {"certificate": {"rawBytes": ""}},
+            "dsseEnvelope": {
+                "payload": base64::engine::general_purpose::STANDARD
+                    .encode(statement.to_string()),
+                "payloadType": "application/vnd.in-toto+json",
+                "signatures": [{"sig": ""}]
+            }
+        })
+    }
+
+    /// ASDLC-9FEC. update: a release whose author is not the configured
+    /// App, or whose archive has no valid attestation, is not installed.
+    #[test]
+    #[cfg(unix)]
+    fn update_a_release_whose_author_is_not_the_configured_app_or_whose_archive_has_no_valid_attestation_is_not_installed()
+     {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("spl-update-origin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let cleanup = Stage(dir);
+        let path = cleanup.0.join("spl-asdlc");
+        let old = b"#!/bin/sh\necho spl-asdlc 1.0.0\n";
+        // The release v1.1.0 of this host's target, its archive and sums.
+        let base = format!("spl-asdlc-v1.1.0-{}", target().unwrap());
+        let name = format!("{base}.tar.gz");
+        std::fs::create_dir(cleanup.0.join(&base)).unwrap();
+        let binary = cleanup.0.join(&base).join("spl-asdlc");
+        std::fs::write(&binary, "#!/bin/sh\necho spl-asdlc 1.1.0\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tar = Command::new("tar")
+            .arg("-czf")
+            .arg("-")
+            .arg("-C")
+            .arg(&cleanup.0)
+            .arg(&base)
+            .output()
+            .unwrap();
+        assert!(tar.status.success());
+        let digest = format!("{:x}", Sha256::digest(&tar.stdout));
+        let release = Published {
+            sums: format!("{digest}  {name}\n").into_bytes(),
+            name,
+            archive: tar.stdout,
+        };
+        let slug = slug().unwrap();
+        let builder =
+            format!("https://github.com/{slug}/.github/workflows/binaries.yml@refs/tags/v1.1.0");
+        let good = bundle((&release.name, &digest), &builder, "github-hosted");
+        let listing = |bundles: &[Value]| -> Vec<u8> {
+            let all: Vec<Value> = bundles
+                .iter()
+                .map(|b| serde_json::json!({"bundle": b, "repository_id": 1}))
+                .collect();
+            serde_json::json!({ "attestations": all })
+                .to_string()
+                .into_bytes()
+        };
+        // One case: who published v1.1.0, and what GitHub lists for its
+        // archive's digest (`None`: nothing, a 404).
+        let run = |author: &str, attestations: Option<Vec<u8>>| {
+            std::fs::write(&path, old).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let releases = format!(
+                r#"[{{"tag_name":"v1.1.0","author":{{"login":"{author}"}}}},
+                    {{"tag_name":"v1.0.0","author":{{"login":"{}"}}}}]"#,
+                publisher()
+            );
+            let fetch = |url: &str| -> Result<Vec<u8>, String> {
+                let assets = format!("{REPOSITORY}/releases/download/v1.1.0/");
+                if url.starts_with(&format!("https://api.github.com/repos/{slug}/releases?")) {
+                    Ok(releases.clone().into_bytes())
+                } else if url == format!("{assets}{}", release.name) {
+                    Ok(release.archive.clone())
+                } else if url == format!("{assets}SHA256SUMS") {
+                    Ok(release.sums.clone())
+                } else if url.starts_with(&format!(
+                    "https://api.github.com/repos/{slug}/attestations/sha256:{digest}?"
+                )) {
+                    attestations
+                        .clone()
+                        .ok_or_else(|| "http status: 404".to_string())
+                } else if url == "https://blob.example/bundle.json.sn" {
+                    Ok(snappy(good.to_string().as_bytes()))
+                } else {
+                    Err(format!("unexpected {url}"))
+                }
+            };
+            let result = update_from(&fetch, &path, 1);
+            (result, std::fs::read(&path).unwrap() != old)
+        };
+
+        // Published by anyone but the App: not even a candidate.
+        for author in [
+            "a-writer".to_string(),
+            bot("github-actions"),
+            bot("other-app"),
+            PUBLISHER_SLUG.to_string(),
+        ] {
+            let (result, replaced) = run(&author, Some(listing(std::slice::from_ref(&good))));
+            assert_eq!(result, Ok(None), "{author}");
+            assert!(!replaced, "{author}");
+        }
+        // Published by the App, but the archive has no valid attestation.
+        let refused = [
+            ("none", None),
+            ("an empty list", Some(listing(&[]))),
+            (
+                "another workflow",
+                Some(listing(&[bundle(
+                    (&release.name, &digest),
+                    &format!(
+                        "https://github.com/{slug}/.github/workflows/evil.yml@refs/tags/v1.1.0"
+                    ),
+                    "github-hosted",
+                )])),
+            ),
+            (
+                "the binaries workflow of a branch",
+                Some(listing(&[bundle(
+                    (&release.name, &digest),
+                    &format!(
+                        "https://github.com/{slug}/.github/workflows/binaries.yml@refs/heads/x"
+                    ),
+                    "github-hosted",
+                )])),
+            ),
+            (
+                "another repository",
+                Some(listing(&[bundle(
+                    (&release.name, &digest),
+                    "https://github.com/someone/fork/.github/workflows/binaries.yml@refs/tags/v1.1.0",
+                    "github-hosted",
+                )])),
+            ),
+            (
+                "another archive",
+                Some(listing(&[bundle(
+                    ("spl-asdlc-v1.0.0-other.tar.gz", &digest),
+                    &builder,
+                    "github-hosted",
+                )])),
+            ),
+            (
+                "a self-hosted runner",
+                Some(listing(&[bundle(
+                    (&release.name, &digest),
+                    &builder,
+                    "self-hosted",
+                )])),
+            ),
+            (
+                "another predicate",
+                Some(listing(&[{
+                    let mut b = good.clone();
+                    b["dsseEnvelope"]["payloadType"] = "text/plain".into();
+                    b
+                }])),
+            ),
+        ];
+        for (what, attestations) in refused {
+            let (result, replaced) = run(&publisher(), attestations);
+            let e = result.unwrap_err();
+            assert!(
+                e.contains("has no valid build provenance attestation"),
+                "{what}: {e}"
+            );
+            assert!(!replaced, "{what}");
+        }
+        // The App's release with its attestation, inline or at
+        // `bundle_url`, is installed; a wrong one beside it changes nothing.
+        let at_url = serde_json::json!({ "attestations": [
+            {"bundle": null, "bundle_url": "https://blob.example/bundle.json.sn"}
+        ]})
+        .to_string()
+        .into_bytes();
+        let wrong = bundle((&release.name, &digest), &builder, "self-hosted");
+        for attestations in [listing(&[wrong, good.clone()]), at_url] {
+            let (result, replaced) = run(&publisher(), Some(attestations));
+            assert_eq!(result, Ok(Some(Version::new(1, 1, 0))));
+            assert!(replaced);
+            assert_eq!(installed(&path).unwrap(), Version::new(1, 1, 0));
+        }
+    }
+
     #[test]
     fn runner_config_requires_an_explicit_major() {
         assert!(toml::from_str::<RunnerConfig>("files = ['config.toml']").is_err());
