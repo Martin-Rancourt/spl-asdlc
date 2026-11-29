@@ -55,12 +55,22 @@ fn merge_back_pr(merge_state: &str, check: &str) -> PullRequest {
     pr
 }
 
-/// A `chore/merge-back-*` PR into `main`, green, at `head`.
-fn resolution_pr(head: &str) -> PullRequest {
-    let mut pr = green(pull_request(RESOLUTION_PR));
-    pr.head_ref = "chore/merge-back-2026-10-05-15-00-utc".into();
+/// A `chore/merge-back-*` PR into `main`, green, at `head`, naming no ticket.
+fn stray_resolution_pr(number: u64, head: &str) -> PullRequest {
+    let mut pr = green(pull_request(number));
+    pr.head_ref = format!("chore/merge-back-2026-10-05-15-{number}-utc");
     pr.head_sha = head.into();
-    pr.title = "chore(release): merge back acme-v1.2.0 (ABC-9)".into();
+    pr.title = "chore(release): merge back acme-v1.2.0".into();
+    pr
+}
+
+/// The `chore/merge-back-*` PR of the fix ticket: green, at `head`, its
+/// title ending in the fix ticket's id.
+fn resolution_pr(w: &World, head: &str) -> PullRequest {
+    let mut pr = stray_resolution_pr(RESOLUTION_PR, head);
+    pr.head_ref = "chore/merge-back-2026-10-05-15-00-utc".into();
+    let fix = &w.fix_tickets()[0];
+    pr.title = format!("chore(release): merge back acme-v1.2.0 ({})", fix.key);
     pr
 }
 
@@ -258,7 +268,7 @@ fn the_resolution_pr_is_merged_as_a_merge_commit_then_replayed_once_and_the_clos
     let w = World::blocked(merge_back_pr("DIRTY", "SUCCESS"));
     w.tick();
     assert_eq!(w.fix_tickets().len(), 1);
-    w.open_resolution(resolution_pr("h41"), CompareStatus::Ahead);
+    w.open_resolution(resolution_pr(&w, "h41"), CompareStatus::Ahead);
     let r = w.tick();
     assert!(r.ok(), "{r:?}");
     assert_eq!(
@@ -297,7 +307,7 @@ fn the_resolution_pr_is_merged_as_a_merge_commit_then_replayed_once_and_the_clos
 fn a_resolution_pr_without_the_release_tip_is_refused_and_said_once_per_head() {
     let w = World::blocked(merge_back_pr("DIRTY", "SUCCESS"));
     w.tick();
-    w.open_resolution(resolution_pr("h42"), CompareStatus::Diverged);
+    w.open_resolution(resolution_pr(&w, "h42"), CompareStatus::Diverged);
     w.tick();
     w.tick();
     assert!(w.writes_starting("merge ").is_empty(), "never merged");
@@ -313,11 +323,91 @@ fn a_resolution_pr_without_the_release_tip_is_refused_and_said_once_per_head() {
 fn a_red_resolution_pr_is_not_merged() {
     let w = World::blocked(merge_back_pr("DIRTY", "SUCCESS"));
     w.tick();
-    let mut pr = resolution_pr("h43");
+    let mut pr = resolution_pr(&w, "h43");
     pr.checks[0].conclusion = Some("FAILURE".into());
     w.open_resolution(pr, CompareStatus::Ahead);
     w.tick();
     assert!(w.writes_starting("merge ").is_empty());
+}
+
+/// `merge_back: with a fix ticket open, a green 'chore/merge-back-*' PR that
+/// does not name the fix ticket is not merged` (ASDLC-5TM3).
+#[test]
+fn with_a_fix_ticket_open_a_green_chore_merge_back_pr_that_does_not_name_the_fix_ticket_is_not_merged()
+ {
+    const STRAY: u64 = 42;
+    let w = World::blocked(merge_back_pr("DIRTY", "SUCCESS"));
+    w.tick();
+    let fix = w.fix_tickets()[0].key.clone();
+    // Green, conflict-free, its branch holding the release tip: all the
+    // bridge asked before, but it names no ticket.
+    w.open_resolution(stray_resolution_pr(STRAY, "h44"), CompareStatus::Ahead);
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    w.tick();
+    assert!(w.writes_starting("merge ").is_empty(), "never merged");
+    assert!(
+        r.waiting_lines()
+            .iter()
+            .any(|l| l.contains("#42") && l.contains("does not name the merge-back fix ticket")),
+        "{:?}",
+        r.waiting_lines()
+    );
+    let refusals: Vec<String> = w
+        .writes_starting(&format!("comment example-org/acme#{STRAY} "))
+        .into_iter()
+        .filter(|l| l.contains("spl-asdlc:merge-back-unnamed"))
+        .collect();
+    assert_eq!(refusals.len(), 1, "said once per head: {refusals:?}");
+    assert!(
+        !refusals[0].contains(&fix),
+        "the refusal does not hand out the fix ticket's id: {}",
+        refusals[0]
+    );
+    // Beside it, the PR that names the fix ticket is the one merged.
+    w.open_resolution(resolution_pr(&w, "h41"), CompareStatus::Ahead);
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    assert_eq!(
+        w.writes_starting("merge "),
+        vec![format!(
+            "merge example-org/acme#{RESOLUTION_PR} at h41 merge"
+        )]
+    );
+}
+
+#[test]
+fn several_chore_merge_back_prs_naming_the_fix_ticket_hold_until_one_is_left() {
+    let w = World::blocked(merge_back_pr("DIRTY", "SUCCESS"));
+    w.tick();
+    let mut second = resolution_pr(&w, "h45");
+    second.number = 43;
+    second.url = "https://github.com/example-org/acme/pull/43".into();
+    second.head_ref = "chore/merge-back-2026-10-05-16-00-utc".into();
+    w.open_resolution(resolution_pr(&w, "h41"), CompareStatus::Ahead);
+    w.open_resolution(second, CompareStatus::Ahead);
+    w.tick();
+    w.tick();
+    assert!(w.writes_starting("merge ").is_empty(), "neither is merged");
+    for n in [RESOLUTION_PR, 43] {
+        let said: Vec<String> = w
+            .writes_starting(&format!("comment example-org/acme#{n} "))
+            .into_iter()
+            .filter(|l| l.contains("spl-asdlc:merge-back-several"))
+            .collect();
+        assert_eq!(said.len(), 1, "#{n}: {said:?}");
+    }
+    // The second one closed: the one left is merged.
+    if let Some(Ok(open)) = w.github.state.borrow_mut().open_pulls.get_mut(&repo()) {
+        open.retain(|p| p.number != 43);
+    }
+    w.tick();
+    assert_eq!(
+        w.writes_starting("merge "),
+        vec![format!(
+            "merge example-org/acme#{RESOLUTION_PR} at h41 merge"
+        )]
+    );
 }
 
 #[test]

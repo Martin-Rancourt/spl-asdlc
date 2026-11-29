@@ -8,10 +8,11 @@
 //!    check red, or the App refused by the ruleset), says it once on the
 //!    release item, and opens one fix ticket under it, assigned to
 //!    `release.fix_assignee`, Ready, found again by its marker;
-//! 2. it merges a `chore/merge-back-*` PR into the default branch as a merge
-//!    commit, never a squash, once its checks are green, and only when its
-//!    branch contains the release branch's tip (a refusal is said once per
-//!    head on the PR);
+//! 2. it merges the `chore/merge-back-*` PR that names the fix ticket into
+//!    the default branch as a merge commit, never a squash, once its checks
+//!    are green, and only when its branch contains the release branch's tip;
+//!    one that does not name it, or one of several that do, is never merged
+//!    (ASDLC-5TM3; a refusal is said once per head on the PR);
 //! 3. once the release tag is in the default branch, it dispatches the
 //!    publication on the release branch with `replay: true`, once, which
 //!    deletes the branch and publishes nothing.
@@ -32,6 +33,7 @@ use crate::method::texts::{self, BlockedMergeBack, MergeBackBlock};
 use crate::method::vocabulary::{self, Status};
 use crate::tracker::{Item, ItemKind, NewItem, Priority};
 
+use super::link::Linked;
 use super::merge::{say_once, say_once_on_item, tracker_said};
 use super::release::{Candidate, fixer, release_children, release_tag_commit};
 use super::{Report, Tick, identity};
@@ -162,12 +164,36 @@ pub fn when_blocked(
         Ok(r) => Ok(r.contexts),
         Err(e) => Err(format!("the required checks of {default}: {e}")),
     };
-    if fix.is_some() {
+    // Only the one that names the fix ticket, as any PR names its ticket
+    // (ASDLC-5TM3): a head that merely starts with `chore/merge-back-` is
+    // never merged by the App, nor is any of several that name it.
+    if let Some(fix) = fix {
         let resolutions: Vec<&PullRequest> =
             open.iter().filter(|p| resolution_pr(p, &default)).collect();
         if resolutions.is_empty() {
             return;
         }
+        let mut named = Vec::new();
+        for pr in resolutions {
+            match names_fix(t, pr, &fix) {
+                Ok(true) => named.push(pr),
+                Ok(false) => refuse_unnamed(t, log, report, pr, tag),
+                Err(e) => {
+                    t.unreadable(report, &format!("pr#{}", pr.number), e);
+                    return;
+                }
+            }
+        }
+        let pr = match named.as_slice() {
+            [] => return,
+            [pr] => *pr,
+            several => {
+                for pr in several {
+                    refuse_several(t, log, report, pr, tag, several.len());
+                }
+                return;
+            }
+        };
         let required = match required() {
             Ok(r) => r,
             Err(e) => {
@@ -175,11 +201,7 @@ pub fn when_blocked(
                 return;
             }
         };
-        for pr in resolutions {
-            if land(t, log, report, pr, &tip, branch, &required) {
-                return;
-            }
-        }
+        land(t, log, report, pr, &tip, branch, &required);
         return;
     }
     let Some(pr) = open
@@ -290,6 +312,68 @@ fn resolution_pr(pr: &PullRequest, default: &str) -> bool {
         && pr
             .head_ref
             .starts_with(review::MERGE_BACK_RESOLUTION_PREFIX)
+}
+
+/// Whether a resolution PR names the merge-back fix ticket, by the rules
+/// every PR names its ticket by (`super::link`): the tracker's link, the id
+/// at the end of its title, or the item's URL in its body when declared. A
+/// PR that names several tickets names none.
+fn names_fix(t: &Tick, pr: &PullRequest, fix: &Item) -> Result<bool, String> {
+    match super::link::resolve(pr, t.tracker, &t.config.tracker) {
+        Ok(r) => Ok(matches!(r.linked, Linked::One(item) if item.key == fix.key)),
+        Err(e) => Err(format!("the ticket of {}: {e}", pr.url)),
+    }
+}
+
+/// A resolution PR that does not name the fix ticket: never merged by the
+/// bridge, said once per head. The text does not give the ticket's id: the
+/// fixer has it, a stranger to the fix need not learn it here.
+fn refuse_unnamed(t: &Tick, log: &mut ActionLog, report: &mut Report, pr: &PullRequest, tag: &str) {
+    t.wait(report, pr, "it does not name the merge-back fix ticket");
+    say_once(
+        t,
+        log,
+        report,
+        pr,
+        "merge-back-unnamed",
+        &[("head", &pr.head_sha)],
+        &format!(
+            "The bridge does not merge this PR: it does not name the fix ticket of the blocked merge back of `{}`. \
+             Only the `chore/merge-back-*` PR that names that ticket, as any PR names its ticket (its id at the end \
+             of the title), is merged as the merge back.",
+            texts::inert(tag)
+        ),
+    );
+}
+
+/// Several resolution PRs name the fix ticket: none is merged until one is
+/// left, said once per head on each.
+fn refuse_several(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    pr: &PullRequest,
+    tag: &str,
+    count: usize,
+) {
+    t.wait(
+        report,
+        pr,
+        format!("{count} PRs name the merge-back fix ticket"),
+    );
+    say_once(
+        t,
+        log,
+        report,
+        pr,
+        "merge-back-several",
+        &[("head", &pr.head_sha)],
+        &format!(
+            "The bridge does not merge this PR: {count} open `chore/merge-back-*` PRs name the fix ticket of the \
+             blocked merge back of `{}`. Close all but one; the bridge merges the one left once it may.",
+            texts::inert(tag)
+        ),
+    );
 }
 
 /// Merge a resolution PR as a merge commit once it may be: its branch holds

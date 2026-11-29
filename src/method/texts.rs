@@ -800,8 +800,9 @@ pub fn merge_back_fix_ticket(f: &BlockedMergeBack) -> (String, String) {
          - Publication run: {run}\n\
          - Never bring `{default}` into `release/**`: no PR from `{default}` into `{branch}`, no branch update from \
          the base, no local merge pushed to `{branch}`. It adds code no candidate covered.\n\
-         - The bridge merges the `chore/merge-back-*` PR as a merge commit, never a squash, once its required checks \
-         and its title check are green, and only when its branch contains the tip of `{branch}`. Then it dispatches \
+         - The bridge merges the `chore/merge-back-*` PR that names this ticket, and no other, as a merge commit, \
+         never a squash, once its required checks and its title check are green, and only when its branch contains \
+         the tip of `{branch}`; while several PRs name this ticket, it merges none. Then it dispatches \
          the publication on `{branch}` with `replay: true`, which deletes the branch and publishes nothing, and the \
          release closes.\n\
          - A person who resolves the merge back by hand (the recipe of « Release close » in \
