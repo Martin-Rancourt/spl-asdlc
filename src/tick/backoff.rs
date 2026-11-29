@@ -15,7 +15,8 @@
 //! refusal its answer (`refused`: status, digest, message); a tick reads the
 //! last row of refusals back ([`ActionLog::refusals`]). Losing the file costs
 //! one more try, never a duplicate. Any other failure (a 5xx, a timeout, a
-//! rate limit, a moved base) is retried at the next tick, as before.
+//! rate limit, a PR GitHub says is not mergeable while it computes it, a
+//! moved base) is retried at the next tick, as before.
 
 use serde_json::{Value, json};
 
@@ -65,25 +66,42 @@ impl Refusal {
     }
 }
 
-/// The wordings of a 403 or a 405 that a retry may change: a rate limit
-/// (primary or secondary), GitHub's abuse detection, a base that moved
-/// under the merge, an explicit "try again".
-const TRANSIENT: [&str; 5] = [
+/// The wordings of a 403 or a 405 that a retry may change, whatever else
+/// the message says: a rate limit (primary or secondary), GitHub's abuse
+/// detection, mergeability GitHub is still computing after a push or a check
+/// turning green, a base or head that moved, an explicit "try again".
+const TRANSIENT: [&str; 6] = [
     "rate limit",
     "abuse",
+    "mergeable",
+    "was modified",
     "try again",
     "try the merge again",
-    "base branch was modified",
+];
+
+/// The wordings that name a cause a retry cannot change: a missing App
+/// permission or a repository rule.
+const PERMANENT: [&str; 5] = [
+    "permission",
+    "resource not accessible by integration",
+    "repository rule",
+    "rule violation",
+    "protected branch",
 ];
 
 /// The refusal GitHub would repeat, if this answer is one: a 403 or a 405
-/// whose message is no rate limit nor an invitation to try again. Anything
-/// else (a 5xx, no status, a 409, a 422) is retried at the next tick.
+/// whose message names a missing permission or a repository rule, and no
+/// rate limit, mergeability or invitation to try again. Anything else (a
+/// 405 "Pull Request is not mergeable", another 403 or 405, a 5xx, no
+/// status, a 409, a 422) is retried at the next tick.
 pub fn permanent(status: Option<u16>, detail: &str) -> Option<Refusal> {
     let status = status.filter(|s| matches!(s, 403 | 405))?;
     let message = normalise(detail);
     let lower = message.to_lowercase();
     if TRANSIENT.iter().any(|w| lower.contains(w)) {
+        return None;
+    }
+    if !PERMANENT.iter().any(|w| lower.contains(w)) {
         return None;
     }
     Some(Refusal { status, message })
@@ -267,6 +285,14 @@ mod tests {
         assert_eq!(r.status, 405);
         assert!(r.message.starts_with("refusing to allow"), "{r:?}");
         assert!(remedy(&r.message).unwrap().contains("Workflows permission"));
+        assert!(permanent(Some(405), "HTTP 405: Repository rule violations found").is_some());
+        assert!(
+            permanent(
+                Some(405),
+                "HTTP 405: At least 1 approving review is required. Protected branch update failed"
+            )
+            .is_some()
+        );
         assert!(
             permanent(
                 Some(403),
@@ -290,14 +316,16 @@ mod tests {
                 Some(405),
                 "HTTP 405: Base branch was modified. Review and try the merge again.",
             ),
+            (Some(405), "HTTP 405: Pull Request is not mergeable"),
+            (Some(405), "HTTP 405: not now"),
         ] {
             assert_eq!(permanent(status, detail), None, "{status:?} {detail}");
         }
         assert_eq!(
-            permanent(Some(405), "HTTP 405:  not\n now")
+            permanent(Some(403), "HTTP 403:  Repository rule\n violations found")
                 .unwrap()
                 .message,
-            "not now",
+            "Repository rule violations found",
             "whitespace does not make another answer"
         );
     }

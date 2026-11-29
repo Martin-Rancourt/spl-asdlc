@@ -3752,8 +3752,6 @@ fn a_dismissal_is_not_repeated_when_the_merge_is_refused() {
     let (report, _) = w.tick(false);
     assert!(!report.ok());
     w.github.state.borrow_mut().failing_writes.clear();
-    // A 405 is backed off for an hour (ASDLC-7FV4).
-    w.later(3600);
     let (report, _) = w.tick(false);
     assert!(report.ok(), "{report:?}");
     let writes = w.github_writes();
@@ -5514,8 +5512,8 @@ fn a_new_head_resets_the_back_off() {
     );
 }
 
-/// A transient error (a 5xx, a secondary rate limit) is retried at the next
-/// tick, as before.
+/// A transient error (a 5xx, a secondary rate limit, a PR not mergeable yet,
+/// a moved base) is retried at the next tick, as before.
 #[test]
 fn a_transient_refusal_is_retried_at_the_next_tick() {
     for (status, detail) in [
@@ -5525,6 +5523,13 @@ fn a_transient_refusal_is_retried_at_the_next_tick() {
             "HTTP 403: You have exceeded a secondary rate limit",
         ),
         (None, "timed out"),
+        // GitHub says so while it computes mergeability after a push or a
+        // check turning green: backing it off would delay a normal merge.
+        (Some(405), "HTTP 405: Pull Request is not mergeable"),
+        (
+            Some(405),
+            "HTTP 405: Base branch was modified. Review and try the merge again.",
+        ),
     ] {
         let mut w = World::new();
         no_review(&mut w);
