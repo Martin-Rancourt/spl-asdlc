@@ -2,29 +2,24 @@
 
 ## [1.19.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.18.0...v1.19.0) (2026-11-29)
 
+EN: Releases keep running with less to do by hand: the release note now writes itself, a blocker already fixed in the candidate stops holding things up, and a missing permission now explains itself instead of leaving a release stuck. Pull request checks can also catch a feature flag that drifted out of sync, and an urgent patch can bring along the release notes a project writes for itself.
 
-### Features
+FR : Les releases roulent encore plus seules : la note de version s'écrit maintenant elle-même, un bloqueur déjà corrigé dans le candidat ne retient plus rien, et une permission manquante s'explique maintenant elle-même au lieu de laisser une release coincée. Les vérifications de pull request détectent aussi un feature flag désynchronisé, et un correctif urgent peut embarquer les notes de version qu'un projet écrit lui-même.
 
-* **guards:** check the feature flags against feature-flags.toml (ASDLC-S9JV) ([#236](https://github.com/Martin-Rancourt/spl-asdlc/issues/236)) ([edb05cd](https://github.com/Martin-Rancourt/spl-asdlc/commit/edb05cdc06a6ddd34dd6264f62c0dd65b537db5c))
-* **release:** a patch carries the App's own commits of main (ASDLC-7SWR) ([#235](https://github.com/Martin-Rancourt/spl-asdlc/issues/235)) ([d26f075](https://github.com/Martin-Rancourt/spl-asdlc/commit/d26f075ae2ee2314d20ef94e623a895d2d343f02))
+- EN: Each release's note now writes itself as soon as the release is cut, so there is nothing left to fill in by hand before it ships.
+  FR : La note de chaque release s'écrit maintenant elle-même dès que la release est coupée, donc il n'y a plus rien à remplir à la main avant qu'elle parte.
 
+- EN: A ticket that is blocking a release stops holding it back as soon as its fix has landed in the release candidate, instead of staying stuck forever.
+  FR : Un ticket qui bloque une release arrête de la retenir dès que son correctif est dans le candidat, au lieu de rester coincé pour toujours.
 
-### Bug Fixes
+- EN: When a release cannot close because a required permission is missing, the error now says exactly which one and how to grant it, instead of leaving it a mystery.
+  FR : Quand une release ne peut pas se fermer à cause d'une permission manquante, l'erreur dit maintenant exactement laquelle et comment l'accorder, au lieu de rester un mystère.
 
-* **release:** free a hand-laid blocker once its fix is in the candidate (ASDLC-KCXJ) ([#247](https://github.com/Martin-Rancourt/spl-asdlc/issues/247)) ([291acc9](https://github.com/Martin-Rancourt/spl-asdlc/commit/291acc9b55651b72655a3366bbff2bd9afa67828))
-* **release:** name the missing Workflows permission when the merge back is refused (ASDLC-W9HG) ([#246](https://github.com/Martin-Rancourt/spl-asdlc/issues/246)) ([f885fe7](https://github.com/Martin-Rancourt/spl-asdlc/commit/f885fe705a063ae61e56b1b57731945783d97109))
-* **release:** the unified note ticket is refined and frees the GO once merged (ASDLC-DJCU) ([#238](https://github.com/Martin-Rancourt/spl-asdlc/issues/238)) ([a3dbc3b](https://github.com/Martin-Rancourt/spl-asdlc/commit/a3dbc3b829621e77467914b8359b02868007c32d))
+- EN: Pull request checks can now catch a feature flag that has drifted out of sync with its configuration file, before it reaches production.
+  FR : Les vérifications de pull request détectent maintenant un feature flag désynchronisé avec son fichier de configuration, avant qu'il n'arrive en production.
 
-
-### Chores
-
-* **qa:** drop run id from security report (ASDLC-DJ34) ([e3bfab1](https://github.com/Martin-Rancourt/spl-asdlc/commit/e3bfab1de7922917ee3fba664a0b5ab4e8d8d9b2))
-* **qa:** security report for v1.18.0-rc.3 (ASDLC-DJ34) ([b670c2a](https://github.com/Martin-Rancourt/spl-asdlc/commit/b670c2a1e9c8d55b6e7973a5b071026cbd84b8cc))
-
-
-### Tests
-
-* **qa:** consolidate v1.18.0-rc.3 (ASDLC-U2B7) ([0a946f7](https://github.com/Martin-Rancourt/spl-asdlc/commit/0a946f7228262c816b43bf9c33f17d47f812ed96))
+- EN: An urgent patch can now bring along the release notes a project writes for itself, instead of shipping without them.
+  FR : Un correctif urgent peut maintenant embarquer les notes de version qu'un projet écrit lui-même, au lieu de partir sans elles.
 
 ## [1.18.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.17.0...v1.18.0) (2026-11-27)
 
