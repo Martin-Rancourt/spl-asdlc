@@ -59,14 +59,22 @@ pub fn key(ticket: &str, verdict: &Verdict) -> String {
     }
 }
 
+/// The ticket's URL when GitHub can link to it: an http(s) one. A tracker
+/// may give its items another scheme (`livela://item/…`), which GitHub
+/// refuses as a check run's `details_url` (HTTP 422).
+fn web_url(ticket: &Item) -> Option<&str> {
+    let url = ticket.url.as_str();
+    (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
+}
+
 /// The run that says `verdict` on `head` for `ticket`; `None` when there is
 /// no ticket (a PR with no linked ticket gets no contract check).
 pub fn output(ticket: &Item, head: &str, verdict: &Verdict) -> Option<NewCheckRun> {
     let doc = contract_doc_url();
-    let named = if ticket.url.is_empty() {
-        ticket.key.clone()
-    } else {
-        format!("[{}]({})", ticket.key, ticket.url)
+    let url = web_url(ticket);
+    let named = match url {
+        Some(u) => format!("[{}]({u})", ticket.key),
+        None => ticket.key.clone(),
     };
     let (conclusion, title, summary) = match verdict {
         Verdict::NoTicket => return None,
@@ -104,7 +112,7 @@ pub fn output(ticket: &Item, head: &str, verdict: &Verdict) -> Option<NewCheckRu
         external_id: key(&ticket.key, verdict),
         title,
         summary,
-        details_url: (!ticket.url.is_empty()).then(|| ticket.url.clone()),
+        details_url: url.map(str::to_string),
     })
 }
 
@@ -289,4 +297,56 @@ fn denied(report: &mut Report, status: Option<u16>, detail: &str, until: Option<
         "{DENIED}: GitHub refused it ({status}{detail}); the GitHub App needs Checks: read and write. \
          The bridge's comments still say why a PR is held{next}"
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::method::vocabulary::{ItemState, StateKind};
+
+    fn ticket(url: &str) -> Item {
+        Item {
+            id: "id-7".into(),
+            key: "ABC-7".into(),
+            title: "A ticket".into(),
+            description: String::new(),
+            url: url.into(),
+            state: ItemState {
+                name: "In Review".into(),
+                status: None,
+                kind: StateKind::Started,
+            },
+            labels: vec![],
+            assignee: None,
+            parent: None,
+            archived: false,
+        }
+    }
+
+    /// contract_check: a ticket with a livela:// url gets a check with no
+    /// details_url and no link (GitHub takes only an http(s) URL there).
+    #[test]
+    fn a_ticket_with_a_livela_url_gets_a_check_with_no_details_url_and_no_link() {
+        let incomplete = Verdict::Incomplete(vec!["a `## Goal` section".into()]);
+        for verdict in [Verdict::Complete, incomplete] {
+            let run = output(&ticket("livela://item/ABC-7"), "head-7", &verdict).unwrap();
+            assert_eq!(run.details_url, None);
+            assert!(!run.summary.contains("livela://"), "{}", run.summary);
+            assert!(!run.summary.contains("[ABC-7]"), "{}", run.summary);
+            assert!(run.summary.contains("The contract of ABC-7 is"));
+        }
+    }
+
+    /// An http(s) URL is still linked, in the summary and as the details.
+    #[test]
+    fn a_ticket_with_a_web_url_is_still_linked() {
+        for url in ["https://tracker.test/ABC-7", "http://tracker.test/ABC-7"] {
+            let run = output(&ticket(url), "head-7", &Verdict::Complete).unwrap();
+            assert_eq!(run.details_url.as_deref(), Some(url));
+            assert!(run.summary.contains(&format!("[ABC-7]({url})")));
+        }
+        let run = output(&ticket(""), "head-7", &Verdict::Complete).unwrap();
+        assert_eq!(run.details_url, None);
+        assert!(!run.summary.contains("[ABC-7]"));
+    }
 }
