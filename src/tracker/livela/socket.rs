@@ -309,6 +309,16 @@ pub fn encode<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).expect("a protocol value always serializes")
 }
 
+/// The start of the error a server answers to a request it does not
+/// understand ([`decode_request`]).
+pub const NOT_UNDERSTOOD: &str = "a request is not understood";
+
+/// Whether an error is a server's answer to a method it does not know: a
+/// runner older than this program, within the same major.
+pub fn unknown_method(error: &str) -> bool {
+    error.starts_with(NOT_UNDERSTOOD) && error.contains("unknown variant")
+}
+
 /// Decode a request line. The major is read first: a line of another major
 /// is refused before its call is parsed.
 pub fn decode_request(line: &str) -> Result<Request, String> {
@@ -318,7 +328,7 @@ pub fn decode_request(line: &str) -> Result<Request, String> {
     if major != Some(MAJOR) {
         return Err(other_major(major));
     }
-    serde_json::from_value(value).map_err(|e| format!("a request is not understood: {e}"))
+    serde_json::from_value(value).map_err(|e| format!("{NOT_UNDERSTOOD}: {e}"))
 }
 
 /// Decode a response line. A response of another major is refused.
@@ -628,6 +638,20 @@ impl SocketStore {
     fn must<T: DeserializeOwned>(&self, call: Call) -> T {
         self.request(call).unwrap_or_else(|e| panic!("{e}"))
     }
+
+    /// A query of what the store offers, which a runner older than this
+    /// program may not know: the program updates itself within its major,
+    /// the runner's socket may lag behind. A method the server does not
+    /// know is not offered (`T::default()`: `false`, or `None` for « it
+    /// does not say »), as the store slice's default says, and the pass
+    /// goes on; a broken socket still stops it.
+    fn offered<T: DeserializeOwned + Default>(&self, call: Call) -> T {
+        match self.request(call) {
+            Ok(v) => v,
+            Err(e) if unknown_method(&e) => T::default(),
+            Err(e) => panic!("{e}"),
+        }
+    }
 }
 
 impl LivelaStore for SocketStore {
@@ -648,7 +672,7 @@ impl LivelaStore for SocketStore {
         self.must(Call::ParticipantName { id: id.into() })
     }
     fn participant_is_human(&self, id: &str) -> Option<bool> {
-        self.must(Call::ParticipantIsHuman { id: id.into() })
+        self.offered(Call::ParticipantIsHuman { id: id.into() })
     }
     fn project(&self, reference: &str) -> Result<Option<LivelaProject>, String> {
         self.request(Call::Project {
@@ -779,7 +803,7 @@ impl LivelaStore for SocketStore {
         })
     }
     fn removes_web_links(&self) -> bool {
-        self.must(Call::RemovesWebLinks)
+        self.offered(Call::RemovesWebLinks)
     }
     fn remove_web_link(&mut self, id: &str, url: &str) -> Result<(), String> {
         self.request(Call::RemoveWebLink {
@@ -788,7 +812,7 @@ impl LivelaStore for SocketStore {
         })
     }
     fn creates_tasks(&self) -> bool {
-        self.must(Call::CreatesTasks)
+        self.offered(Call::CreatesTasks)
     }
     fn create_task(
         &mut self,
@@ -819,7 +843,7 @@ impl LivelaStore for SocketStore {
         self.request(Call::MakeTicket { id: id.into() })
     }
     fn creates_milestones(&self) -> bool {
-        self.must(Call::CreatesMilestones)
+        self.offered(Call::CreatesMilestones)
     }
     fn create_milestone(
         &mut self,
@@ -836,7 +860,7 @@ impl LivelaStore for SocketStore {
         })
     }
     fn holds_pr_reviews(&self) -> bool {
-        self.must(Call::HoldsPrReviews)
+        self.offered(Call::HoldsPrReviews)
     }
     fn pr_reviews(&self, id: &str, url: &str) -> Option<String> {
         self.must(Call::PrReviews {
@@ -852,7 +876,7 @@ impl LivelaStore for SocketStore {
         })
     }
     fn holds_implementation_blocks(&self) -> bool {
-        self.must(Call::HoldsImplementationBlocks)
+        self.offered(Call::HoldsImplementationBlocks)
     }
     fn implementation_blockers(&self, id: &str) -> Result<Vec<String>, String> {
         self.request(Call::ImplementationBlockers { id: id.into() })
@@ -864,7 +888,7 @@ impl LivelaStore for SocketStore {
         })
     }
     fn holds_decisions(&self) -> bool {
-        self.must(Call::HoldsDecisions)
+        self.offered(Call::HoldsDecisions)
     }
     fn decisions(&self, id: &str) -> Result<Vec<LivelaDecision>, String> {
         self.request(Call::Decisions { id: id.into() })

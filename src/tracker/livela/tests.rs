@@ -1673,6 +1673,150 @@ mod over_the_socket {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A runner's socket older than this program: the methods it does not
+    /// know yet are refused as its own server code refuses them, as a
+    /// request it does not understand.
+    fn serve_older(store: &Served, unknown: &'static [&'static str]) -> std::path::PathBuf {
+        let path = socket_path();
+        let listener = UnixListener::bind(&path).unwrap();
+        let store = store.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let store = store.clone();
+                let stream = stream.unwrap();
+                std::thread::spawn(move || {
+                    socket::serve_stream_with(stream, |line| {
+                        let mut line = line.to_string();
+                        for op in unknown {
+                            line = line.replace(
+                                &format!("\"op\":\"{op}\""),
+                                &format!("\"op\":\"{op}_unknown_to_this_runner\""),
+                            );
+                        }
+                        socket::handle(&mut *store.lock().unwrap(), &line)
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        path
+    }
+
+    const NEWER: &[&str] = &["removes_web_links", "remove_web_link"];
+
+    /// ASDLC-85SU: a runner that does not know `removes_web_links` yet does
+    /// not offer it; the conformance suite goes on and says so.
+    #[test]
+    fn a_capability_an_older_runner_does_not_know_is_not_offered() {
+        let store: Served = Arc::new(Mutex::new(MemStore::default()));
+        let path = serve_older(&store, NEWER);
+        let client = SocketStore::connect(&path).unwrap();
+        let refused = socket::handle(
+            &mut *store.lock().unwrap(),
+            &socket::encode(&socket::Request {
+                major: MAJOR,
+                author: None,
+                call: socket::Call::RemovesWebLinks,
+            })
+            .replace(
+                "removes_web_links",
+                "removes_web_links_unknown_to_this_runner",
+            ),
+        );
+        assert!(
+            socket::decode_response(&refused)
+                .unwrap()
+                .error
+                .is_some_and(|e| socket::unknown_method(&e)),
+            "{refused}"
+        );
+        assert!(!client.removes_web_links(), "not offered, no panic");
+        let t = Livela::new(client, "TD", StatusTable::identity());
+        assert!(!t.unlinks_prs());
+        let facts = || store.lock().unwrap().facts.len() as u64;
+        let report =
+            conformance::run_with(&t, &StatusTable::identity(), "1", Some(&facts)).unwrap();
+        assert!(
+            report.not_offered.contains(&"PR unlink".to_string()),
+            "{:?}",
+            report.not_offered
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The GitHub sync through an older runner's socket: a PR renamed so
+    /// that it no longer names a ticket keeps the link the bridge laid, as
+    /// before, and the pass goes on.
+    #[test]
+    fn the_sync_through_an_older_runner_keeps_the_link_and_goes_on() {
+        use crate::github::fake::{FakeGitHub, pull_request};
+        use crate::github::{Identity, PullRequest, RepoSlug, Timestamp};
+        let store: Served = Arc::new(Mutex::new(MemStore::default()));
+        let path = serve_older(&store, NEWER);
+        let t = Livela::new(
+            SocketStore::connect(&path).unwrap(),
+            "TD",
+            StatusTable::identity(),
+        );
+        let a = t.create_item(&new_item("a", Status::InReview)).unwrap();
+        let b = t.create_item(&new_item("b", Status::InProgress)).unwrap();
+        let mut config = crate::config::spec_example::config();
+        config.tracker.kind = crate::config::TrackerKind::Livela;
+        config.tracker.team_keys.clear();
+        let repo = RepoSlug::parse(&config.product.repository).unwrap();
+        let github = FakeGitHub::new();
+        let open = |pr: &PullRequest| {
+            let mut s = github.state.borrow_mut();
+            s.open_pulls.insert(repo.clone(), Ok(vec![pr.clone()]));
+            s.updated_pulls.insert(repo.clone(), Ok(vec![pr.clone()]));
+        };
+        {
+            let mut s = github.state.borrow_mut();
+            s.identity = Some(Identity::App {
+                slug: "spl-asdlc".into(),
+                app_id: "1".into(),
+            });
+            s.merged_pulls.insert(repo.clone(), Ok(Vec::new()));
+            s.closed_pulls.insert(repo.clone(), Ok(Vec::new()));
+        }
+        let pr = PullRequest {
+            title: format!("fix: x, follow-up of {} ({})", b.key, a.key),
+            updated_at: Timestamp::parse("2026-10-25T10:00:00Z"),
+            ..pull_request(1)
+        };
+        open(&pr);
+        let dir = std::env::temp_dir().join(format!(
+            "spl-asdlc-livela-older-sync-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host = crate::job::Host {
+            config_path: std::path::Path::new(crate::config::DEFAULT_PATH),
+            tracker: &t,
+            budget: None,
+            log_path: Some(dir.join("acme.jsonl")),
+            env: &|_| None,
+        };
+        let out = crate::sync::pass_with(&host, &config, &github);
+        assert!(out.ok, "{out:?}");
+        assert_eq!(t.items_linked_to_pr(&pr.url).unwrap().len(), 2);
+        let pr = PullRequest {
+            title: format!("fix: x ({})", a.key),
+            updated_at: Timestamp::parse("2026-10-25T11:00:00Z"),
+            ..pr
+        };
+        open(&pr);
+        let out = crate::sync::pass_with(&host, &config, &github);
+        assert!(out.ok, "the pass goes on: {out:?}");
+        let mut linked = t.items_linked_to_pr(&pr.url).unwrap();
+        linked.sort();
+        let mut both = vec![a.key.clone(), b.key.clone()];
+        both.sort();
+        assert_eq!(linked, both, "the link is kept, as today");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn a_write_with_no_author_is_signed_spl_asdlc_and_the_author_restored() {
         let mut store = MemStore::default();
