@@ -72,6 +72,9 @@ pub struct FakeTracker {
     /// default); true plays Livela, which keeps such a block as a
     /// `blocked_by` entry with a kind (ASDLC-QFSB).
     pub implementation_in_blocked_by: bool,
+    /// Whether it removes a PR's link from an item (true by default); false
+    /// plays a tracker, or a Livela runner, that cannot.
+    pub unlinking: bool,
     pub state: RefCell<FakeState>,
 }
 
@@ -96,6 +99,7 @@ impl FakeTracker {
             decisions: false,
             implementation_blocks: false,
             implementation_in_blocked_by: false,
+            unlinking: true,
             state: RefCell::new(FakeState::default()),
         }
     }
@@ -721,6 +725,24 @@ impl Tracker for FakeTracker {
                 st.links.push(pr_url.to_string());
             }
         })
+    }
+
+    fn unlinks_prs(&self) -> bool {
+        self.unlinking
+    }
+
+    fn unlink_pr(&self, key: &str, pr_url: &str) -> TResult<()> {
+        if !self.unlinking {
+            return Err(TrackerError::refused(
+                format!("link of {pr_url} on {key}"),
+                "this tracker removes no PR link",
+            ));
+        }
+        if !self.read(key)?.links.iter().any(|l| l == pr_url) {
+            return Ok(());
+        }
+        self.record(format!("unlink {key} {pr_url}"))?;
+        self.with(key, |st| st.links.retain(|l| l != pr_url))
     }
 
     fn holds_pr_status(&self) -> bool {

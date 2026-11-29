@@ -200,6 +200,11 @@ pub enum Call {
         url: String,
         code: String,
     },
+    RemovesWebLinks,
+    RemoveWebLink {
+        id: String,
+        url: String,
+    },
     CreatesTasks,
     CreateTask {
         project: String,
@@ -274,6 +279,7 @@ impl Call {
                 | Call::RemoveRelation { .. }
                 | Call::AddWebLink { .. }
                 | Call::SetPrStatus { .. }
+                | Call::RemoveWebLink { .. }
                 | Call::CreateTask { .. }
                 | Call::MakeTicket { .. }
                 | Call::CreateMilestone { .. }
@@ -424,6 +430,8 @@ fn call<S: LivelaStore + ?Sized>(s: &mut S, call: Call) -> Response {
         Call::RemoveRelation { id, kind, target } => answer(s.remove_relation(&id, kind, &target)),
         Call::AddWebLink { id, url, title } => answer(s.add_web_link(&id, &url, &title)),
         Call::SetPrStatus { id, url, code } => answer(s.set_pr_status(&id, &url, &code)),
+        Call::RemovesWebLinks => ok(to_value(s.removes_web_links())),
+        Call::RemoveWebLink { id, url } => answer(s.remove_web_link(&id, &url)),
         Call::CreatesTasks => ok(to_value(s.creates_tasks())),
         Call::CreateTask {
             project,
@@ -768,6 +776,15 @@ impl LivelaStore for SocketStore {
             id: id.into(),
             url: url.into(),
             code: code.into(),
+        })
+    }
+    fn removes_web_links(&self) -> bool {
+        self.must(Call::RemovesWebLinks)
+    }
+    fn remove_web_link(&mut self, id: &str, url: &str) -> Result<(), String> {
+        self.request(Call::RemoveWebLink {
+            id: id.into(),
+            url: url.into(),
         })
     }
     fn creates_tasks(&self) -> bool {

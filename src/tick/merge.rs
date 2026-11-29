@@ -504,7 +504,7 @@ fn one(
             log,
             report,
             &ticket.key,
-            &format!("link {}", pr.url),
+            &link::link_action(&pr.url),
             json!({}),
             || {
                 t.tracker

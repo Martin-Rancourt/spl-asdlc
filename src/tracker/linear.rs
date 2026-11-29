@@ -1068,6 +1068,24 @@ impl Tracker for Linear {
         )
         .map(|_| ())
     }
+
+    fn unlinks_prs(&self) -> bool {
+        true
+    }
+
+    /// The PR's attachment on the item deleted; none there, nothing written.
+    fn unlink_pr(&self, key: &str, pr_url: &str) -> TResult<()> {
+        let Some((id, _, _)) = self.pr_attachment(key, pr_url)? else {
+            return Ok(());
+        };
+        self.write(
+            &format!("unlink of {pr_url} from {key}"),
+            "mutation($id: String!) { attachmentDelete(id: $id) { success } }",
+            json!({"id": id}),
+            "attachmentDelete",
+        )
+        .map(|_| ())
+    }
 }
 
 #[cfg(test)]

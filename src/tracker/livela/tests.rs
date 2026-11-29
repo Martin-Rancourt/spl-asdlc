@@ -47,6 +47,9 @@ struct MemStore {
     decisions: Vec<(String, LivelaDecision)>,
     /// The participants it says are persons; `None`: it does not say.
     humans: Option<Vec<String>>,
+    /// Whether it removes no web link, as a runner that does not offer it
+    /// yet (ASDLC-85SU).
+    keeps_links: bool,
 }
 
 impl Default for MemStore {
@@ -72,6 +75,7 @@ impl Default for MemStore {
             decides: false,
             decisions: Vec::new(),
             humans: None,
+            keeps_links: false,
         }
     }
 }
@@ -316,6 +320,18 @@ impl LivelaStore for MemStore {
             .ok_or("no item")?
             .web_links
             .push(url.into());
+        Ok(())
+    }
+    fn removes_web_links(&self) -> bool {
+        !self.keeps_links
+    }
+    fn remove_web_link(&mut self, id: &str, url: &str) -> Result<(), String> {
+        self.fact(format!("unlink {id} {url}"));
+        self.items
+            .get_mut(id)
+            .ok_or("no item")?
+            .web_links
+            .retain(|w| w != url);
         Ok(())
     }
     fn set_pr_status(&mut self, id: &str, url: &str, code: &str) -> Result<(), String> {
@@ -566,6 +582,12 @@ impl LivelaStore for Shared {
     }
     fn add_web_link(&mut self, id: &str, url: &str, title: &str) -> Result<(), String> {
         self.borrow_mut().add_web_link(id, url, title)
+    }
+    fn removes_web_links(&self) -> bool {
+        self.borrow().removes_web_links()
+    }
+    fn remove_web_link(&mut self, id: &str, url: &str) -> Result<(), String> {
+        self.borrow_mut().remove_web_link(id, url)
     }
     fn set_pr_status(&mut self, id: &str, url: &str, code: &str) -> Result<(), String> {
         self.borrow_mut().set_pr_status(id, url, code)
@@ -1305,6 +1327,40 @@ fn a_task_a_pr_names_is_made_a_ticket_signed_once_and_follows_the_ticket_cycle()
     let report = conformance::run_with(&t, &StatusTable::identity(), "1", Some(&facts)).unwrap();
     assert!(report.passed.contains(&"make ticket".to_string()));
     assert!(!report.not_offered.contains(&"task to ticket".to_string()));
+}
+
+#[test]
+fn a_prs_link_is_removed_signed_by_the_bridge_and_only_where_the_store_can() {
+    let t = td(MemStore::default());
+    let item = t.create_item(&new_item("a", Status::InReview)).unwrap();
+    let pr = "https://github.com/example-org/acme/pull/9";
+    t.link_pr(&item.key, pr, "fix: a").unwrap();
+    assert!(t.unlinks_prs());
+    t.unlink_pr(&item.key, pr).unwrap();
+    assert!(t.items_linked_to_pr(pr).unwrap().is_empty());
+    let facts = t.store.borrow().facts.len();
+    t.unlink_pr(&item.key, pr).unwrap();
+    assert_eq!(t.store.borrow().facts.len(), facts, "gone: no fact");
+    let bridge = t.store.borrow().existing_bridge_participant().unwrap();
+    assert!(
+        t.store
+            .borrow()
+            .facts
+            .iter()
+            .any(|(who, what)| *who == bridge && what.starts_with("unlink ")),
+        "signed by the bridge"
+    );
+
+    // A store that removes no web link: the adapter says so, and the
+    // conformance suite does not ask it.
+    let t = td(MemStore {
+        keeps_links: true,
+        ..MemStore::default()
+    });
+    assert!(!t.unlinks_prs());
+    let facts = || t.store.borrow().facts.len() as u64;
+    let report = conformance::run_with(&t, &StatusTable::identity(), "1", Some(&facts)).unwrap();
+    assert!(report.not_offered.contains(&"PR unlink".to_string()));
 }
 
 #[test]

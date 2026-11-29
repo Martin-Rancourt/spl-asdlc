@@ -1028,3 +1028,51 @@ fn a_prs_status_is_its_attachments_subtitle_written_only_when_it_changes() {
     l.record_pr_status("ABC-7", pr, &PrStatus::Merged).unwrap();
     assert!(!bodies(&t).iter().any(|b| b.contains("attachmentUpdate")));
 }
+
+/// ASDLC-85SU: the PR's link removed is its attachment deleted; with no
+/// attachment on the item, nothing is written.
+#[test]
+fn a_prs_link_removed_is_its_attachment_deleted_once() {
+    let pr = "https://github.com/example-org/acme/pull/9";
+    let bodies = |t: &ScriptedTransport| -> Vec<String> {
+        t.log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| String::from_utf8_lossy(r.body.as_deref().unwrap_or_default()).into_owned())
+            .collect()
+    };
+    let (l, t) = linear();
+    assert!(l.unlinks_prs());
+    t.on_body(
+        "POST",
+        URL,
+        "attachmentsForURL",
+        200,
+        r#"{"data":{"attachmentsForURL":{"nodes":[{"id":"a-1","title":"t","subtitle":"","issue":{"identifier":"ABC-7"}}],"pageInfo":{"hasNextPage":false}}}}"#,
+    );
+    t.on_body(
+        "POST",
+        URL,
+        "attachmentDelete",
+        200,
+        r#"{"data":{"attachmentDelete":{"success":true}}}"#,
+    );
+    l.unlink_pr("ABC-7", pr).unwrap();
+    let delete = bodies(&t)
+        .into_iter()
+        .find(|b| b.contains("attachmentDelete"))
+        .expect("the attachment deleted");
+    assert!(delete.contains("a-1"), "{delete}");
+
+    let (l, t) = linear();
+    t.on_body(
+        "POST",
+        URL,
+        "attachmentsForURL",
+        200,
+        r#"{"data":{"attachmentsForURL":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}"#,
+    );
+    l.unlink_pr("ABC-7", pr).unwrap();
+    assert!(!bodies(&t).iter().any(|b| b.contains("attachmentDelete")));
+}

@@ -959,3 +959,177 @@ fn only_an_open_ready_pr_whose_checks_do_not_fail_is_held() {
         assert_eq!(held(&s, &incomplete), None, "{s:?}");
     }
 }
+
+/// The PR renamed: the same PR with a new title, updated later.
+fn renamed(pr: &PullRequest, title: &str) -> PullRequest {
+    PullRequest {
+        title: title.into(),
+        updated_at: Timestamp::parse("2026-10-25T01:00:00Z"),
+        ..pr.clone()
+    }
+}
+
+fn linked(t: &FakeTracker, pr: &PullRequest) -> Vec<String> {
+    let mut keys = t.items_linked_to_pr(&pr.url).unwrap();
+    keys.sort();
+    keys
+}
+
+/// The two tickets a PR's title names, both linked by the sync.
+fn two_named(name: &str) -> (FakeTracker, FakeGitHub, PullRequest, PathBuf) {
+    let t = FakeTracker::default();
+    t.seed("ABC-12", "A", COMPLETE, Status::InReview, &[]);
+    t.seed("ABC-13", "B", COMPLETE, Status::InProgress, &[]);
+    let g = github();
+    let pr = named(7, "fix: thing, follow-up of ABC-13 (ABC-12)");
+    open(&g, vec![pr.clone()]);
+    let log = log(name);
+    let out = sync(&t, &g, &log);
+    assert!(out.ok, "{out:?}");
+    assert_eq!(
+        linked(&t, &pr),
+        ["ABC-12", "ABC-13"],
+        "both linked from the title"
+    );
+    (t, g, pr, log)
+}
+
+/// ASDLC-85SU: a PR renamed from a title naming tickets A and B to one
+/// naming A only loses the link the bridge laid on B, and is then judged on
+/// A alone; the ticket it still names keeps its link.
+#[test]
+fn a_pr_renamed_to_name_one_ticket_loses_the_link_its_old_title_laid() {
+    use crate::tick::link::{Linked, ticket_item};
+    let (t, g, pr, log) = two_named("renamed");
+    let config = crate::config::spec_example::config().tracker;
+    assert!(matches!(
+        ticket_item(&pr, &t, &config).unwrap(),
+        Linked::Several(_)
+    ));
+    let pr = renamed(&pr, "fix: thing (ABC-12)");
+    open(&g, vec![pr.clone()]);
+    let out = sync(&t, &g, &log);
+    assert!(out.ok, "{out:?}");
+    assert!(
+        out.message
+            .contains("1 link(s) the PR no longer names removed"),
+        "{}",
+        out.message
+    );
+    assert!(
+        t.writes().contains(&format!("unlink ABC-13 {}", pr.url)),
+        "{:?}",
+        t.writes()
+    );
+    assert_eq!(linked(&t, &pr), ["ABC-12"]);
+    match ticket_item(&pr, &t, &config).unwrap() {
+        Linked::One(i) => assert_eq!(i.key, "ABC-12"),
+        other => panic!("judged on its remaining link: {other:?}"),
+    }
+
+    // Nothing more to drop: a second pass removes nothing.
+    let writes = t.writes().len();
+    let out = sync(&t, &g, &log);
+    assert!(out.ok, "{out:?}");
+    assert!(
+        !t.writes()[writes..].iter().any(|w| w.starts_with("unlink")),
+        "{:?}",
+        t.writes()
+    );
+
+    // Named again, it is linked again: the bridge forgot the link it dropped.
+    let pr = PullRequest {
+        updated_at: Timestamp::parse("2026-10-25T02:00:00Z"),
+        ..renamed(&pr, "fix: thing, follow-up of ABC-13 (ABC-12)")
+    };
+    open(&g, vec![pr.clone()]);
+    sync(&t, &g, &log);
+    assert_eq!(linked(&t, &pr), ["ABC-12", "ABC-13"]);
+}
+
+/// A link a person laid is kept whatever the title, even one the title
+/// named when the sync first read the PR.
+#[test]
+fn a_link_laid_by_hand_is_kept_whatever_the_title() {
+    let t = FakeTracker::default();
+    t.seed("ABC-12", "A", COMPLETE, Status::InReview, &[]);
+    t.seed("ABC-13", "B", COMPLETE, Status::InProgress, &[]);
+    t.seed("ABC-14", "C", COMPLETE, Status::InProgress, &[]);
+    let g = github();
+    let pr = named(7, "fix: thing, follow-up of ABC-13 (ABC-12)");
+    // By hand: one the title names, one it never names.
+    t.link("ABC-13", &pr.url);
+    t.link("ABC-14", &pr.url);
+    open(&g, vec![pr.clone()]);
+    let log = log("by-hand");
+    sync(&t, &g, &log);
+    let pr = renamed(&pr, "fix: thing");
+    open(&g, vec![pr.clone()]);
+    let out = sync(&t, &g, &log);
+    assert!(out.ok, "{out:?}");
+    assert_eq!(
+        linked(&t, &pr),
+        ["ABC-13", "ABC-14"],
+        "only the link the sync laid, ABC-12, goes: {:?}",
+        t.writes()
+    );
+    assert!(t.writes().contains(&format!("unlink ABC-12 {}", pr.url)));
+}
+
+/// A link the tick's merge pass laid, as its action log says, is the
+/// bridge's too: dropped once the PR no longer names its ticket.
+#[test]
+fn a_link_the_tick_laid_is_dropped_once_the_pr_no_longer_names_it() {
+    let t = FakeTracker::default();
+    t.seed("ABC-12", "A", COMPLETE, Status::InReview, &[]);
+    t.seed("ABC-13", "B", COMPLETE, Status::InProgress, &[]);
+    let g = github();
+    let pr = named(7, "fix: thing (ABC-12)");
+    let log = log("tick-laid");
+    // The tick found ABC-12 by the title and laid its link.
+    t.link("ABC-12", &pr.url);
+    let mut tick_log = ActionLog::at(log.clone());
+    tick_log.record(
+        Timestamp::parse("2026-10-25T00:07:30Z").unwrap(),
+        &repo(),
+        "ABC-12",
+        &crate::tick::link::link_action(&pr.url),
+        serde_json::json!({}),
+        Outcome::Done,
+    );
+    tick_log.flush().unwrap();
+    open(&g, vec![pr.clone()]);
+    sync(&t, &g, &log);
+    let pr = renamed(&pr, "fix: thing (ABC-13)");
+    open(&g, vec![pr.clone()]);
+    let out = sync(&t, &g, &log);
+    assert!(out.ok, "{out:?}");
+    assert_eq!(linked(&t, &pr), ["ABC-13"]);
+}
+
+/// Fail safe: a merged PR, or a tracker that removes no link, keeps every
+/// link.
+#[test]
+fn a_merged_pr_or_a_tracker_that_removes_no_link_keeps_its_links() {
+    let (t, g, pr, log) = two_named("merged");
+    let pr = PullRequest {
+        state: PrState::Merged,
+        merged_at: Timestamp::parse("2026-10-25T01:00:00Z"),
+        ..renamed(&pr, "fix: thing (ABC-12)")
+    };
+    g.state
+        .borrow_mut()
+        .open_pulls
+        .insert(repo(), Ok(Vec::new()));
+    merged(&g, vec![pr.clone()]);
+    sync(&t, &g, &log);
+    assert_eq!(linked(&t, &pr), ["ABC-12", "ABC-13"]);
+
+    let (mut t, g, pr, log) = two_named("no-unlink");
+    t.unlinking = false;
+    let pr = renamed(&pr, "fix: thing (ABC-12)");
+    open(&g, vec![pr.clone()]);
+    let out = sync(&t, &g, &log);
+    assert!(out.ok, "{out:?}");
+    assert_eq!(linked(&t, &pr), ["ABC-12", "ABC-13"]);
+}

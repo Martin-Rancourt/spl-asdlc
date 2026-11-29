@@ -14,6 +14,21 @@ use crate::github::PullRequest;
 use crate::method::texts;
 use crate::tracker::{Item, TResult, Tracker};
 
+/// The action-log entry of the link the merge pass lays on a ticket it
+/// found by its id (`link <PR URL>`). The GitHub sync reads these back: a
+/// link the bridge laid, which it drops once the PR no longer names the
+/// ticket (`crate::sync`, ASDLC-85SU).
+pub fn link_action(pr_url: &str) -> String {
+    format!("{LINK}{pr_url}")
+}
+
+/// The PR URL of a [`link_action`].
+pub fn link_action_url(action: &str) -> Option<&str> {
+    action.strip_prefix(LINK)
+}
+
+const LINK: &str = "link ";
+
 /// The ticket of a PR, as far as the facts say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Linked {

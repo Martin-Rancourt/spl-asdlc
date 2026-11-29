@@ -1147,6 +1147,16 @@ fn a_pr_named_by_its_branch_is_linked_and_its_ticket_goes_in_review() {
     let laid = links(&w);
     w.tick(false);
     assert_eq!(links(&w), laid, "the link is laid once");
+    // The action log says the bridge laid it, on the ticket: the GitHub sync
+    // reads it back to drop the link once the PR no longer names the ticket
+    // (ASDLC-85SU).
+    let (entries, _) = ActionLog::read(&w.log_path).unwrap();
+    assert!(
+        entries.iter().any(|e| e.object == "ABC-12"
+            && super::link::link_action_url(&e.action) == Some(pr.url.as_str())
+            && e.outcome == crate::action_log::Outcome::Done),
+        "{entries:?}"
+    );
 }
 
 #[test]
