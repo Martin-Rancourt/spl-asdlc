@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.19.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.18.0...v1.19.0) (2026-11-29)
+
+
+### Features
+
+* **guards:** check the feature flags against feature-flags.toml (ASDLC-S9JV) ([#236](https://github.com/Martin-Rancourt/spl-asdlc/issues/236)) ([edb05cd](https://github.com/Martin-Rancourt/spl-asdlc/commit/edb05cdc06a6ddd34dd6264f62c0dd65b537db5c))
+* **release:** a patch carries the App's own commits of main (ASDLC-7SWR) ([#235](https://github.com/Martin-Rancourt/spl-asdlc/issues/235)) ([d26f075](https://github.com/Martin-Rancourt/spl-asdlc/commit/d26f075ae2ee2314d20ef94e623a895d2d343f02))
+
+
+### Bug Fixes
+
+* **release:** free a hand-laid blocker once its fix is in the candidate (ASDLC-KCXJ) ([#247](https://github.com/Martin-Rancourt/spl-asdlc/issues/247)) ([291acc9](https://github.com/Martin-Rancourt/spl-asdlc/commit/291acc9b55651b72655a3366bbff2bd9afa67828))
+* **release:** name the missing Workflows permission when the merge back is refused (ASDLC-W9HG) ([#246](https://github.com/Martin-Rancourt/spl-asdlc/issues/246)) ([f885fe7](https://github.com/Martin-Rancourt/spl-asdlc/commit/f885fe705a063ae61e56b1b57731945783d97109))
+* **release:** the unified note ticket is refined and frees the GO once merged (ASDLC-DJCU) ([#238](https://github.com/Martin-Rancourt/spl-asdlc/issues/238)) ([a3dbc3b](https://github.com/Martin-Rancourt/spl-asdlc/commit/a3dbc3b829621e77467914b8359b02868007c32d))
+
+
+### Chores
+
+* **qa:** drop run id from security report (ASDLC-DJ34) ([e3bfab1](https://github.com/Martin-Rancourt/spl-asdlc/commit/e3bfab1de7922917ee3fba664a0b5ab4e8d8d9b2))
+* **qa:** security report for v1.18.0-rc.3 (ASDLC-DJ34) ([b670c2a](https://github.com/Martin-Rancourt/spl-asdlc/commit/b670c2a1e9c8d55b6e7973a5b071026cbd84b8cc))
+
+
+### Tests
+
+* **qa:** consolidate v1.18.0-rc.3 (ASDLC-U2B7) ([0a946f7](https://github.com/Martin-Rancourt/spl-asdlc/commit/0a946f7228262c816b43bf9c33f17d47f812ed96))
+
 ## [1.18.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.17.0...v1.18.0) (2026-11-27)
 
 EN: Releases recover from more problems on their own, shipping an urgent fix to production is now one command, and a few rough edges around automated checks and reviews are smoother.
