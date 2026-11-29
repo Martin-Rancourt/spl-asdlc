@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.19.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.18.0...v1.19.0) (2026-11-29)
+
+EN: Releases keep running with less to do by hand: the release note now writes itself, a blocker already fixed in the candidate stops holding things up, and a missing permission now explains itself instead of leaving a release stuck. Pull request checks can also catch a feature flag that drifted out of sync, and an urgent patch can bring along the release notes a project writes for itself.
+
+FR : Les releases roulent encore plus seules : la note de version s'écrit maintenant elle-même, un bloqueur déjà corrigé dans le candidat ne retient plus rien, et une permission manquante s'explique maintenant elle-même au lieu de laisser une release coincée. Les vérifications de pull request détectent aussi un feature flag désynchronisé, et un correctif urgent peut embarquer les notes de version qu'un projet écrit lui-même.
+
+- EN: Each release's note now writes itself as soon as the release is cut, so there is nothing left to fill in by hand before it ships.
+  FR : La note de chaque release s'écrit maintenant elle-même dès que la release est coupée, donc il n'y a plus rien à remplir à la main avant qu'elle parte.
+
+- EN: A ticket that is blocking a release stops holding it back as soon as its fix has landed in the release candidate, instead of staying stuck forever.
+  FR : Un ticket qui bloque une release arrête de la retenir dès que son correctif est dans le candidat, au lieu de rester coincé pour toujours.
+
+- EN: When a release cannot close because a required permission is missing, the error now says exactly which one and how to grant it, instead of leaving it a mystery.
+  FR : Quand une release ne peut pas se fermer à cause d'une permission manquante, l'erreur dit maintenant exactement laquelle et comment l'accorder, au lieu de rester un mystère.
+
+- EN: Pull request checks can now catch a feature flag that has drifted out of sync with its configuration file, before it reaches production.
+  FR : Les vérifications de pull request détectent maintenant un feature flag désynchronisé avec son fichier de configuration, avant qu'il n'arrive en production.
+
+- EN: An urgent patch can now bring along the release notes a project writes for itself, instead of shipping without them.
+  FR : Un correctif urgent peut maintenant embarquer les notes de version qu'un projet écrit lui-même, au lieu de partir sans elles.
+
 ## [1.18.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.17.0...v1.18.0) (2026-11-27)
 
 EN: Releases recover from more problems on their own, shipping an urgent fix to production is now one command, and a few rough edges around automated checks and reviews are smoother.

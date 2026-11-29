@@ -1,0 +1,42 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v1.19.0-rc.1",
+  "angle": "security",
+  "item": "ASDLC-XU99",
+  "verdict": "go",
+  "checked": [
+    "Tag annotation of v1.19.0-rc.1 at 07c8a1c (the tip of release/2026-11-29-12-35-utc): Release-Class routine, reason no reviewed path touched, base v1.18.0, surfaces none; branch qa/v1.19.0-rc.1/security cut from the tag, which is on the release branch's history",
+    "git diff v1.18.0..v1.19.0-rc.1: 33 files, PRs #235 (ASDLC-7SWR), #236 (ASDLC-S9JV), #238 (ASDLC-DJCU), #246 (ASDLC-W9HG), #247 (ASDLC-KCXJ) and the v1.18.0-rc.3 QA records; actions/, scripts/ and pr.yml unchanged; Cargo.lock changes only the crate's own version, no new dependency",
+    "asdlc-pr-checks.yml and asdlc-pr-guards.yml, new feature-flags step: quoted heredoc (no ${{ }} in the script), python3 -I, reads only git ls-files of the checkout, skips symlinks and binaries, annotation text escaped for %, CR and LF so a file or a usage capture cannot open a second workflow command; feature-flags.toml, its usage regexes and exclude globs come from the PR head, so a PR can widen exclude or slow its own run: a quality guard the PR's own diff shows, not a security control, no finding",
+    "asdlc-release-cut.yml, carry input (7SWR): validated as 40-hex SHAs, each required on origin/main, not in production, not a merge, author and committer equal to the App's slug identity; identity read from unsigned commit metadata (security-2); trailers and refusals quote commit metadata on one line",
+    "asdlc-release-publish.yml, rest_merge (W9HG): GitHub's refusal captured from stderr, collapsed to one line, capped at 500 chars before it reaches ::error and the summary; no token on stderr; exit paths keep last-state/merged outputs",
+    "src/tick/release.rs blockers_of / blocker_fix (KCXJ): a hand-laid blocker of the release is freed only at To Deploy or later with every PR the bridge recorded (merged_pr lines of by_bridge comments) merged by a commit the candidate contains, and with no recorded PR stays open; a freed blocker on a later pass still asks the coordinator's verdict (asks_verdict); note_merged and the closure's is_note_task rest on a description marker alone (security-1)",
+    "src/method/texts.rs and src/tick/release_note.rs (DJCU): fixed EN/FR internal release note and the absence declaration added to bridge-created tickets, no tracker text interpolated",
+    "docs/setup/github-app.md (W9HG): the App now documented as needing Workflows read and write; the bridge already merged #246, which changes a workflow file, into main with no PR review (comment on ASDLC-W9HG); fork PRs stay excluded from the merge pass (src/tick/merge.rs, cross_repository, since #215) and main requires 0 approvals, so a write collaborator could merge such a PR himself: no new reach, no finding",
+    "Workflows at the candidate, whole tree: pull_request_target absent (only named in a comment of pr.yml); workflow_run only in release-gate-auto-rerun (unchanged); third-party actions pinned to full commits; this repository's callers pinned at @v1.17",
+    "Project checklist: cargo test --locked at v1.19.0-rc.1 pass (1418 passed, 0 failed, 2 ignored: lib 1142, tests/workflows/ 233, the rest 43); scripts/check-no-instance-names.sh pass (exit 0, identifier forms only; SPL_ASDLC_FORBIDDEN_WORDS is a CI secret, not set locally)",
+    "GitHub rulesets re-read via the API: main, release/** and the tag ruleset (refs/tags/v*.*.* and refs/tags/v*: deletion, update, non-fast-forward), enforcement active, none updated since 2026-11-12; bypass_actors reads null for a token without admin, so the bypass list cannot be read from here; tags v1, v1.18 and v1.18.0 on the same commit, v1.17 on v1.17.0, latest releases published by the App",
+    "Rule zero on the added QA records, docs and tests: no bot login form, email, uuid, token or host path",
+    "Open findings of earlier candidates (v1.18.0-rc.1 security-1 to security-4 and older, ticketed): code they anchor unchanged here, not re-reported to avoid duplicate tickets"
+  ],
+  "findings": [
+    {
+      "id": "security-1",
+      "blocking": false,
+      "summary": "A blocker of the release stops holding the GO when its description carries the note-task marker of the version and it is To Deploy: no check that the bridge created it, that it is a child of the release, or that a PR of it is merged; the closure likewise closes any child of the release whose description contains the marker's prefix.",
+      "anchor": "src/tick/release.rs:3523 (blockers_of, `Ok(i) if note_merged(&i, &version) => {}`) and :3563 (note_merged); src/tick/release_note.rs:48 (is_note_task, substring `spl-asdlc:release-note version=`) used by src/tick/closure.rs:527",
+      "evidence": "Read in code at v1.19.0-rc.1, not reproduced on the tracker. note_merged returns true for any item at To Deploy or Post Deploy whose description has_marker the write or review note marker of the version, a text marker anyone who can edit an item can paste. blockers_of skips such an item before blocker_fix, so it is neither a blocker, nor a gap, nor freed: no recorded merged PR is read and, on a later pass under the lighter policy, no verdict is asked. Attacker: a tracker participant (the tracker has no per-item ACL) who wants a release to go past a blocker a person laid by hand. Doing so takes pasting the marker into that blocker and moving it To Deploy, which leaves the blocks relation in place and looks like a normal note task; removing the relation or closing the blocker would show. Impact: the release ships past a human hold. Needs tracker write, hence should-fix. Obvious fix: recognize a note task by what only the bridge writes (the task the bridge created for this release, its author a Service participant) rather than by the marker, and match it as a marker line in closure.",
+      "testable": true,
+      "proposed_test": "a_hand_laid_blocker_carrying_a_pasted_note_marker_still_holds_the_go: a release blocked_by an item created by a person, To Deploy, whose description carries marker(version, Step::Write); blockers_of lists it as a blocker; and the closure does not close a person's child of the release that quotes the marker"
+    },
+    {
+      "id": "security-2",
+      "blocking": false,
+      "summary": "The patch `carry` input accepts a commit as the App's own on its author and committer name and email only, which any commit can forge; GitHub's signature verification is not read.",
+      "anchor": ".github/workflows/asdlc-release-cut.yml, step `Cherry-pick the patch's PRs`, the `carry` loop (`git log -1 --format='%an%x1f%ae%x1f%cn%x1f%ce'` compared to the App slug identity)",
+      "evidence": "Read in code at v1.19.0-rc.1, not reproduced. Git author and committer are free text set by whoever makes the commit. A commit forged with the App's name and noreply email, reaching main as one commit of a PR merged with a merge commit, passes every check of the loop (on main, not in production, not a merge, identity matches), and a patch dispatch naming its SHA cherry-picks it onto the release branch with the App's token, alone, outside the PR it came with, with no ticket counted for it. Attacker: a contributor whose PR is merged, plus a dispatcher who names the SHA; the content had been reviewed inside its PR, hence should-fix bordering nit. Obvious fix: also require the commit's GitHub verification (repos/{repo}/commits/{sha} verification.verified, signed by GitHub for the App's API commits).",
+      "testable": true,
+      "proposed_test": "release_cut: a carry commit whose author and committer forge the App identity but whose GitHub verification is unverified is refused, nothing pushed"
+    }
+  ]
+}
