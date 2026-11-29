@@ -1623,7 +1623,7 @@ pub(crate) mod over_the_socket {
     /// runner would, its lock taken one request at a time.
     pub(crate) fn serve(store: &Served, connections: usize) -> std::path::PathBuf {
         let path = socket_path();
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = socket::bind(&path).unwrap();
         let store = store.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().take(connections) {
@@ -1841,10 +1841,11 @@ pub(crate) mod over_the_socket {
         let id = store
             .create_ticket("project-td", "t", "", &[], None, None, None, "Backlog")
             .unwrap();
+        let bridge = store.bridge_participant().unwrap();
         let line = socket::handle(
             &mut store,
             &format!(
-                r#"{{"major":{MAJOR},"author":"someone","call":{{"op":"log","args":{{"id":"{id}","author":"someone","text":"moved on"}}}}}}"#
+                r#"{{"major":{MAJOR},"author":"{bridge}","call":{{"op":"log","args":{{"id":"{id}","author":"{bridge}","text":"moved on"}}}}}}"#
             ),
         );
         let response = socket::decode_response(&line).unwrap();
@@ -1853,6 +1854,221 @@ pub(crate) mod over_the_socket {
         assert_eq!(item.logs.len(), 1);
         assert_eq!(item.logs[0].2, "moved on");
         assert!(item.comments.is_empty(), "a log never joins the comments");
+    }
+
+    /// ASDLC-EVS8, the test `socket: a write request naming another
+    /// participant as author (or as the comment's author) is signed by the
+    /// spl-asdlc participant or refused`. A write that names a person, as
+    /// the request's author or as the author of its comment, log entry or
+    /// decision request, is refused, nothing written; a write that names
+    /// `spl-asdlc`, or no one, is signed by it. Through a real socket too.
+    #[test]
+    fn socket_a_write_request_naming_another_participant_as_author_or_as_the_comments_author_is_signed_by_the_spl_asdlc_participant_or_refused()
+     {
+        let mut store = MemStore {
+            decides: true,
+            ..MemStore::default()
+        };
+        let id = store
+            .create_ticket("project-td", "t", "", &[], None, None, None, "Backlog")
+            .unwrap();
+        let bridge = store.bridge_participant().unwrap();
+        let person = "p-person".to_string();
+        store.participants.insert(person.clone(), "A person".into());
+        store.humans = Some(vec![person.clone()]);
+        let mine = {
+            store.swap_author(&bridge);
+            let r = store.request_decision(&id, &bridge, "Which?").unwrap();
+            store.swap_author("runner");
+            r
+        };
+        let theirs = {
+            store.swap_author(&person);
+            let r = store.request_decision(&id, &person, "Theirs?").unwrap();
+            store.swap_author("runner");
+            r
+        };
+        let before = store.facts.len();
+        let line = |author: Option<&str>, call: String| match author {
+            Some(a) => format!(r#"{{"major":{MAJOR},"author":"{a}","call":{call}}}"#),
+            None => format!(r#"{{"major":{MAJOR},"call":{call}}}"#),
+        };
+        let comment = |by: &str| {
+            format!(r#"{{"op":"comment","args":{{"id":"{id}","author":"{by}","text":"GO"}}}}"#)
+        };
+        let refused = [
+            line(Some(&person), comment(&bridge)),
+            line(None, comment(&person)),
+            line(Some(&bridge), comment(&person)),
+            line(Some(&person), comment(&person)),
+            line(
+                None,
+                format!(r#"{{"op":"log","args":{{"id":"{id}","author":"{person}","text":"x"}}}}"#),
+            ),
+            line(
+                None,
+                format!(
+                    r#"{{"op":"request_decision","args":{{"id":"{id}","author":"{person}","question":"q"}}}}"#
+                ),
+            ),
+            line(
+                None,
+                format!(
+                    r#"{{"op":"withdraw_decision","args":{{"request":"{theirs}","by":"{person}"}}}}"#
+                ),
+            ),
+            line(
+                Some(&person),
+                format!(r#"{{"op":"set_status","args":{{"id":"{id}","status":"Done"}}}}"#),
+            ),
+        ];
+        for request in &refused {
+            let response = socket::decode_response(&socket::handle(&mut store, request)).unwrap();
+            let error = response.error.expect(request);
+            assert!(
+                error.starts_with(socket::FOREIGN_AUTHOR)
+                    && error.contains(&person)
+                    && error.contains(&bridge),
+                "{error}"
+            );
+            assert!(response.ok.is_none());
+            assert_eq!(store.facts.len(), before, "nothing written: {request}");
+            assert_eq!(store.author, "runner", "the runner's author is restored");
+        }
+        let item = store.item(&id).unwrap();
+        assert!(item.comments.is_empty() && item.logs.is_empty());
+        assert_eq!(item.status, "Backlog");
+
+        // Named `spl-asdlc`, or no one: signed by it.
+        for request in [
+            line(Some(&bridge), comment(&bridge)),
+            line(None, comment("")),
+            line(
+                Some(""),
+                format!(r#"{{"op":"withdraw_decision","args":{{"request":"{mine}","by":""}}}}"#),
+            ),
+        ] {
+            let response = socket::decode_response(&socket::handle(&mut store, &request)).unwrap();
+            assert!(response.error.is_none(), "{request}: {response:?}");
+            assert_eq!(store.facts.last().unwrap().0, bridge, "{request}");
+            assert_eq!(store.author, "runner");
+        }
+        let item = store.item(&id).unwrap();
+        assert_eq!(item.comments.len(), 2);
+        assert!(item.comments.iter().all(|(_, author, _)| *author == bridge));
+
+        // The program's client, through a real socket: the same refusal.
+        let served: Served = Arc::new(Mutex::new(store));
+        let path = serve(&served, 1);
+        let mut client = SocketStore::connect(&path).unwrap();
+        let before = served.lock().unwrap().facts.len();
+        client.swap_author(&person);
+        let error = client.comment(&id, &person, "GO").unwrap_err();
+        assert!(error.starts_with(socket::FOREIGN_AUTHOR), "{error}");
+        let error = client.set_status(&id, "Done").unwrap_err();
+        assert!(error.starts_with(socket::FOREIGN_AUTHOR), "{error}");
+        client.swap_author(&bridge);
+        let error = client.comment(&id, &person, "GO").unwrap_err();
+        assert!(error.starts_with(socket::FOREIGN_AUTHOR), "{error}");
+        assert_eq!(
+            served.lock().unwrap().facts.len(),
+            before,
+            "nothing written"
+        );
+        client.comment(&id, &bridge, "signed").unwrap();
+        let s = served.lock().unwrap();
+        assert_eq!(s.facts.last().unwrap().0, bridge);
+        assert_eq!(s.facts.len(), before + 1);
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// ASDLC-EVS8: a request line longer than `MAX_LINE` is refused and its
+    /// connection closed, the rest never read; a line of `MAX_LINE` bytes is
+    /// answered. The program refuses to send a longer one.
+    #[test]
+    fn a_request_line_longer_than_the_cap_is_refused_and_the_connection_closed() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+        let store: Served = Arc::new(Mutex::new(MemStore::default()));
+        let path = serve(&store, 2);
+        let stream = UnixStream::connect(&path).unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut hello = format!(r#"{{"major":{MAJOR},"call":{{"op":"hello"}}}}"#);
+        hello.push_str(&" ".repeat(socket::MAX_LINE - hello.len()));
+        writer.write_all(hello.as_bytes()).unwrap();
+        writer.write_all(b"\n").unwrap();
+        let mut response = String::new();
+        reader.read_line(&mut response).unwrap();
+        assert_eq!(
+            socket::decode_response(response.trim_end()).unwrap().ok,
+            Some(serde_json::json!(MAJOR)),
+            "{response}"
+        );
+        // One byte over the cap, and no newline: the server reads it all
+        // and finds no end to the line.
+        let too_long = "x".repeat(socket::MAX_LINE + 1);
+        writer.write_all(too_long.as_bytes()).unwrap();
+        let mut response = String::new();
+        reader.read_line(&mut response).unwrap();
+        assert_eq!(
+            socket::decode_response(response.trim_end()).unwrap().error,
+            Some(socket::too_long())
+        );
+        let mut rest = String::new();
+        match reader.read_line(&mut rest) {
+            Ok(0) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("the connection is closed: {other:?} {rest}"),
+        }
+
+        let mut client = SocketStore::connect(&path).unwrap();
+        let id = client
+            .create_ticket("project-td", "t", "", &[], None, None, None, "Backlog")
+            .unwrap();
+        let before = store.lock().unwrap().facts.len();
+        let error = client
+            .set_description(&id, &"x".repeat(socket::MAX_LINE))
+            .unwrap_err();
+        assert_eq!(error, socket::too_long());
+        assert_eq!(store.lock().unwrap().facts.len(), before, "nothing written");
+        assert_eq!(
+            client.item(&id).unwrap().title,
+            "t",
+            "the connection goes on"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// ASDLC-EVS8: the socket is created with mode 0600, and its server
+    /// answers only a peer of its own user.
+    #[test]
+    fn the_socket_is_its_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixStream;
+        let path = socket_path();
+        std::fs::write(&path, "an old file").unwrap();
+        let listener = socket::bind(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
+
+        let (a, _b) = UnixStream::pair().unwrap();
+        let own = socket::own_uid();
+        if let Some(peer) = socket::peer_uid(&a).unwrap() {
+            assert_eq!(peer, own, "a peer of this process is of its user");
+        }
+        assert_eq!(socket::peer_refusal(Some(own), own), None);
+        assert_eq!(socket::peer_refusal(None, own), None);
+        let refusal = socket::peer_refusal(Some(own + 1), own).unwrap();
+        assert!(
+            refusal.contains(&format!("uid {own}"))
+                && refusal.contains(&format!("uid {}", own + 1))
+                && refusal.contains("refused"),
+            "{refusal}"
+        );
     }
 
     #[test]
