@@ -66,7 +66,26 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
         /// The action log (default: the user's state directory).
+        #[arg(long, visible_alias = "action-log")]
+        log: Option<PathBuf>,
+    },
+    /// One pass of the GitHub → tracker sync over the repository of each
+    /// configuration: the PRs linked to the tickets that name them, and
+    /// each PR's status and reviews recorded on its open tickets.
+    Sync {
+        /// A configuration (`.spl-asdlc/config.toml`); repeat for several repositories.
+        #[arg(long = "file", default_value = config::DEFAULT_PATH)]
+        files: Vec<PathBuf>,
+        /// The instance overlay of a single `--file` (default: `config.instance.toml`
+        /// beside each file, when present).
         #[arg(long)]
+        instance: Option<PathBuf>,
+        /// Read for real, write nothing: print what the sync would write.
+        #[arg(long)]
+        dry_run: bool,
+        /// The action log, beside which the sync keeps its memory
+        /// (`<stem>.sync.json`; default: the user's state directory).
+        #[arg(long, visible_alias = "action-log")]
         log: Option<PathBuf>,
     },
     /// The release cycle's verbs (`docs/reference/09-human-gestures.md`).
@@ -94,6 +113,9 @@ enum Command {
         /// and the gesture that fixes it.
         #[arg(long)]
         json: bool,
+        /// The host named by the `bridge-host` check.
+        #[arg(long, default_value = "spl-asdlc binary")]
+        host: String,
     },
 }
 
@@ -362,6 +384,21 @@ where
             instance.as_deref(),
             dry_run,
             log,
+            Reach::process(),
+            &mut out,
+            &mut err,
+        ),
+        Command::Sync {
+            files,
+            instance,
+            dry_run,
+            log,
+        } => sync(
+            &files,
+            instance.as_deref(),
+            dry_run,
+            log,
+            Reach::process(),
             &mut out,
             &mut err,
         ),
@@ -375,6 +412,7 @@ where
             &file,
             instance.as_deref(),
             product.as_deref(),
+            Reach::process(),
             &mut out,
             &mut err,
         ),
@@ -382,19 +420,85 @@ where
             file,
             instance,
             json,
-        } => doctor(&file, instance.as_deref(), json, &mut out, &mut err),
+            host,
+        } => doctor(
+            &file,
+            instance.as_deref(),
+            json,
+            &host,
+            Reach::process(),
+            &mut out,
+            &mut err,
+        ),
     }
 }
 
+/// How a verb reaches the services: the environment its clients read
+/// (secrets, the state directory), and the GitHub client, built from the
+/// configuration unless one is given. The program reaches the process's;
+/// the tests give a fake GitHub, and the tracker is always the
+/// configuration's (a Livela one through the runner's socket).
+#[derive(Clone, Copy)]
+struct Reach<'a> {
+    env: &'a dyn Fn(&str) -> Option<String>,
+    github: Option<&'a dyn crate::github::GitHub>,
+}
+
+impl Reach<'static> {
+    fn process() -> Reach<'static> {
+        Reach {
+            env: &crate::host::process_env,
+            github: None,
+        }
+    }
+}
+
+/// The GitHub client of a verb: the one the configuration asks for, or the
+/// one a [`Reach`] gives.
+enum Hub<'a> {
+    Built(crate::github::RestGitHub),
+    Given(&'a dyn crate::github::GitHub),
+}
+
 /// What a verb needs: the configuration and the two clients.
-struct Connected {
+struct Connected<'a> {
     config: Config,
     /// The instance overlay merged into the configuration, if any.
     instance: Option<config::Source>,
-    github: crate::github::RestGitHub,
+    hub: Hub<'a>,
     tracker: Box<dyn crate::tracker::Tracker>,
     repo: crate::github::RepoSlug,
     login: String,
+}
+
+impl Connected<'_> {
+    fn github(&self) -> &dyn crate::github::GitHub {
+        match &self.hub {
+            Hub::Built(g) => g,
+            Hub::Given(g) => *g,
+        }
+    }
+
+    /// The first line of a pass: under which names it writes.
+    fn names(&self, dry_run: bool) -> String {
+        let tracker_name = self
+            .tracker
+            .identity()
+            .map(|u| u.name)
+            .unwrap_or_else(|e| format!("unknown ({e})"));
+        format!(
+            "{}: GitHub as {}, {} as {}{}",
+            self.repo,
+            self.login,
+            self.config.tracker.kind,
+            tracker_name,
+            if dry_run {
+                " — dry run, nothing is written"
+            } else {
+                ""
+            }
+        )
+    }
 }
 
 /// The configuration of `file`, merged with its instance overlay.
@@ -416,39 +520,55 @@ fn load(
     })
 }
 
-fn connect(
+fn connect<'a>(
     file: &std::path::Path,
     instance: Option<&std::path::Path>,
-) -> Result<Connected, String> {
+    reach: Reach<'a>,
+) -> Result<Connected<'a>, String> {
     let (config, instance) = load(file, instance)?;
-    let env = crate::host::process_env;
-    let github = crate::host::github(&config, &env)?;
-    let tracker = crate::host::tracker(&config, &env)?;
+    let hub = match reach.github {
+        Some(g) => Hub::Given(g),
+        None => Hub::Built(crate::host::github(&config, reach.env)?),
+    };
+    let tracker = crate::host::tracker(&config, reach.env)?;
     let repo = crate::github::RepoSlug::parse(&config.product.repository)
         .ok_or("product.repository is not <owner>/<repo>")?;
-    let login = crate::github::GitHub::identity(&github)
-        .map_err(|e| format!("GitHub identity: {e}"))?
-        .login();
-    Ok(Connected {
+    let mut c = Connected {
         config,
         instance,
-        github,
+        hub,
         tracker,
         repo,
-        login,
-    })
+        login: String::new(),
+    };
+    c.login = c
+        .github()
+        .identity()
+        .map_err(|e| format!("GitHub identity: {e}"))?
+        .login();
+    Ok(c)
 }
 
-fn tick(
+/// What a pass over one repository says to [`each_repository`].
+enum Step {
+    /// Clean, or nothing to do.
+    Done,
+    /// This repository's pass failed with this code; the others go on.
+    Failed(u8),
+    /// No repository can run: stop with this code.
+    Abort(u8),
+}
+
+/// A pass over the repository of each configuration, connected first: one
+/// that cannot start costs no other (`tick` and `sync`).
+fn each_repository<'a>(
     files: &[PathBuf],
     instance: Option<&std::path::Path>,
-    dry_run: bool,
-    log_path: Option<PathBuf>,
+    reach: Reach<'a>,
     out: &mut dyn Write,
     err: &mut dyn Write,
+    mut pass: impl FnMut(&std::path::Path, Connected<'a>, &mut dyn Write, &mut dyn Write) -> Step,
 ) -> ExitCode {
-    use crate::action_log::{self, ActionLog};
-    use crate::lock::TickLock;
     if instance.is_some() && files.len() > 1 {
         let _ = writeln!(
             err,
@@ -460,7 +580,7 @@ fn tick(
     }
     let mut code = ExitCode::SUCCESS;
     for file in files {
-        let c = match connect(file, instance) {
+        let c = match connect(file, instance, reach) {
             Ok(c) => c,
             Err(e) => {
                 // One repository that cannot start costs no other.
@@ -469,7 +589,28 @@ fn tick(
                 continue;
             }
         };
-        let env = crate::host::process_env;
+        match pass(file, c, out, err) {
+            Step::Done => {}
+            Step::Failed(n) => code = ExitCode::from(n),
+            Step::Abort(n) => return ExitCode::from(n),
+        }
+    }
+    code
+}
+
+fn tick(
+    files: &[PathBuf],
+    instance: Option<&std::path::Path>,
+    dry_run: bool,
+    log_path: Option<PathBuf>,
+    reach: Reach,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ExitCode {
+    use crate::action_log::{self, ActionLog};
+    use crate::lock::TickLock;
+    let env = reach.env;
+    each_repository(files, instance, reach, out, err, |_, c, out, err| {
         // One tick at a time per repository (spec 07 invariant 8), beside
         // its action log. The dry run writes nothing and takes no lock.
         let log_file = if dry_run {
@@ -477,12 +618,12 @@ fn tick(
         } else {
             match log_path
                 .clone()
-                .or_else(|| ActionLog::default_path(&c.repo, &env))
+                .or_else(|| ActionLog::default_path(&c.repo, env))
             {
                 Some(p) => Some(p),
                 None => {
                     let _ = writeln!(err, "no state directory is known: pass --log <file>");
-                    return ExitCode::from(2);
+                    return Step::Abort(2);
                 }
             }
         };
@@ -497,7 +638,7 @@ fn tick(
                             "{}",
                             crate::lock::already_running(&c.repo.to_string(), &lock_path)
                         );
-                        continue;
+                        return Step::Done;
                     }
                     Err(e) => {
                         let _ = writeln!(
@@ -506,35 +647,17 @@ fn tick(
                             c.repo,
                             lock_path.display()
                         );
-                        code = ExitCode::from(2);
-                        continue;
+                        return Step::Failed(2);
                     }
                 }
             }
             None => None,
         };
-        let tracker_name = c
-            .tracker
-            .identity()
-            .map(|u| u.name)
-            .unwrap_or_else(|e| format!("unknown ({e})"));
-        let _ = writeln!(
-            out,
-            "{}: GitHub as {}, {} as {}{}",
-            c.repo,
-            c.login,
-            c.config.tracker.kind,
-            tracker_name,
-            if dry_run {
-                " — dry run, nothing is written"
-            } else {
-                ""
-            }
-        );
-        let signal = crate::job::channels(&c.config, &env);
+        let _ = writeln!(out, "{}", c.names(dry_run));
+        let signal = crate::job::channels(&c.config, env);
         let intents = crate::dry::Intents::default();
         let dry_github = crate::dry::DryGitHub {
-            inner: &c.github,
+            inner: c.github(),
             intents: &intents,
         };
         let dry_tracker = crate::dry::DryTracker {
@@ -545,7 +668,7 @@ fn tick(
         let t = crate::tick::Tick {
             config: &c.config,
             repo: c.repo.clone(),
-            github: if dry_run { &dry_github } else { &c.github },
+            github: if dry_run { &dry_github } else { c.github() },
             tracker: if dry_run {
                 &dry_tracker
             } else {
@@ -568,6 +691,7 @@ fn tick(
             None => ActionLog::in_memory(),
         };
         let report = crate::tick::run(&t, &mut log);
+        let mut step = Step::Done;
         // A waiting note is said by the report's own line below.
         for e in log
             .entries()
@@ -583,7 +707,7 @@ fn tick(
         }
         if let Err(e) = log.flush() {
             let _ = writeln!(err, "the action log could not be written: {e}");
-            code = ExitCode::from(1);
+            step = Step::Failed(1);
         }
         for f in &report.failures {
             let _ = writeln!(err, "{}: {f}", c.repo);
@@ -593,10 +717,63 @@ fn tick(
         }
         let _ = writeln!(out, "{}: {}", c.repo, report.summary());
         if !report.ok() {
-            code = ExitCode::from(1);
+            step = Step::Failed(1);
         }
-    }
-    code
+        step
+    })
+}
+
+/// `sync`: one pass of the GitHub -> tracker sync (`crate::sync`) over the
+/// repository of each configuration, with the clients and the overlay of
+/// `tick`. Its memory and its lock are beside the action log.
+fn sync(
+    files: &[PathBuf],
+    instance: Option<&std::path::Path>,
+    dry_run: bool,
+    log_path: Option<PathBuf>,
+    reach: Reach,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ExitCode {
+    let env = reach.env;
+    each_repository(files, instance, reach, out, err, |file, c, out, err| {
+        let _ = writeln!(out, "{}", c.names(dry_run));
+        let intents = crate::dry::Intents::default();
+        let dry_tracker = crate::dry::DryTracker {
+            inner: c.tracker.as_ref(),
+            intents: &intents,
+        };
+        let host = crate::job::Host {
+            config_path: file,
+            tracker: if dry_run {
+                &dry_tracker
+            } else {
+                c.tracker.as_ref()
+            },
+            budget: None,
+            log_path: log_path.clone(),
+            env,
+        };
+        let outcome = if dry_run {
+            let dry_github = crate::dry::DryGitHub {
+                inner: c.github(),
+                intents: &intents,
+            };
+            crate::sync::dry_pass_with(&host, &c.config, &dry_github)
+        } else {
+            crate::sync::pass_with(&host, &c.config, c.github())
+        };
+        for line in intents.lines() {
+            let _ = writeln!(out, "  would write: {line}");
+        }
+        if outcome.ok {
+            let _ = writeln!(out, "{}", outcome.message);
+            Step::Done
+        } else {
+            let _ = writeln!(err, "{}", outcome.message);
+            Step::Failed(1)
+        }
+    })
 }
 
 fn who() -> String {
@@ -610,6 +787,7 @@ fn release(
     file: &std::path::Path,
     instance: Option<&std::path::Path>,
     product: Option<&str>,
+    reach: Reach,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> ExitCode {
@@ -659,7 +837,7 @@ fn release(
         };
         return break_glass(file, instance, product, &options, out, err);
     }
-    let c = match connect(file, instance) {
+    let c = match connect(file, instance, reach) {
         Ok(c) => c,
         Err(e) => {
             let _ = writeln!(err, "{e}");
@@ -675,15 +853,19 @@ fn release(
         );
         return ExitCode::from(2);
     }
-    let env = crate::host::process_env;
-    let project =
-        match crate::embed::Project::new(&c.config, &c.github, c.tracker.as_ref(), None, &env) {
-            Ok(p) => p,
-            Err(e) => {
-                let _ = writeln!(err, "{e}");
-                return ExitCode::from(2);
-            }
-        };
+    let project = match crate::embed::Project::new(
+        &c.config,
+        c.github(),
+        c.tracker.as_ref(),
+        None,
+        reach.env,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = writeln!(err, "{e}");
+            return ExitCode::from(2);
+        }
+    };
     let outcome = match command {
         ReleaseCommand::Status { json, branch } => {
             use crate::embed::ReleaseStatus;
@@ -916,27 +1098,38 @@ fn prepare(
     }
 }
 
+/// `doctor`: the checks of the library's doctor for a host
+/// (`embed::Project::doctor`), the embedded version being this program's.
 fn doctor(
     file: &std::path::Path,
     instance: Option<&std::path::Path>,
     json: bool,
+    host: &str,
+    reach: Reach,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> ExitCode {
-    let c = match connect(file, instance) {
+    let c = match connect(file, instance, reach) {
         Ok(c) => c,
         Err(e) => {
             let _ = writeln!(err, "{e}");
             return ExitCode::from(2);
         }
     };
-    let checks = crate::doctor::run(
+    let project = match crate::embed::Project::new(
         &c.config,
-        c.instance.as_ref(),
-        &c.github,
+        c.github(),
         c.tracker.as_ref(),
-        "spl-asdlc binary",
-    );
+        None,
+        reach.env,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = writeln!(err, "{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let checks = project.doctor(c.instance.as_ref(), host);
     if json {
         let _ = writeln!(
             out,
@@ -1203,7 +1396,15 @@ fn watch(
     let started = Instant::now();
     loop {
         if schedule.due(elapsed, false) {
-            let _ = tick(&[file.to_path_buf()], instance, false, None, out, err);
+            let _ = tick(
+                &[file.to_path_buf()],
+                instance,
+                false,
+                None,
+                Reach::process(),
+                out,
+                err,
+            );
             let _ = out.flush();
         }
         let remaining = schedule.remaining(started.elapsed());
@@ -1217,7 +1418,15 @@ fn watch(
             ) {
                 Ok(wake) => {
                     if schedule.due(started.elapsed(), wake) {
-                        let _ = tick(&[file.to_path_buf()], instance, false, None, out, err);
+                        let _ = tick(
+                            &[file.to_path_buf()],
+                            instance,
+                            false,
+                            None,
+                            Reach::process(),
+                            out,
+                            err,
+                        );
                         let _ = out.flush();
                     }
                     // Also bound traffic when a queue answers empty immediately.
@@ -1238,6 +1447,22 @@ fn watch(
         elapsed = started.elapsed();
     }
 }
+
+/// Whether `args` (the program name first) parse as a command: the
+/// runner's passes are commands of the program.
+#[cfg(test)]
+pub(crate) fn parses<I, T>(args: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    Cli::try_parse_from(args)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(all(test, unix))]
+mod socket_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1380,6 +1605,65 @@ mod tests {
             parse(&["--pr", "12", "--commit", "abc"]).is_err(),
             "commits are break-glass only"
         );
+    }
+
+    /// ASDLC-9TXU: `sync` takes the options of `tick`; the action log is
+    /// `--log` or `--action-log` for both.
+    #[test]
+    fn sync_takes_the_options_of_tick() {
+        let parse = |args: &[&str]| {
+            let argv = std::iter::once("spl-asdlc").chain(args.iter().copied());
+            match Cli::try_parse_from(argv).unwrap().command {
+                Command::Tick {
+                    files,
+                    instance,
+                    dry_run,
+                    log,
+                } => ("tick", files, instance, dry_run, log),
+                Command::Sync {
+                    files,
+                    instance,
+                    dry_run,
+                    log,
+                } => ("sync", files, instance, dry_run, log),
+                other => panic!("{other:?}"),
+            }
+        };
+        for verb in ["tick", "sync"] {
+            for log_flag in ["--log", "--action-log"] {
+                let (parsed, files, instance, dry_run, log) = parse(&[
+                    verb,
+                    "--file",
+                    "a.toml",
+                    "--instance",
+                    "a.instance.toml",
+                    "--dry-run",
+                    log_flag,
+                    "a.jsonl",
+                ]);
+                assert_eq!(parsed, verb);
+                assert_eq!(files, [PathBuf::from("a.toml")]);
+                assert_eq!(instance, Some(PathBuf::from("a.instance.toml")));
+                assert!(dry_run);
+                assert_eq!(log, Some(PathBuf::from("a.jsonl")));
+            }
+            let (_, files, instance, dry_run, log) = parse(&[verb]);
+            assert_eq!(files, [PathBuf::from(config::DEFAULT_PATH)]);
+            assert_eq!((instance, dry_run, log), (None, false, None));
+        }
+    }
+
+    #[test]
+    fn doctor_names_its_host() {
+        for (args, want) in [
+            (vec!["spl-asdlc", "doctor"], "spl-asdlc binary"),
+            (vec!["spl-asdlc", "doctor", "--host", "a host"], "a host"),
+        ] {
+            match Cli::try_parse_from(args).unwrap().command {
+                Command::Doctor { host, .. } => assert_eq!(host, want),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

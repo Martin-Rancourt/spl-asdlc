@@ -30,7 +30,7 @@ pub mod sweep;
 pub mod tracker_verdict;
 
 #[cfg(test)]
-mod release_tests;
+pub(crate) mod release_tests;
 #[cfg(test)]
 mod tests;
 

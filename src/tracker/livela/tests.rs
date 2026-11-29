@@ -21,7 +21,7 @@ const STATUSES: [&str; 9] = [
     "Canceled",
 ];
 
-struct MemStore {
+pub(crate) struct MemStore {
     /// `TD` and `QA`, two projects of one store.
     projects: Vec<LivelaProject>,
     items: BTreeMap<String, LivelaItem>,
@@ -29,7 +29,7 @@ struct MemStore {
     next: u64,
     author: String,
     /// `(author, write)`, as the core's fact log signs them.
-    facts: Vec<(String, String)>,
+    pub(crate) facts: Vec<(String, String)>,
     /// The priority each ticket was created with.
     priorities: BTreeMap<String, Option<u8>>,
     /// A status the ticket type lacks, for the refusal tests.
@@ -1601,14 +1601,14 @@ fn a_comment_is_a_persons_only_when_the_store_says_its_author_is_human() {
 /// [`socket::SocketStore`] against the fake store served through a real
 /// Unix socket.
 #[cfg(unix)]
-mod over_the_socket {
+pub(crate) mod over_the_socket {
     use super::*;
     use crate::tracker::livela::socket::{self, MAJOR, SocketStore};
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
-    type Served = Arc<Mutex<MemStore>>;
+    pub(crate) type Served = Arc<Mutex<MemStore>>;
 
     /// A short socket path (a Unix socket path is at most 108 bytes).
     fn socket_path() -> std::path::PathBuf {
@@ -1621,7 +1621,7 @@ mod over_the_socket {
 
     /// Serve `connections` connections of a new socket from `store`, as the
     /// runner would, its lock taken one request at a time.
-    fn serve(store: &Served, connections: usize) -> std::path::PathBuf {
+    pub(crate) fn serve(store: &Served, connections: usize) -> std::path::PathBuf {
         let path = socket_path();
         let listener = UnixListener::bind(&path).unwrap();
         let store = store.clone();
