@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.20.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.19.0...v1.20.0) (2026-11-29)
+
+EN: This release makes the release pipeline steadier under real-world messiness: pull requests and tickets are tracked more carefully, a release recovers better from a bad build or a review that needed changes, and a few integrity checks around updates and shared messages are tightened.
+
+FR : Cette release rend le pipeline de release plus solide face aux imprévus du quotidien : les pull requests et les tickets sont suivis avec plus de soin, une release se remet mieux d'une mauvaise build ou d'une revue qui demandait des changements, et quelques vérifications d'intégrité autour des mises à jour et des messages partagés sont resserrées.
+
+- EN: The bridge now tracks each ticket correctly even when several of them claim the same pull request, records a merge only against the right branch, drops a ticket's pull-request link as soon as that pull request stops naming it, and knows to stop retrying an action GitHub has permanently refused.
+  FR : Le pont suit maintenant chaque ticket correctement même quand plusieurs d'entre eux réclament la même pull request, n'enregistre une fusion que sur la bonne branche, retire le lien d'une pull request sur un ticket dès qu'elle ne le nomme plus, et sait arrêter de réessayer une action que GitHub a refusée pour de bon.
+
+- EN: A fix that is merged back automatically now only lands through the pull request that actually names it, so the wrong one is never merged in its place.
+  FR : Un correctif fusionné automatiquement en retour ne passe maintenant que par la pull request qui le nomme réellement, pour que la mauvaise ne soit jamais fusionnée à sa place.
+
+- EN: A release candidate's build now always runs on every target and a failed build is retracted instead of lingering, and a release can also get its final go-ahead directly at the tip of its last candidate, instead of needing a fresh one first.
+  FR : La build d'un candidat de release s'exécute maintenant toujours sur toutes les cibles et une build en échec est retirée au lieu de rester là, et une release peut aussi recevoir son feu vert final directement à la pointe de son dernier candidat, au lieu d'en exiger un nouveau.
+
+- EN: Writing a release's note is now flagged urgent as soon as the release starts, so it is ready before the release ships, and an urgent patch now only looks at the commits of its own cycle when deciding what to bring along.
+  FR : Écrire la note d'une release est maintenant marqué urgent dès que la release démarre, pour qu'elle soit prête avant que la release parte, et un correctif urgent ne regarde maintenant que les commits de son propre cycle pour décider quoi embarquer avec lui.
+
+- EN: A pull request review that comes back clean after an earlier round requested changes now overrides that earlier request instead of leaving the pull request looking stuck, and a review now shows as in progress the moment a reviewer picks it up.
+  FR : Une revue de pull request qui revient propre après qu'un tour précédent ait demandé des changements prend maintenant le dessus sur cette demande au lieu de laisser la pull request avoir l'air bloquée, et une revue s'affiche maintenant en cours dès qu'un réviseur la prend en main.
+
+- EN: The tool's sync, health check and release-abandon flows now report through the same shared channel as everything else, and every message that channel carries is now signed, with anything written by someone else refused.
+  FR : Les flux de synchronisation, de bilan de santé et d'abandon de release de l'outil passent maintenant par le même canal partagé que le reste, et chaque message que porte ce canal est maintenant signé, ce qu'écrit quelqu'un d'autre étant refusé.
+
+- EN: An app update now only installs a release whose package has been verified, a tag protection rule that also locks the tags that move is now caught instead of slipping through, and a ticket is linked only by a real web address, never by something that merely looks like one.
+  FR : Une mise à jour de l'application n'installe maintenant qu'une release dont le paquet a été vérifié, une règle de protection de tag qui verrouille aussi les tags qui bougent est maintenant détectée au lieu de passer inaperçue, et un ticket n'est lié que par une vraie adresse web, jamais par quelque chose qui y ressemble seulement.
+
 ## [1.19.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.18.0...v1.19.0) (2026-11-29)
 
 EN: Releases keep running with less to do by hand: the release note now writes itself, a blocker already fixed in the candidate stops holding things up, and a missing permission now explains itself instead of leaving a release stuck. Pull request checks can also catch a feature flag that drifted out of sync, and an urgent patch can bring along the release notes a project writes for itself.
