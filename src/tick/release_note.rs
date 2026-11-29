@@ -15,7 +15,7 @@ use crate::config::Release;
 use crate::method::release::findings;
 use crate::method::texts;
 use crate::method::vocabulary::Status;
-use crate::tracker::{Item, ItemKind, NewItem, RelationKind};
+use crate::tracker::{Item, ItemKind, NewItem, Priority, RelationKind};
 
 /// The two steps of the unified release note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +175,8 @@ pub fn ensure(
                         ),
                         labels: Vec::new(),
                         status: Status::Ready,
-                        priority: None,
+                        // It holds the GO: urgent, as every item that does.
+                        priority: Some(Priority::Urgent),
                         assignee,
                         parent: Some(item.key.clone()),
                         kind: ItemKind::Task,

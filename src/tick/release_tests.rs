@@ -7613,6 +7613,14 @@ fn a_note_reviewer_gets_a_review_task_blocked_by_the_writing_that_blocks_the_rel
         review.assignee.as_ref().map(|u| u.name.as_str()),
         Some("reviewer-handle")
     );
+    for task in [&write, &review] {
+        assert_eq!(
+            w.tracker.priority(&task.key),
+            Some(crate::tracker::Priority::Urgent),
+            "a note task holds the GO, so it is urgent: {}",
+            task.title
+        );
+    }
     assert_eq!(w.blocked_by(&review.key), vec![write.key.clone()]);
     let release = w.release_item().key;
     let mut blockers = w.blocked_by(&release);
