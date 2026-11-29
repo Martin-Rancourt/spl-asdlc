@@ -66,6 +66,7 @@ fn a_minimal_file_gets_every_documented_default() {
     assert_eq!(c.release.gate_workflow, "release-gate.yml");
     assert_eq!(c.release.gate_rerun_workflow, "release-gate-auto-rerun.yml");
     assert_eq!(c.release.publish_workflow, "release-publish.yml");
+    assert!(c.release.build_jobs.is_empty(), "no build job by default");
     assert_eq!(c.release.gate_rerun_wait_minutes, 30);
     assert_eq!(c.release.angles[0].title, "Security review");
     assert_eq!(c.review.merge_method, MergeMethod::Squash);
@@ -705,6 +706,24 @@ fn a_notification_event_must_be_known() {
         "{MINIMAL}\n[[notify]]\nkind = \"telegram\"\ntarget = \"env:TO\"\ntoken = \"env:T\"\nevents = [\"gate-green\"]\n"
     );
     assert_refused_with(&text, "\"gate-green\" is not one of");
+}
+
+#[test]
+fn the_build_jobs_of_the_publication_are_names_listed_once() {
+    let text = MINIMAL.replace(
+        "[release]\n",
+        "[release]\nbuild_jobs = [\" binaries / build \", \"docs\"]\n",
+    );
+    let c = Config::parse(&text).expect("valid");
+    assert_eq!(c.release.build_jobs, ["binaries / build", "docs"]);
+    assert_refused_with(
+        &MINIMAL.replace("[release]\n", "[release]\nbuild_jobs = [\"\"]\n"),
+        "release.build_jobs[0]: must not be empty",
+    );
+    assert_refused_with(
+        &MINIMAL.replace("[release]\n", "[release]\nbuild_jobs = [\"a\", \"a\"]\n"),
+        "release.build_jobs[1]: \"a\" is listed twice",
+    );
 }
 
 #[test]

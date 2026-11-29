@@ -8,8 +8,12 @@ name: release-gate
 # A dispatch is for diagnostics only: it certifies nothing.
 #
 # The suites are pr.yml's checks on the candidate's commit, on Linux: format,
-# lints, tests, rule zero. The binaries of every target are built and tested
-# once, by the publication (release-publish.yml), before any is attached.
+# lints, tests, rule zero. Beside them, `binaries` builds and tests the binary
+# of every target the publication ships, macOS and Windows included, with
+# binaries.yml, the publication's own build, attaching nothing: a target
+# whose build or tests fail makes this run red, so the candidate gets no GO
+# and its gate-fix ticket names the failed job (ASDLC-TP5Y). Once per
+# candidate, never per PR: a macOS minute counts ten.
 
 on:
   push:
@@ -57,6 +61,21 @@ jobs:
         with:
           toolchain: stable
       - run: cargo build --locked
+
+  # The publication's build of every target, on the candidate's tag, with
+  # nothing attached; beside the suites, so it adds no time to them. A
+  # dispatch on a branch has no candidate to build. `contents: write` is
+  # the grant binaries.yml's attach job asks for: GitHub checks it before
+  # the run starts, and with `attach: false` that job never runs; the build
+  # jobs keep `contents: read`.
+  binaries:
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/binaries.yml
+    with:
+      tag: ${{ github.ref_name }}
+      attach: false
 
   gate:
     needs: preflight

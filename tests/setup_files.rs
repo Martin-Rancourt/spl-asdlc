@@ -364,8 +364,9 @@ fn this_repositorys_release_tags_are_the_existing_ones() {
     assert_eq!(config["tracker"]["kind"].as_str(), Some("livela"));
     let binaries = read(".github/workflows/binaries.yml");
     assert!(
-        binaries.contains(r#"test "v$version" = "$TAG""#),
-        "binaries.yml builds v<X.Y.Z> tags"
+        binaries.contains(r#"release="$TAG""#)
+            && binaries.contains(r#"test "v$version" = "$release""#),
+        "binaries.yml builds v<X.Y.Z> tags (and their candidates, attaching nothing)"
     );
 }
 

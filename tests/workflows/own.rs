@@ -656,7 +656,7 @@ esac"#,
 // ---- binaries.yml ----
 
 #[test]
-fn the_binaries_are_built_once_per_release_by_the_publication() {
+fn the_binaries_are_built_by_the_gate_and_the_publication_only() {
     let binaries = own("binaries.yml");
     // No tag push: the release tag would start a second, duplicate
     // build of every target, macOS included.
@@ -691,6 +691,296 @@ fn the_binaries_are_built_once_per_release_by_the_publication() {
             "{id}"
         );
     }
+}
+
+/// The targets binaries.yml builds, from its matrix.
+fn targets() -> Vec<(String, String)> {
+    own("binaries.yml")["jobs"]["build"]["strategy"]["matrix"]["include"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["os"].as_str().unwrap().to_string(),
+                t["target"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn every_candidates_gate_builds_and_tests_every_target_the_publication_ships() {
+    // ASDLC-TP5Y: a build that fails on macOS or Windows only is a red gate
+    // on the candidate, never a first red at the publication.
+    let gate = own("release-gate.yml");
+    let binaries = &gate["jobs"]["binaries"];
+    // The publication's own build, not a copy of it.
+    assert_eq!(
+        binaries["uses"].as_str(),
+        Some("./.github/workflows/binaries.yml")
+    );
+    assert_eq!(
+        own("release-publish.yml")["jobs"]["binaries"]["uses"].as_str(),
+        binaries["uses"].as_str()
+    );
+    // On the candidate's own tag, attaching nothing.
+    assert_eq!(strings(&gate["on"]["push"]["tags"]), ["v*-rc.*"]);
+    assert_eq!(
+        binaries["with"]["tag"].as_str(),
+        Some("${{ github.ref_name }}")
+    );
+    assert_eq!(binaries["with"]["attach"].as_bool(), Some(false));
+    assert_eq!(binaries["if"].as_str(), Some("github.ref_type == 'tag'"));
+    // Its failure is the run's: the bridge reads only the run's conclusion
+    // (gate.rs `is_green`), and nothing turns a red build green.
+    assert!(binaries["continue-on-error"].is_badvalue());
+    for (id, job) in jobs(&gate) {
+        assert!(
+            job["continue-on-error"].is_badvalue(),
+            "release-gate.yml job {id}"
+        );
+    }
+    // The publication attaches what the same matrix built.
+    assert!(
+        own("release-publish.yml")["jobs"]["binaries"]["with"]["attach"].is_badvalue(),
+        "the publication attaches, binaries.yml's default"
+    );
+    // macOS, on both architectures, and Windows are among the targets.
+    let all = targets();
+    for want in [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+    ] {
+        assert!(all.iter().any(|(_, t)| t == want), "{want}: {all:?}");
+    }
+    assert!(all.iter().any(|(os, _)| os.starts_with("macos")));
+    assert!(all.iter().any(|(os, _)| os.starts_with("windows")));
+}
+
+#[test]
+fn a_build_that_attaches_nothing_uploads_and_attaches_nothing() {
+    let binaries = own("binaries.yml");
+    for trigger in ["workflow_call", "workflow_dispatch"] {
+        let attach = &binaries["on"][trigger]["inputs"]["attach"];
+        assert_eq!(attach["type"].as_str(), Some("boolean"), "{trigger}");
+        assert_eq!(attach["default"].as_bool(), Some(true), "{trigger}");
+    }
+    assert_eq!(
+        binaries["jobs"]["release"]["if"].as_str(),
+        Some("inputs.attach")
+    );
+    let upload = crate::harness::steps(&binaries)
+        .into_iter()
+        .find(|(job, s)| {
+            job == "build"
+                && s["uses"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("actions/upload-artifact@"))
+        })
+        .map(|(_, s)| s)
+        .expect("the build uploads its archive");
+    assert_eq!(upload["if"].as_str(), Some("inputs.attach"));
+    // The build itself runs whatever `attach` says: tests, release build,
+    // package.
+    for (job, s) in crate::harness::steps(&binaries) {
+        if job == "build" && !s["uses"].as_str().is_some_and(|u| u.contains("upload")) {
+            assert!(s["if"].is_badvalue(), "{s:?}");
+        }
+    }
+    assert_eq!(
+        binaries["jobs"]["build"]["env"]["ATTACH"].as_str(),
+        Some("${{ inputs.attach }}")
+    );
+}
+
+/// The version step of binaries.yml, run as shipped.
+#[cfg(unix)]
+#[test]
+fn a_candidate_is_built_as_its_version_only_when_nothing_is_attached() {
+    use crate::harness::{Scratch, run_body, run_owned, step};
+    let script = run_body(&step(
+        &own("binaries.yml"),
+        "build",
+        "The tag is the crate's version",
+    ));
+    let run = |tag: &str, attach: bool| {
+        let dir = Scratch::new("binaries-version");
+        std::fs::write(
+            dir.0.join("Cargo.toml"),
+            "[package]\nname = \"spl-asdlc\"\nversion = \"1.18.0\"\n",
+        )
+        .unwrap();
+        run_owned(
+            &script,
+            &[("TAG", tag.to_string()), ("ATTACH", attach.to_string())],
+            &dir.0,
+        )
+    };
+    for (tag, attach, ok) in [
+        ("v1.18.0", true, true),
+        ("v1.18.0", false, true),
+        ("v1.18.0-rc.1", false, true),
+        ("v1.18.0-rc.12", false, true),
+        // A candidate is never attached to, nor another version built.
+        ("v1.18.0-rc.1", true, false),
+        ("v1.18.1-rc.1", false, false),
+        ("v1.18.0-rc.0", false, false),
+        ("v1.18.0-rc.", false, false),
+        ("v1.18.0-beta.1", false, false),
+        ("v1.17.0", true, false),
+    ] {
+        let r = run(tag, attach);
+        assert_eq!(r.code == 0, ok, "{tag} attach={attach}: {}", r.log);
+        if !ok {
+            assert!(
+                r.log
+                    .contains(&format!("Cargo.toml says 1.18.0, the tag is {tag}")),
+                "{tag}: {}",
+                r.log
+            );
+        }
+    }
+}
+
+/// The jobs GitHub lists for a run of release-publish.yml, named as it
+/// names them, from this commit's workflows: each called job
+/// `<caller job> / <its name>`, one per target for the build's matrix, a
+/// job of the file under its own name. `concluded` gives each its
+/// conclusion.
+fn publication_jobs(concluded: impl Fn(&str) -> &'static str) -> Vec<spl_asdlc::github::Job> {
+    let publish = own("release-publish.yml");
+    let stages = workflow(".github/workflows/asdlc-release-publish.yml");
+    let mut names = Vec::new();
+    for (id, job) in jobs(&publish) {
+        let called = match job["uses"].as_str() {
+            None => {
+                names.push(job["name"].as_str().unwrap_or(&id).to_string());
+                continue;
+            }
+            Some(uses) if uses.contains("asdlc-release-publish.yml") => stages.clone(),
+            Some(uses) => workflow(uses.trim_start_matches("./")),
+        };
+        for (inner, j) in jobs(&called) {
+            let name = j["name"].as_str().unwrap_or(&inner).to_string();
+            if name.contains("${{ matrix.target }}") {
+                for (_, target) in targets() {
+                    names.push(format!(
+                        "{id} / {}",
+                        name.replace("${{ matrix.target }}", &target)
+                    ));
+                }
+            } else {
+                names.push(format!("{id} / {name}"));
+            }
+        }
+    }
+    names
+        .into_iter()
+        .map(|name| spl_asdlc::github::Job {
+            conclusion: Some(concluded(&name).to_string()),
+            name,
+        })
+        .collect()
+}
+
+/// The `build_jobs` this repository's configuration names, from its line
+/// (a comment until the bridge that serves it knows the key).
+fn configured_build_jobs() -> Vec<String> {
+    let text = std::fs::read_to_string(root().join(".spl-asdlc/config.toml")).unwrap();
+    let line = text
+        .lines()
+        .find_map(|l| {
+            l.trim_start_matches('#')
+                .trim()
+                .strip_prefix("build_jobs = ")
+        })
+        .expect("a build_jobs line in .spl-asdlc/config.toml");
+    let value: toml::Value = toml::from_str(&format!("v = {line}")).unwrap();
+    value["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_publication_whose_build_failed_on_one_target_is_retracted_by_the_bridge() {
+    use spl_asdlc::github::WorkflowRun;
+    use spl_asdlc::method::release::publication::{Publication, judge};
+    // ASDLC-TP5Y: 1.18.0's publication, the build red on Windows and
+    // macOS, every publishing job skipped, was retracted by hand.
+    let red = |name: &str| -> &'static str {
+        if name.starts_with("binaries / build (") && !name.contains("linux") {
+            "failure"
+        } else if name == "verify / verify"
+            || name.starts_with("binaries / build (")
+            || name.ends_with("closing-guard")
+        {
+            if name == "close / closing-guard" {
+                "failure"
+            } else {
+                "success"
+            }
+        } else {
+            "skipped"
+        }
+    };
+    let jobs = publication_jobs(red);
+    let names: Vec<&str> = jobs.iter().map(|j| j.name.as_str()).collect();
+    for want in [
+        "verify / verify",
+        "verify / merge back into main branch",
+        "binaries / build (x86_64-pc-windows-msvc)",
+        "binaries / build (aarch64-apple-darwin)",
+        "binaries / attach to the release",
+        "minor-tag",
+        "crates-io",
+        "close / merge back into main branch",
+        "close / closing-guard",
+    ] {
+        assert!(names.contains(&want), "{want}: {names:?}");
+    }
+    let run = WorkflowRun {
+        id: 1,
+        head_sha: "c1".into(),
+        head_branch: "v1.18.0".into(),
+        event: "release".into(),
+        status: "completed".into(),
+        conclusion: Some("failure".into()),
+        attempt: 3,
+        url: "https://github.com/example-org/spl-asdlc/actions/runs/1".into(),
+        created_at: None,
+        updated_at: None,
+    };
+    let build_jobs = configured_build_jobs();
+    assert_eq!(build_jobs, ["binaries / build"]);
+    let p = judge(&run, &jobs, &build_jobs);
+    assert!(
+        matches!(&p, Publication::Undeployed { why } if why.contains("its build job `binaries / build (")),
+        "{p:?}"
+    );
+    // Without the configuration, the build is a job that may have deployed.
+    assert!(matches!(judge(&run, &jobs, &[]), Publication::Kept { .. }));
+    // A job past the build that ran keeps the release.
+    for past in ["binaries / attach to the release", "minor-tag", "crates-io"] {
+        let ran = publication_jobs(|n| if n == past { "failure" } else { red(n) });
+        assert!(
+            matches!(judge(&run, &ran, &build_jobs), Publication::Kept { .. }),
+            "{past}"
+        );
+    }
+    // Every publishing job of this repository waits for the build.
+    let publish = own("release-publish.yml");
+    for id in ["minor-tag", "crates-io"] {
+        assert!(needs(&publish["jobs"][id]).contains("binaries"), "{id}");
+    }
+    assert_eq!(
+        own("binaries.yml")["jobs"]["release"]["needs"].as_str(),
+        Some("build")
+    );
 }
 
 #[test]

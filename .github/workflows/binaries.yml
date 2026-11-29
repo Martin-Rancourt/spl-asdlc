@@ -3,29 +3,42 @@ name: Binaries
 # Build the `spl-asdlc` binary for Linux, macOS and Windows from a version tag
 # `v<X.Y.Z>`, run the tests on each, and attach the archives and their SHA-256
 # sums to the GitHub release of the tag. It writes to GitHub only; it never
-# touches a tracker. The only place macOS and Windows are built and tested
-# (pr.yml is Linux only): a macOS minute counts ten.
+# touches a tracker. pr.yml runs the tests on macOS and Windows; only this
+# workflow builds the release binary of every target: a macOS minute counts
+# ten.
 #
-# Called by publish.yml once release-please has published the release; a
-# dispatch rebuilds an existing tag. No tag push trigger: the release-please
-# tag would start a second, duplicate build. The one write,
-# `contents: write` to attach to the release, is the `release` job's; the
-# caller's job grants it, as a called job holds at most its caller's
-# permissions.
+# Called twice per release, on the same matrix (ASDLC-TP5Y): by
+# release-gate.yml on each candidate `v<X.Y.Z>-rc.<N>`, with `attach: false`,
+# so that a target whose build or tests fail makes the candidate's gate red
+# before its GO; then by release-publish.yml once the release is published,
+# to attach the archives. A dispatch rebuilds an existing tag. No tag push
+# trigger: the release tag would start a second, duplicate build. The one
+# write, `contents: write` to attach to the release, is the `release` job's,
+# which runs only when `attach` is true; the caller's job grants it, as a
+# called job holds at most its caller's permissions, and GitHub checks that
+# grant before it starts the run, whether the job then runs or not.
 
 on:
   workflow_call:
     inputs:
       tag:
-        description: "The tag v<X.Y.Z> to build and attach to"
+        description: "The tag v<X.Y.Z> to build and attach to, or a candidate v<X.Y.Z>-rc.<N> to build only"
         type: string
         required: true
+      attach:
+        description: "Attach the archives to the release of the tag; false builds and tests only (a candidate's gate)"
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       tag:
         description: "An existing tag v<X.Y.Z> to rebuild"
         type: string
         required: true
+      attach:
+        description: "Attach the archives to the release of the tag"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -49,6 +62,7 @@ jobs:
       contents: read
     env:
       TAG: ${{ inputs.tag }}
+      ATTACH: ${{ inputs.attach }}
       TARGET: ${{ matrix.target }}
       ARCHIVE: ${{ matrix.archive }}
     steps:
@@ -63,7 +77,13 @@ jobs:
         shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          test "v$version" = "$TAG" || { echo "Cargo.toml says $version, the tag is $TAG"; exit 1; }
+          # A build that attaches nothing (a candidate's gate) takes a
+          # candidate `v<X.Y.Z>-rc.<N>` of the version too.
+          release="$TAG"
+          if [ "$ATTACH" = false ] && [[ "$TAG" =~ ^(v.+)-rc\.[1-9][0-9]*$ ]]; then
+            release="${BASH_REMATCH[1]}"
+          fi
+          test "v$version" = "$release" || { echo "Cargo.toml says $version, the tag is $TAG"; exit 1; }
       - shell: bash
         run: cargo test --locked --target "$TARGET"
       - shell: bash
@@ -83,7 +103,9 @@ jobs:
             tar czf "$name.tar.gz" "$name"
             echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
           fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Only an archive to attach is kept.
+      - if: inputs.attach
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.ASSET }}
           path: ${{ env.ASSET }}
@@ -92,6 +114,7 @@ jobs:
   release:
     name: attach to the release
     needs: build
+    if: inputs.attach
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
