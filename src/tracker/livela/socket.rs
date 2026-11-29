@@ -17,13 +17,20 @@
 //! request of another major is refused with a message that says so, never
 //! interpreted: its call is not even parsed.
 //!
-//! Identity: `swap_author` is not on the wire. A write carries its author
-//! in the request; the server signs it with that participant, or with
-//! `spl-asdlc` when the request names none, and restores the store's
-//! previous author after the write itself.
+//! Identity: `swap_author` is not on the wire. The server signs every
+//! write with the `spl-asdlc` participant (`bridge_participant`), and
+//! restores the store's previous author after the write itself. A request
+//! that names another participant, as its `author` or as the author of its
+//! comment, log entry or decision request, is refused, nothing written: a
+//! process that opens the socket never writes as a person (ASDLC-EVS8).
+//!
+//! Access: the server answers only a peer of its own user ([`peer_refusal`],
+//! where the system says who the peer is), [`bind`] creates the socket with
+//! mode 0600, and a request line longer than [`MAX_LINE`] is refused and
+//! its connection closed.
 
 use std::cell::RefCell;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -51,13 +58,19 @@ const fn parse_major(s: &str) -> u64 {
 /// How long the program waits for the runner's answer to one request.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The longest request line the server reads, its newline excluded: a
+/// longer one is refused and its connection closed, the rest never read.
+/// Ample for any write of the slice (a description, a comment).
+pub const MAX_LINE: usize = 4 * 1024 * 1024;
+
 /// One request line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     /// The SPL-ASDLC major of the sender.
     pub major: u64,
-    /// The participant that signs a write; `None` signs it `spl-asdlc`.
-    /// Ignored on a read.
+    /// The participant that signs a write: absent, empty or the
+    /// `spl-asdlc` participant, which signs every write; any other is
+    /// refused. Ignored on a read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     pub call: Call,
@@ -263,6 +276,46 @@ pub enum Call {
 }
 
 impl Call {
+    /// The call with the author of its comment, log entry or decision
+    /// request (`author`, `by`) set to `bridge`, the participant that signs
+    /// every write: an empty one becomes `bridge`, another one is refused
+    /// (`Err` with the participant it names).
+    fn signed_by(self, bridge: &str) -> Result<Call, String> {
+        let own = |named: String| {
+            if named.is_empty() || named == bridge {
+                Ok(bridge.to_string())
+            } else {
+                Err(named)
+            }
+        };
+        Ok(match self {
+            Call::Comment { id, author, text } => Call::Comment {
+                id,
+                author: own(author)?,
+                text,
+            },
+            Call::Log { id, author, text } => Call::Log {
+                id,
+                author: own(author)?,
+                text,
+            },
+            Call::RequestDecision {
+                id,
+                author,
+                question,
+            } => Call::RequestDecision {
+                id,
+                author: own(author)?,
+                question,
+            },
+            Call::WithdrawDecision { request, by } => Call::WithdrawDecision {
+                request,
+                by: own(by)?,
+            },
+            other => other,
+        })
+    }
+
     /// Whether the call writes to the store: the server signs it.
     pub fn writes(&self) -> bool {
         matches!(
@@ -302,6 +355,23 @@ pub fn other_major(theirs: Option<u64>) -> String {
             "this socket speaks SPL-ASDLC major {MAJOR}; the request carries no major: refused, not interpreted"
         ),
     }
+}
+
+/// The start of the refusal of a write that names another participant than
+/// `spl-asdlc` as its author.
+pub const FOREIGN_AUTHOR: &str = "this socket signs every write as the spl-asdlc participant";
+
+fn foreign_author(named: &str, bridge: &str) -> String {
+    format!(
+        "{FOREIGN_AUTHOR} ({bridge}); the request names {named} as its author: refused, nothing written"
+    )
+}
+
+/// The refusal of a request line longer than [`MAX_LINE`].
+pub fn too_long() -> String {
+    format!(
+        "a request line is longer than {MAX_LINE} bytes: refused, not interpreted, and the connection closed"
+    )
 }
 
 /// Encode a line (no newline).
@@ -359,8 +429,9 @@ fn answer<T: Serialize>(r: Result<T, String>) -> Response {
 }
 
 /// Answer one request line from `store`: the response line, without its
-/// newline. A write is signed by the request's author (`spl-asdlc` when it
-/// names none), and the store's previous author is restored after it.
+/// newline. A write is signed by `spl-asdlc`, and the store's previous
+/// author is restored after it; a write that names another author is
+/// refused, nothing written.
 pub fn handle<S: LivelaStore + ?Sized>(store: &mut S, line: &str) -> String {
     let response = match decode_request(line) {
         Ok(request) => respond(store, request),
@@ -373,15 +444,19 @@ fn respond<S: LivelaStore + ?Sized>(store: &mut S, request: Request) -> Response
     if !request.call.writes() {
         return call(store, request.call);
     }
-    let author = match request.author.filter(|a| !a.is_empty()) {
-        Some(a) => a,
-        None => match store.bridge_participant() {
-            Ok(id) => id,
-            Err(e) => return Response::error(format!("the spl-asdlc participant: {e}")),
-        },
+    let bridge = match store.bridge_participant() {
+        Ok(id) => id,
+        Err(e) => return Response::error(format!("the spl-asdlc participant: {e}")),
     };
-    let previous = store.swap_author(&author);
-    let r = call(store, request.call);
+    if let Some(named) = request.author.filter(|a| !a.is_empty() && *a != bridge) {
+        return Response::error(foreign_author(&named, &bridge));
+    }
+    let signed = match request.call.signed_by(&bridge) {
+        Ok(c) => c,
+        Err(named) => return Response::error(foreign_author(&named, &bridge)),
+    };
+    let previous = store.swap_author(&bridge);
+    let r = call(store, signed);
     store.swap_author(&previous);
     r
 }
@@ -494,23 +569,150 @@ fn call<S: LivelaStore + ?Sized>(s: &mut S, call: Call) -> Response {
 /// `answer` (usually `|line| handle(&mut store, line)`), until the client
 /// closes it. A host that shares its store with other writers takes its lock
 /// inside `answer`, one request at a time.
+///
+/// A peer of another user is refused before anything is read
+/// ([`peer_refusal`]); a line longer than [`MAX_LINE`] is refused and the
+/// connection closed; a line that is not UTF-8 is refused, and the
+/// connection goes on.
 pub fn serve_stream_with(
     stream: UnixStream,
     mut answer: impl FnMut(&str) -> String,
 ) -> io::Result<()> {
     let mut writer = stream.try_clone()?;
-    let reader = BufReader::new(stream);
-    for line in reader.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let mut response = answer(&line);
-        response.push('\n');
-        writer.write_all(response.as_bytes())?;
-        writer.flush()?;
+    if let Some(refusal) = peer_refusal(peer_uid(&stream)?, own_uid()) {
+        return send(&mut writer, encode(&Response::error(refusal)));
     }
-    Ok(())
+    let mut reader = BufReader::new(stream);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let read = (&mut reader)
+            .take(MAX_LINE as u64 + 1)
+            .read_until(b'\n', &mut buf)?;
+        if read == 0 {
+            return Ok(());
+        }
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        } else if buf.len() > MAX_LINE {
+            return send(&mut writer, encode(&Response::error(too_long())));
+        }
+        let response = match std::str::from_utf8(&buf) {
+            Ok(line) if line.trim().is_empty() => continue,
+            Ok(line) => answer(line),
+            Err(_) => encode(&Response::error("a request is not UTF-8")),
+        };
+        send(&mut writer, response)?;
+    }
+}
+
+fn send(writer: &mut UnixStream, mut response: String) -> io::Result<()> {
+    response.push('\n');
+    writer.write_all(response.as_bytes())?;
+    writer.flush()
+}
+
+/// The refusal of a peer whose user is not the server's own: `None` when
+/// the peer is of the server's user, or when the system does not say who
+/// it is (the socket's mode 0600, [`bind`], then keeps the others out).
+pub fn peer_refusal(peer: Option<u32>, own: u32) -> Option<String> {
+    match peer {
+        Some(uid) if uid != own => Some(format!(
+            "this socket serves only the processes of its own user (uid {own}); this peer is uid {uid}: refused"
+        )),
+        _ => None,
+    }
+}
+
+/// The server's user.
+pub fn own_uid() -> u32 {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// The user of the process at the other end of `stream`, where the system
+/// says it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn peer_uid(stream: &UnixStream) -> io::Result<Option<u32>> {
+    use std::os::unix::io::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` outlive the call, `len` is `cred`'s size, and
+    // `stream` keeps the descriptor open for the duration of the call.
+    let r = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(cred.uid))
+}
+
+/// The user of the process at the other end of `stream`, where the system
+/// says it.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+pub fn peer_uid(stream: &UnixStream) -> io::Result<Option<u32>> {
+    use std::os::unix::io::AsRawFd;
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    // SAFETY: `uid` and `gid` outlive the call, and `stream` keeps the
+    // descriptor open for the duration of the call.
+    let r = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(uid))
+}
+
+/// The user of the process at the other end of `stream`: this system does
+/// not say it.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)))]
+pub fn peer_uid(_stream: &UnixStream) -> io::Result<Option<u32>> {
+    Ok(None)
+}
+
+/// Create the socket at `path` for [`serve`], with mode 0600: only its
+/// owner may connect. An old socket file at `path` is replaced. Put it in a
+/// directory only the runner's user may write, so that no one else can
+/// replace it either.
+pub fn bind(path: &Path) -> io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
 }
 
 /// Serve one connection from `store`.
@@ -613,6 +815,9 @@ impl SocketStore {
             author,
             call,
         });
+        if line.len() > MAX_LINE {
+            return Err(too_long());
+        }
         let broken = |e: String| {
             format!(
                 "the Livela runner's socket {} did not answer: {e}",
