@@ -1082,7 +1082,8 @@ fn a_resume_merges_nothing_back_but_says_which_branch_still_holds_its_rc() {
 /// The merge-back `gh`: `ahead` (or `fail`), `open`/`merged-pr` PR numbers
 /// (absent = the list fails), `head`, `states` popped one per poll (the last
 /// one sticks), `checks` popped per read (`fail` = the read fails), `merge-ok`
-/// (the REST merge succeeds), `delete-ok`, `ref` (the branch exists).
+/// (the REST merge succeeds), `merge-err` (what a refused merge prints on
+/// stderr), `delete-ok`, `ref` (the branch exists).
 fn mergeback_gh(dir: &Path) {
     gh(
         dir,
@@ -1104,6 +1105,7 @@ fn mergeback_gh(dir: &Path) {
   if [ "$(wc -l < "$S/checks")" -gt 1 ]; then tail -n +2 "$S/checks" > "$S/c.tmp"; mv "$S/c.tmp" "$S/checks"; fi
   [ "$c" = fail ] && exit 1; echo "$c" ;;
 'api -X PUT repos/o/r/pulls/7/merge -f merge_method=merge -f sha='*)
+  if [ -f "$S/merge-err" ]; then cat "$S/merge-err" >&2; fi
   [ -f "$S/merge-ok" ] || exit 1; touch "$S/merged" ;;
 'api -X DELETE repos/o/r/git/refs/heads/release/2026-10-01-10-00-utc')
   [ -f "$S/delete-ok" ] || exit 1; rm -f "$S/ref" ;;
@@ -1250,6 +1252,130 @@ fn a_refused_rest_merge_warns_keeps_polling_and_ends_red_naming_the_bypass_list(
     assert!(r.log.contains("bypass list"), "{}", r.log);
     assert!(r.log.contains("NOT a conflict"), "{}", r.log);
     assert!(position(&c, DELETE).is_none());
+}
+
+/// What `gh api` printed for the merge back of a release that changed a
+/// workflow file, with an App that has no Workflows permission (ASDLC-W9HG).
+const WORKFLOWS_REFUSAL: &str = "gh: refusing to allow a GitHub App to create or update workflow `.github/workflows/asdlc-release-cut.yml` without `workflows` permission (HTTP 403)\n";
+
+#[test]
+fn a_merge_refused_for_the_workflows_permission_fails_at_once_with_its_remedy() {
+    for state in ["BLOCKED", "CLEAN"] {
+        let dir = fresh(&format!("OPEN|{state}|h1\n"), "success\n");
+        put(&dir.0, "merge-err", WORKFLOWS_REFUSAL);
+        let r = mergeback(&dir.0);
+        assert_eq!(r.code, 1, "{state}: {}", r.log);
+        let c = gh_calls(&dir.0);
+        // One merge asked, then no poll more: no wait can lift it.
+        assert_eq!(
+            c.iter().filter(|x| x.contains("-X PUT")).count(),
+            1,
+            "{c:?}"
+        );
+        assert_eq!(
+            c.iter()
+                .filter(|x| x.starts_with("pr view 7 --json state"))
+                .count(),
+            1,
+            "{c:?}"
+        );
+        assert!(position(&c, DELETE).is_none(), "{c:?}");
+        assert!(!r.log.contains("polling again"), "{}", r.log);
+        // One error: the workflow file, the permission and where it is set,
+        // the hand merge as a merge commit, and the replay.
+        let errors: Vec<&str> = r.log.lines().filter(|l| l.contains("::error")).collect();
+        assert_eq!(errors.len(), 1, "{}", r.log);
+        let e = errors[0];
+        assert!(
+            e.contains("::error title=Workflows permission missing::"),
+            "{e}"
+        );
+        assert!(e.contains(".github/workflows/asdlc-release-cut.yml"), "{e}");
+        assert!(e.contains("Workflows read and write"), "{e}");
+        assert!(e.contains("docs/setup/github-app.md"), "{e}");
+        assert!(
+            e.contains("merges #7 by hand in GitHub as a merge commit (never squash)"),
+            "{e}"
+        );
+        assert!(
+            e.contains(&format!("replay on {BRANCH} (replay: true)")),
+            "{e}"
+        );
+        assert!(e.contains("(GitHub: refusing to allow a GitHub App"), "{e}");
+        // Neither guess of the timeout.
+        assert!(!r.log.contains("bypass list"), "{}", r.log);
+        assert!(!r.log.contains("did not merge within"), "{}", r.log);
+        // The outputs the report and the guard read.
+        assert_eq!(r.output("number").as_deref(), Some("7"));
+        assert_eq!(r.output("merged").as_deref(), Some("false"));
+        assert_eq!(r.output("last-state").as_deref(), Some(state));
+        let summary = read(&dir.0, "summary");
+        assert!(
+            summary.contains("Workflows permission missing"),
+            "{summary}"
+        );
+        assert!(summary.contains("FORBIDDEN"), "{summary}");
+    }
+    // Matched however GitHub words it: the OAuth wording, another case.
+    let dir = fresh("OPEN|BLOCKED|h1\n", "success\n");
+    put(
+        &dir.0,
+        "merge-err",
+        "gh: Refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope (HTTP 403)\n",
+    );
+    let r = mergeback(&dir.0);
+    assert_eq!(r.code, 1, "{}", r.log);
+    assert_eq!(
+        gh_calls(&dir.0)
+            .iter()
+            .filter(|x| x.contains("-X PUT"))
+            .count(),
+        1
+    );
+    assert!(
+        r.log.contains("the workflow file .github/workflows/ci.yml"),
+        "{}",
+        r.log
+    );
+}
+
+#[test]
+fn a_merge_back_that_timed_out_quotes_the_last_refusal_instead_of_guessing() {
+    let dir = fresh("OPEN|BLOCKED|h1\n", "success\n");
+    put(
+        &dir.0,
+        "merge-err",
+        "gh: Repository rule violations found\n\nChanges must be made through a pull request. (HTTP 405)\n",
+    );
+    let r = mergeback(&dir.0);
+    assert_eq!(r.code, 1, "{}", r.log);
+    // Another refusal keeps polling, saying each time what GitHub answered.
+    let c = gh_calls(&dir.0);
+    assert_eq!(c.iter().filter(|x| x.contains("-X PUT")).count(), 4);
+    assert!(
+        r.log.contains(
+            "::warning::#7 is BLOCKED and GitHub refused the merge at h1 (Repository rule violations found  Changes must be made through a pull request. (HTTP 405)); polling again."
+        ),
+        "{}",
+        r.log
+    );
+    let summary = read(&dir.0, "summary");
+    assert!(
+        summary.contains("did not merge within 1 minutes"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(
+            "GitHub's last refusal of the REST merge was: Repository rule violations found"
+        ),
+        "{summary}"
+    );
+    assert!(summary.contains("NOT a conflict"), "{summary}");
+    // The guess is gone: GitHub said why.
+    assert!(!summary.contains("bypass list"), "{summary}");
+    assert!(!summary.contains("is not green on its head"), "{summary}");
+    assert_eq!(r.output("merged").as_deref(), Some("false"));
+    assert_eq!(r.output("last-state").as_deref(), Some("BLOCKED"));
 }
 
 #[test]

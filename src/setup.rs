@@ -2,8 +2,8 @@
 //! (`docs/setup/README.md`): the configuration's shape, the workflow
 //! callers pinned at the minor line of the embedded version, the process
 //! page of that version and the agent file. The host opens the PR with its
-//! own GitHub identity: the workflow files need "Workflows: write", which the
-//! bridge's App does not hold (`docs/setup/github-app.md`). The App, its
+//! own GitHub identity: the setup PR is the person's, and its workflow files
+//! need "Workflows: write" (`docs/setup/github-app.md`). The App, its
 //! secrets and the rulesets stay a guided step of the person; `doctor`
 //! checks them.
 //!
