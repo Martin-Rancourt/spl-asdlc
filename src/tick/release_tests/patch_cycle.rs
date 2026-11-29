@@ -76,6 +76,7 @@ fn with_patch(annotated: bool) -> World {
                 number: 7,
                 url: "https://github.com/example-org/acme/pull/7".into(),
                 title: "fix: seven".into(),
+                merged_at: Timestamp::parse("2026-10-04T10:00:00Z"),
                 merge_commit_sha: Some("m7".into()),
                 base_ref: "main".into(),
                 head_ref: "fix/seven".into(),
@@ -509,8 +510,10 @@ fn a_carried_commit_embarks_no_ticket() {
         range.commits[1].subject = "chore(changelog): the release notes of v1.1.1".into();
         s.compares
             .insert((repo(), "acme-v1.1.0".into(), "p1".into()), Ok(range));
-        // GitHub lists no PR for a commit pushed straight to the branch.
+        // GitHub lists no PR for a commit pushed straight to a branch: the
+        // carried commit on main, nor its copy on the patch branch.
         s.commit_pulls.insert((repo(), "n1".into()), Ok(Vec::new()));
+        s.commit_pulls.insert((repo(), "p1".into()), Ok(Vec::new()));
     }
     let t = w.tick_ctx();
     let shape = crate::method::release::shape::Shape::of(&t.config.product.name, &t.config.release);
@@ -535,4 +538,92 @@ fn a_carried_commit_embarks_no_ticket() {
         "no untracked PR from the carried commit"
     );
     assert!(embarked.delivered.is_empty());
+}
+
+/// In a patch too, a `(cherry picked from commit …)` line is honoured only
+/// when it names the merge commit of a PR merged into the default branch,
+/// outside the range (ASDLC-SK34): a fix merged into the patch branch whose
+/// message names another commit embarks its own PR's ticket.
+#[test]
+fn a_patch_commit_naming_no_merge_of_the_default_branch_embarks_its_own_pr() {
+    let w = with_patch(true);
+    w.tracker.seed(
+        "ABC-8",
+        "Gate fix",
+        "## Goal\nFix the gate.\n\n## Acceptance criteria\n- [x] fixed\n\n## Business rules\nNo new rule.\n\n## Release note\nNone.\n",
+        Status::ToDeploy,
+        &[],
+    );
+    w.tracker
+        .link("ABC-8", "https://github.com/example-org/acme/pull/8");
+    w.tracker.seed(
+        "ABC-6",
+        "Elsewhere",
+        "## Goal\nElsewhere.\n\n## Acceptance criteria\n- [x] done\n\n## Business rules\nNo new rule.\n",
+        Status::ToDeploy,
+        &[],
+    );
+    w.tracker
+        .link("ABC-6", "https://github.com/example-org/acme/pull/6");
+    {
+        let mut s = w.github.state.borrow_mut();
+        // `p0` copies PR 7's merge on main; `g1` and `g2`, PR 8's and PR 10's
+        // merges into the patch branch, name PR 6's merge into another
+        // release branch and `p0` of the range itself.
+        let mut range = cmp(CompareStatus::Ahead, &["p0", "g1", "g2"], &["src/fix.rs"]).unwrap();
+        range.commits[0].picked_from = Some("m7".into());
+        range.commits[1].picked_from = Some("m6".into());
+        range.commits[2].picked_from = Some("p0".into());
+        s.compares
+            .insert((repo(), "acme-v1.1.0".into(), "p1".into()), Ok(range));
+        let merged = |number: u64, sha: &str, base: &str| CommitPull {
+            number,
+            url: format!("https://github.com/example-org/acme/pull/{number}"),
+            title: format!("fix: {number}"),
+            merged_at: Timestamp::parse("2026-10-05T17:00:00Z"),
+            merge_commit_sha: Some(sha.into()),
+            base_ref: base.into(),
+            head_ref: format!("fix/abc-{number}"),
+            ..CommitPull::default()
+        };
+        s.commit_pulls
+            .insert((repo(), "m6".into()), Ok(vec![merged(6, "m6", BRANCH)]));
+        // Were `p0` read as a merge on main, `g2` would map to PR 6.
+        s.commit_pulls
+            .insert((repo(), "p0".into()), Ok(vec![merged(6, "p0", "main")]));
+        s.commit_pulls.insert(
+            (repo(), "g1".into()),
+            Ok(vec![merged(8, "g1", PATCH_BRANCH)]),
+        );
+        s.commit_pulls.insert(
+            (repo(), "g2".into()),
+            Ok(vec![merged(10, "g2", PATCH_BRANCH)]),
+        );
+    }
+    let t = w.tick_ctx();
+    let shape = crate::method::release::shape::Shape::of(&t.config.product.name, &t.config.release);
+    let (newest, tags) = crate::tick::release::newest(&t, &shape).unwrap().unwrap();
+    let patches = crate::tick::release::patches_in_flight(&t, &shape, &tags, &newest).unwrap();
+    let patch = patches
+        .iter()
+        .find(|c| c.tag == PATCH_CAND)
+        .expect("the patch in flight");
+    let embarked = crate::tick::release::embarked_items(&t, &shape, patch).unwrap();
+    assert_eq!(
+        embarked.tickets,
+        vec![
+            ("ABC-7".to_string(), vec![7]),
+            ("ABC-8".to_string(), vec![8]),
+        ],
+        "the cherry-pick maps to PR 7, the fix to its own PR 8, never PR 6"
+    );
+    assert_eq!(
+        embarked
+            .untracked
+            .iter()
+            .map(|u| u.number)
+            .collect::<Vec<_>>(),
+        vec![10],
+        "the commit naming one of the range is its own PR"
+    );
 }

@@ -1218,20 +1218,44 @@ pub fn embarked_items(t: &Tick, shape: &Shape, c: &Candidate) -> Result<Embarked
         keys.push(team);
     }
     let mut out = Embarked::default();
-    for commit in commits {
+    // A `(cherry picked from commit …)` line is read on a patch cycle's
+    // commits only: anywhere else it is text a PR's author wrote, which
+    // never redirects a commit to another PR (ASDLC-SK34).
+    let patch =
+        commits.iter().any(|k| k.picked_from.is_some()) && cycle_patches(t, shape, c)?.is_some();
+    let default_branch = if patch {
+        Some(
+            t.github
+                .default_branch(&t.repo)
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
+    for commit in &commits {
         // A patch's commit is a cherry-pick of a PR merged on the default
         // branch: the PR is found through the commit it copied (ASDLC-MG26).
-        let sha = commit.picked_from.as_deref().unwrap_or(&commit.sha);
-        let pulls = t
-            .github
-            .commit_pulls(&t.repo, sha)
-            .map_err(|e| e.to_string())?;
-        let Some(pr) = pulls
-            .iter()
-            .find(|p| p.merge_commit_sha.as_deref() == Some(sha))
-        else {
-            continue;
+        let copied = match (commit.picked_from.as_deref(), default_branch.as_deref()) {
+            (Some(sha), Some(base)) => copied_pull(t, &commits, sha, base)?,
+            _ => None,
         };
+        let pr = match copied {
+            Some(pr) => pr,
+            None => {
+                let pulls = t
+                    .github
+                    .commit_pulls(&t.repo, &commit.sha)
+                    .map_err(|e| e.to_string())?;
+                match pulls
+                    .into_iter()
+                    .find(|p| p.merge_commit_sha.as_deref() == Some(commit.sha.as_str()))
+                {
+                    Some(pr) => pr,
+                    None => continue,
+                }
+            }
+        };
+        let pr = &pr;
         if release_bookkeeping(pr, shape) {
             continue;
         }
@@ -1277,6 +1301,34 @@ pub fn embarked_items(t: &Tick, shape: &Shape, c: &Candidate) -> Result<Embarked
         }
     }
     Ok(out)
+}
+
+/// The PR a patch's cherry-pick copies (ASDLC-MG26), from the sha of its
+/// `(cherry picked from commit …)` line: honoured only when that sha is not
+/// a commit of the range itself and is the merge commit of a PR merged into
+/// the default branch (ASDLC-SK34). `None` otherwise: the commit is then
+/// read as its own.
+fn copied_pull(
+    t: &Tick,
+    range: &[crate::github::CommitSummary],
+    copied: &str,
+    default_branch: &str,
+) -> Result<Option<crate::github::CommitPull>, String> {
+    if range
+        .iter()
+        .any(|c| c.sha.starts_with(copied) || copied.starts_with(&c.sha))
+    {
+        return Ok(None);
+    }
+    let pulls = t
+        .github
+        .commit_pulls(&t.repo, copied)
+        .map_err(|e| e.to_string())?;
+    Ok(pulls.into_iter().find(|p| {
+        p.merge_commit_sha.as_deref() == Some(copied)
+            && p.merged_at.is_some()
+            && p.base_ref == default_branch
+    }))
 }
 
 /// Label every ticket the candidate embarks; whether all of them carry the

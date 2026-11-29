@@ -259,7 +259,10 @@ pub struct CommitSummary {
     pub subject: String,
     /// The commit `git cherry-pick -x` copied, from the last
     /// `(cherry picked from commit <sha>)` line of the message: a patch's
-    /// commit maps to the PR merged on the default branch through it.
+    /// commit maps to the PR merged on the default branch through it. Text
+    /// any author can write: the release mapping reads it on a patch cycle's
+    /// commits only, and only for a merge on the default branch outside the
+    /// range (ASDLC-SK34).
     pub picked_from: Option<String>,
     /// The committer date; `None` when GitHub did not give it.
     pub committed_at: Option<Timestamp>,
