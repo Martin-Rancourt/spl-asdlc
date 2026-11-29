@@ -58,14 +58,15 @@ pub fn assess(t: &Tick, sha: &str) -> Result<Option<Assessed>, String> {
     else {
         return Ok(None);
     };
+    let build_jobs = &t.config.release.build_jobs;
     let publication = if run.status != "completed" || run.conclusion.as_deref() == Some("success") {
-        publication::judge(&run, &[])
+        publication::judge(&run, &[], build_jobs)
     } else {
         let jobs = t
             .github
             .run_jobs(&t.repo, run.id)
             .map_err(|e| format!("the jobs of {}: {e}", run.url))?;
-        publication::judge(&run, &jobs)
+        publication::judge(&run, &jobs, build_jobs)
     };
     let dispatched = runs.iter().find(|r| {
         r.event == "workflow_dispatch"

@@ -227,6 +227,12 @@ pub struct Release {
     /// the bridge reads its run to retract a release whose publication
     /// failed before anything was deployed (`05-release-cycle.md` §9).
     pub publish_workflow: String,
+    /// The jobs of `publish_workflow` that build and test and deploy
+    /// nothing, by the name GitHub shows (`<caller job> / <called job>` for
+    /// a job of a called workflow), without the ` (…)` a matrix adds: a red
+    /// one, with every job that deploys skipped, retracts the release as a
+    /// refused verification does (`05-release-cycle.md` §9). Empty: none.
+    pub build_jobs: Vec<String>,
     /// The files besides Rust's own that `release prepare` writes the
     /// version into.
     pub version_files: Vec<VersionFile>,
@@ -1118,6 +1124,7 @@ impl Validator {
             raw.publish_workflow,
             "release-publish.yml",
         );
+        let build_jobs = self.list("release.build_jobs", raw.build_jobs, Vec::new(), false);
         let gate_rerun_wait_minutes = self.positive(
             "release.gate_rerun_wait_minutes",
             raw.gate_rerun_wait_minutes,
@@ -1149,6 +1156,7 @@ impl Validator {
             gate_rerun_workflow,
             gate_rerun_wait_minutes,
             publish_workflow,
+            build_jobs,
             version_files,
             changelog_sections,
             changelog_dir,

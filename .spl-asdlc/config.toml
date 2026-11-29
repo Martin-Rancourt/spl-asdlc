@@ -33,6 +33,10 @@ max_rc_passes = 5
 # fix) makes the next candidate: the bridge cuts it itself, so a cycle needs
 # no human between two candidates (ASDLC-R5JK).
 auto_candidate = true
+# The build of release-publish.yml deploys nothing: a red one retracts the
+# release by itself (ASDLC-TP5Y). A comment until the bridge that serves this
+# repository knows the key: an unknown key stops it.
+# build_jobs = ["binaries / build"]
 
 # Release QA: the method's `security` angle, once per release, at the
 # candidate, never on a PR. Its text is the method's

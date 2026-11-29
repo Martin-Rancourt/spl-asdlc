@@ -6819,6 +6819,101 @@ fn a_release_whose_verification_refused_is_retracted_once_and_awaits_its_go() {
     );
 }
 
+/// The jobs of a publication run whose verification passed and whose
+/// build, a matrix of the project's called workflow declared in
+/// `release.build_jobs`, failed on one target: nothing that deploys ran
+/// (ASDLC-TP5Y).
+fn red_build_jobs(attach: &str) -> Vec<crate::github::Job> {
+    [
+        ("verify / verify", "success"),
+        ("verify / merge back into main branch", "skipped"),
+        ("verify / closing-guard", "success"),
+        ("binaries / build (x86_64-unknown-linux-gnu)", "success"),
+        ("binaries / build (x86_64-pc-windows-msvc)", "failure"),
+        ("binaries / attach to the release", attach),
+        ("publish", "skipped"),
+        ("close / verify", "skipped"),
+        ("close / merge back into main branch", "skipped"),
+        ("close / closing-guard", "failure"),
+    ]
+    .into_iter()
+    .map(|(name, c)| crate::github::Job {
+        name: name.into(),
+        conclusion: Some(c.into()),
+    })
+    .collect()
+}
+
+#[test]
+fn a_release_whose_declared_build_job_failed_is_retracted_as_a_refused_verification() {
+    let mut w = World::published_then(
+        publication_run(50, "c1", Some("failure")),
+        Ok(red_build_jobs("skipped")),
+    );
+    w.config.release.build_jobs = vec!["binaries / build".into()];
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    let writes = w.retract_writes();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(w.github.release(&repo(), RELEASE_TAG).is_err(), "deleted");
+    assert!(!w.release_tag_exists(), "the tag is deleted");
+    let said = w.retraction_comments();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("actions/runs/50")
+            && said[0].contains("`binaries / build (x86_64-pc-windows-msvc)` concluded `failure`")
+            && said[0].contains(&format!("the next candidate takes `{RELEASE_TAG}`")),
+        "{}",
+        said[0]
+    );
+    let (_, d) = crate::verbs::status(&w.tick_ctx()).unwrap();
+    assert!(!d.go);
+    assert_eq!(d.retracted.as_deref(), Some(RELEASE_TAG));
+
+    // The same run by hand: `release retract` takes the same facts.
+    let mut w = World::published_then(
+        publication_run(50, "c1", Some("failure")),
+        Ok(red_build_jobs("skipped")),
+    );
+    w.config.release.build_jobs = vec!["binaries / build".into()];
+    let done = crate::verbs::retract(
+        &w.tick_ctx(),
+        &mut ActionLog::in_memory(),
+        RELEASE_TAG,
+        "a person",
+    );
+    assert!(done.is_ok(), "{done:?}");
+    assert_eq!(w.retract_writes().len(), 2);
+}
+
+#[test]
+fn a_red_build_job_retracts_nothing_undeclared_or_beside_a_job_that_deploys() {
+    // Not declared: the project's job may have deployed something.
+    let mut w = World::published_then(
+        publication_run(50, "c1", Some("failure")),
+        Ok(red_build_jobs("skipped")),
+    );
+    w.config.release.build_jobs.clear();
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    assert!(w.retract_writes().is_empty());
+    assert!(w.retraction_comments().is_empty());
+    assert!(w.github.release(&repo(), RELEASE_TAG).is_ok());
+    // Declared, but the attach job ran: something may be published.
+    for c in ["success", "failure"] {
+        let mut w = World::published_then(
+            publication_run(50, "c1", Some("failure")),
+            Ok(red_build_jobs(c)),
+        );
+        w.config.release.build_jobs = vec!["binaries / build".into()];
+        let r = w.tick();
+        assert!(r.ok(), "{c}: {r:?}");
+        assert!(w.retract_writes().is_empty(), "{c}");
+        assert!(w.retraction_comments().is_empty(), "{c}");
+        assert!(w.github.release(&repo(), RELEASE_TAG).is_ok(), "{c}");
+    }
+}
+
 #[test]
 fn the_merge_back_is_read_under_every_name_and_a_run_may_mix_them() {
     let shapes = [

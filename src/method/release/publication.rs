@@ -16,6 +16,12 @@
 //! judged the same) and `closing-guard`. Every other job is the project's. Nothing was deployed when a verify job
 //! concluded red and every job of the project, and every merge back, was
 //! skipped; `closing-guard` deploys nothing, whatever it concluded.
+//!
+//! A project's job that builds and tests and deploys nothing (its build of
+//! the binaries, say) is one of `release.build_jobs` (ASDLC-TP5Y): nothing
+//! was deployed either when such a job concluded red, the verification
+//! green or red, and every other job of the project, and every merge back,
+//! was skipped. A build job deploys nothing, whatever it concluded.
 
 use crate::github::{Job, WorkflowRun};
 
@@ -47,8 +53,28 @@ fn stage_job(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Judge a publication run from its jobs (those of its latest attempt).
-pub fn judge(run: &WorkflowRun, jobs: &[Job]) -> Publication {
+/// Whether the job `name` is one of `build_jobs` (`release.build_jobs`):
+/// the name itself, or that name with the ` (…)` a matrix adds.
+fn build_job(name: &str, build_jobs: &[String]) -> bool {
+    build_jobs.iter().any(|b| {
+        name == b
+            || name
+                .strip_prefix(b.as_str())
+                .and_then(|rest| rest.strip_prefix(" ("))
+                .and_then(|rest| rest.strip_suffix(')'))
+                .is_some_and(|matrix| !matrix.contains(['(', ')']))
+    })
+}
+
+/// A conclusion that says the job did not succeed.
+fn red(conclusion: &str) -> bool {
+    matches!(conclusion, "failure" | "cancelled" | "timed_out")
+}
+
+/// Judge a publication run from its jobs (those of its latest attempt);
+/// `build_jobs` are the project's jobs that deploy nothing
+/// (`release.build_jobs`).
+pub fn judge(run: &WorkflowRun, jobs: &[Job], build_jobs: &[String]) -> Publication {
     if run.status != "completed" {
         return Publication::Running;
     }
@@ -78,13 +104,17 @@ pub fn judge(run: &WorkflowRun, jobs: &[Job]) -> Publication {
         return Publication::Running;
     }
     let mut red_verify: Option<(&str, &str)> = None;
+    let mut green_verify: Option<&str> = None;
+    let mut red_build: Option<(&str, &str)> = None;
     for j in jobs {
         let c = j.conclusion.as_deref().unwrap_or_default();
         match stage_job(&j.name) {
             Some("closing-guard") => {}
             Some("verify") => match c {
                 "skipped" => {}
-                "failure" | "cancelled" | "timed_out" => red_verify = Some((&j.name, c)),
+                c if red(c) => red_verify = Some((&j.name, c)),
+                // Past a green verification only build jobs may have run.
+                "success" if !build_jobs.is_empty() => green_verify = Some(&j.name),
                 _ => {
                     return Publication::Kept {
                         why: format!("its verification `{}` concluded `{c}`", j.name),
@@ -98,6 +128,11 @@ pub fn judge(run: &WorkflowRun, jobs: &[Job]) -> Publication {
                 };
             }
             None if c == "skipped" => {}
+            None if build_job(&j.name, build_jobs) => {
+                if red(c) && red_build.is_none() {
+                    red_build = Some((&j.name, c));
+                }
+            }
             None => {
                 return Publication::Kept {
                     why: format!(
@@ -108,13 +143,21 @@ pub fn judge(run: &WorkflowRun, jobs: &[Job]) -> Publication {
             }
         }
     }
-    match red_verify {
-        Some((name, c)) => Publication::Undeployed {
+    match (red_verify, red_build, green_verify) {
+        (Some((name, c)), _, _) => Publication::Undeployed {
             why: format!(
                 "its verification `{name}` concluded `{c}`, so no publication or deployment job ran"
             ),
         },
-        None => Publication::Kept {
+        (None, Some((name, c)), _) => Publication::Undeployed {
+            why: format!(
+                "its build job `{name}` concluded `{c}`, so no publication or deployment job ran"
+            ),
+        },
+        (None, None, Some(name)) => Publication::Kept {
+            why: format!("its verification `{name}` concluded `success`"),
+        },
+        (None, None, None) => Publication::Kept {
             why: "no verification job of `asdlc-release-publish.yml` concluded red: nothing tells that nothing was deployed".to_string(),
         },
     }
@@ -143,6 +186,11 @@ pub fn merge_back_failed(run: &WorkflowRun, jobs: &[Job]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project that declares no build job.
+    fn judge(run: &WorkflowRun, jobs: &[Job]) -> Publication {
+        super::judge(run, jobs, &[])
+    }
 
     fn run(status: &str, conclusion: Option<&str>) -> WorkflowRun {
         WorkflowRun {
@@ -378,6 +426,143 @@ mod tests {
             judge(&run("completed", Some("success")), &[]),
             Publication::Kept { .. }
         ));
+    }
+
+    /// The jobs of a publication whose verification passed and whose build
+    /// of the binaries failed on some targets, as GitHub listed them for
+    /// spl-asdlc 1.18.0 (ASDLC-TP5Y): the build is a matrix of a called
+    /// workflow, beside its attach job, and every later job was skipped.
+    fn red_build(linux: &str, mac: &str) -> Vec<Job> {
+        vec![
+            job("binaries / build (x86_64-pc-windows-msvc)", Some("failure")),
+            job("verify / verify", Some("success")),
+            job("binaries / build (x86_64-apple-darwin)", Some(mac)),
+            job("binaries / build (aarch64-apple-darwin)", Some(mac)),
+            job("verify / closing-guard", Some("success")),
+            job("binaries / build (x86_64-unknown-linux-gnu)", Some(linux)),
+            job("verify / merge back into main branch", Some("skipped")),
+            job("close / closing-guard", Some("failure")),
+            job("binaries / attach to the release", Some("skipped")),
+            job("minor-tag", Some("skipped")),
+            job("crates-io", Some("skipped")),
+            job("close / merge back into main branch", Some("skipped")),
+            job("close / verify", Some("skipped")),
+        ]
+    }
+
+    fn builds() -> Vec<String> {
+        vec!["binaries / build".to_string()]
+    }
+
+    #[test]
+    fn a_red_build_job_deployed_nothing() {
+        // As 1.18.0 ran: Windows and both macOS targets red, Linux green.
+        let p = super::judge(
+            &run("completed", Some("failure")),
+            &red_build("success", "failure"),
+            &builds(),
+        );
+        assert_eq!(
+            p,
+            Publication::Undeployed {
+                why: "its build job `binaries / build (x86_64-pc-windows-msvc)` concluded `failure`, so no publication or deployment job ran".to_string()
+            }
+        );
+        for c in ["failure", "cancelled", "timed_out"] {
+            let mut jobs = red_build("success", "success");
+            jobs[0] = job("binaries / build (x86_64-pc-windows-msvc)", Some(c));
+            let p = super::judge(&run("completed", Some("failure")), &jobs, &builds());
+            assert!(
+                matches!(&p, Publication::Undeployed { why } if why.contains(&format!("concluded `{c}`"))),
+                "{c}: {p:?}"
+            );
+        }
+        // A build job's own name, without a matrix, is one too.
+        let mut jobs = red_build("skipped", "skipped");
+        jobs[0] = job("binaries / build", Some("timed_out"));
+        let p = super::judge(&run("completed", Some("failure")), &jobs, &builds());
+        assert!(
+            matches!(&p, Publication::Undeployed { why } if why.contains("`binaries / build` concluded `timed_out`")),
+            "{p:?}"
+        );
+        // A red verification is said first, whatever the builds did.
+        let mut jobs = red_build("skipped", "skipped");
+        jobs[1] = job("verify / verify", Some("failure"));
+        let p = super::judge(&run("completed", Some("failure")), &jobs, &builds());
+        assert!(
+            matches!(&p, Publication::Undeployed { why } if why.contains("`verify / verify` concluded `failure`")),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn a_red_build_job_is_kept_when_it_is_not_declared_or_a_deploy_job_ran() {
+        let failed = run("completed", Some("failure"));
+        // Not declared: the project's job may have deployed something.
+        let p = judge(&failed, &red_build("success", "failure"));
+        assert!(
+            matches!(&p, Publication::Kept { why } if why.contains("`binaries / build (x86_64-pc-windows-msvc)` ran (`failure`)")),
+            "{p:?}"
+        );
+        // A job that deploys ran beside the red build, whatever it concluded.
+        for (i, name) in [(8, "binaries / attach to the release"), (10, "crates-io")] {
+            for c in ["success", "failure", "cancelled"] {
+                let mut jobs = red_build("success", "failure");
+                jobs[i] = job(name, Some(c));
+                let p = super::judge(&failed, &jobs, &builds());
+                assert!(
+                    matches!(&p, Publication::Kept { why } if why.contains(&format!("`{name}` ran (`{c}`)"))),
+                    "{name} {c}: {p:?}"
+                );
+            }
+        }
+        // A merge back that ran beside it.
+        let mut jobs = red_build("success", "failure");
+        jobs[11] = job("close / merge back into main branch", Some("failure"));
+        assert!(matches!(
+            super::judge(&failed, &jobs, &builds()),
+            Publication::Kept { .. }
+        ));
+        // Every build green and every deploy skipped: nothing failed before
+        // deploying, nothing to retract.
+        let mut jobs = red_build("success", "success");
+        jobs[0] = job("binaries / build (x86_64-pc-windows-msvc)", Some("success"));
+        let p = super::judge(&failed, &jobs, &builds());
+        assert!(
+            matches!(&p, Publication::Kept { why } if why.contains("concluded `success`")),
+            "{p:?}"
+        );
+        // A build job still running: wait.
+        let mut jobs = red_build("success", "failure");
+        jobs[5] = job("binaries / build (x86_64-unknown-linux-gnu)", None);
+        assert_eq!(
+            super::judge(&failed, &jobs, &builds()),
+            Publication::Running
+        );
+    }
+
+    #[test]
+    fn a_build_job_is_its_name_or_that_name_with_a_matrix() {
+        let b = builds();
+        for name in [
+            "binaries / build",
+            "binaries / build (x86_64-apple-darwin)",
+            "binaries / build (macos-latest, tar.gz)",
+        ] {
+            assert!(build_job(name, &b), "{name}");
+        }
+        for name in [
+            "binaries / attach to the release",
+            "binaries / builder",
+            "binaries / build-and-deploy",
+            "binaries / build (x86_64-apple-darwin) and deploy",
+            "binaries / build (a) and deploy (b)",
+            "build",
+            "other / binaries / build",
+        ] {
+            assert!(!build_job(name, &b), "{name}");
+        }
+        assert!(!build_job("binaries / build", &[]));
     }
 
     #[test]
