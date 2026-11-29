@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.20.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.19.0...v1.20.0) (2026-11-29)
+
+
+### Features
+
+* **program:** run the sync, the doctor and a release abandon through a socket tracker (ASDLC-9TXU) ([#256](https://github.com/Martin-Rancourt/spl-asdlc/issues/256)) ([f1669ea](https://github.com/Martin-Rancourt/spl-asdlc/commit/f1669ea7c7b08f27d23208aa37bf1975c8c747a1))
+
+
+### Bug Fixes
+
+* **bridge:** a PR several tickets claim holds each ticket once (ASDLC-D8CG) ([#250](https://github.com/Martin-Rancourt/spl-asdlc/issues/250)) ([820ecfb](https://github.com/Martin-Rancourt/spl-asdlc/commit/820ecfb44e54fbc5e7dab8dd0a3da05d766742e2))
+* **bridge:** back off an action GitHub refused for good (ASDLC-7FV4) ([#253](https://github.com/Martin-Rancourt/spl-asdlc/issues/253)) ([2b64863](https://github.com/Martin-Rancourt/spl-asdlc/commit/2b64863ec90c1667ef13641b62645c55f84342c9))
+* **contract-check:** link the ticket only by an http(s) URL (ASDLC-4YBP) ([#264](https://github.com/Martin-Rancourt/spl-asdlc/issues/264)) ([0ff6913](https://github.com/Martin-Rancourt/spl-asdlc/commit/0ff69131f56e79debe9527264b3d3f613a6d47ed))
+* **doctor:** flag a tag ruleset that also locks the moving tags (ASDLC-BUKD) ([#252](https://github.com/Martin-Rancourt/spl-asdlc/issues/252)) ([fab3b0d](https://github.com/Martin-Rancourt/spl-asdlc/commit/fab3b0d1125fb4a68929daae2c20d14eb2944c22))
+* **links:** drop a ticket link the bridge laid once the PR no longer names it (ASDLC-85SU) ([#254](https://github.com/Martin-Rancourt/spl-asdlc/issues/254)) ([d2a74c3](https://github.com/Martin-Rancourt/spl-asdlc/commit/d2a74c3cc63bcf3b1dd41cc35f9cdbe74b4201d2))
+* **merge:** record a merge only into the default or a release branch (ASDLC-H3MY) ([#268](https://github.com/Martin-Rancourt/spl-asdlc/issues/268)) ([ac60496](https://github.com/Martin-Rancourt/spl-asdlc/commit/ac60496be9259e3d2d9ee728dcf78ec0aa03f42b))
+* **merge-back:** land only the chore/merge-back PR that names the fix ticket (ASDLC-5TM3) ([#260](https://github.com/Martin-Rancourt/spl-asdlc/issues/260)) ([db5840b](https://github.com/Martin-Rancourt/spl-asdlc/commit/db5840b98909979f2fc817876103f57555aa6729))
+* **pr:** a later no-blocker review of the same angle supersedes its request for changes (ASDLC-T67D) ([#251](https://github.com/Martin-Rancourt/spl-asdlc/issues/251)) ([8bb5691](https://github.com/Martin-Rancourt/spl-asdlc/commit/8bb5691e4e227dde45ccbbbd89e79c372bfb7eee))
+* **release:** allow candidate verdict at GO tip (ASDLC-A342) ([#240](https://github.com/Martin-Rancourt/spl-asdlc/issues/240)) ([d0ad4ae](https://github.com/Martin-Rancourt/spl-asdlc/commit/d0ad4ae21de5cc52705ff939aba5a2acf802da20))
+* **release:** build every target on the candidate, retract a red build (ASDLC-TP5Y) ([#255](https://github.com/Martin-Rancourt/spl-asdlc/issues/255)) ([2dc64e6](https://github.com/Martin-Rancourt/spl-asdlc/commit/2dc64e69eb68e95e48617ce5468b8bd2f340c640))
+* **release:** create the release note tasks urgent (ASDLC-REVV) ([#248](https://github.com/Martin-Rancourt/spl-asdlc/issues/248)) ([4a8d448](https://github.com/Martin-Rancourt/spl-asdlc/commit/4a8d448080888d1783f1f929fb4dfb3f4644c397))
+* **release:** read a cherry-pick line on a patch cycle's commits only (ASDLC-SK34) ([#259](https://github.com/Martin-Rancourt/spl-asdlc/issues/259)) ([d111a14](https://github.com/Martin-Rancourt/spl-asdlc/commit/d111a140bc1c0095248b547dcae2a64a2da3448e))
+* **socket:** sign every socket write as spl-asdlc, refuse a foreign author (ASDLC-EVS8) ([#261](https://github.com/Martin-Rancourt/spl-asdlc/issues/261)) ([7338825](https://github.com/Martin-Rancourt/spl-asdlc/commit/73388256ff02664a49b1ab74287f1de443cd9b1b))
+* **update:** install only an App release whose archive is attested (ASDLC-9FEC) ([#263](https://github.com/Martin-Rancourt/spl-asdlc/issues/263)) ([d2fb3e4](https://github.com/Martin-Rancourt/spl-asdlc/commit/d2fb3e456b76882b82ce9998dc123712d2182f04))
+
+
+### Documentation
+
+* **agents:** a reviewer moves its review item In Progress as it starts (ASDLC-48G8) ([#249](https://github.com/Martin-Rancourt/spl-asdlc/issues/249)) ([e884a1b](https://github.com/Martin-Rancourt/spl-asdlc/commit/e884a1b87f5534ee096eb18d28a5dcb9c9859b8d))
+
+
+### Chores
+
+* **qa:** consolidate v1.19.0-rc.2 (ASDLC-WFPP) ([cf5e92d](https://github.com/Martin-Rancourt/spl-asdlc/commit/cf5e92d32d5f40428d3f2bfd2036d84a4fb2ec72))
+* **qa:** security report for v1.19.0-rc.2 (ASDLC-WMTC) ([46fcc71](https://github.com/Martin-Rancourt/spl-asdlc/commit/46fcc719b553768d487b5db4bfe9161c32abf3de))
+
 ## [1.19.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.18.0...v1.19.0) (2026-11-29)
 
 EN: Releases keep running with less to do by hand: the release note now writes itself, a blocker already fixed in the candidate stops holding things up, and a missing permission now explains itself instead of leaving a release stuck. Pull request checks can also catch a feature flag that drifted out of sync, and an urgent patch can bring along the release notes a project writes for itself.
