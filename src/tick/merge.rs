@@ -461,6 +461,10 @@ fn one(
                     keys.join(", ")
                 ),
             );
+            // Said on each ticket too, where its agent is served: a ticket
+            // left In Progress with a ready PR is never served again and
+            // again while the PR waits (ASDLC-D8CG).
+            super::several_tickets::hold(t, log, report, &pr, &keys);
             return None;
         }
         Ok(Linked::One(item)) => *item,
@@ -473,6 +477,9 @@ fn one(
         );
         return None;
     }
+    // One ticket remains: the requests raised while several claimed the PR
+    // are withdrawn (ASDLC-D8CG).
+    super::several_tickets::release(t, log, report, pr.number, &ticket.key);
     let object = format!("pr#{} {}", pr.number, ticket.key);
     // ---- the item a PR names is a ticket (ASDLC-JA74) ----
     if !make_ticket(t, log, report, &object, &ticket) {

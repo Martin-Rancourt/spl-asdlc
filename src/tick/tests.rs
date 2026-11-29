@@ -2225,6 +2225,132 @@ fn a_closed_consolidation_with_no_approval_at_the_head_is_served_again_once() {
     quiet(&w);
 }
 
+// ---- ASDLC-D8CG: a PR several tickets claim holds each ticket once ----
+
+/// The case of ASDLC-WMTX's escape: a ticket In Progress with its ready,
+/// green PR, which a second ticket links too, on a tracker with decision
+/// requests and no review. No round is opened.
+fn claimed_twice() -> (World, PullRequest) {
+    let mut w = World::new();
+    no_review(&mut w);
+    w.tracker.decisions = true;
+    let pr = ready_pr(&w);
+    w.ticket("ABC-8", Status::InProgress, &pr);
+    (w, pr)
+}
+
+fn several_requests(w: &World, key: &str) -> Vec<crate::tracker::Decision> {
+    w.tracker
+        .decisions_of(key)
+        .into_iter()
+        .filter(|d| d.question.contains("spl-asdlc:several-tickets"))
+        .collect()
+}
+
+#[test]
+fn a_pr_several_tickets_claim_raises_one_decision_request_on_each_ticket() {
+    let (w, _) = claimed_twice();
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(!merged(&w));
+    assert!(children_of(&w, "ABC-7").is_empty(), "no round is opened");
+    for key in ["ABC-7", "ABC-8"] {
+        let rs = several_requests(&w, key);
+        assert_eq!(rs.len(), 1, "{key}: {rs:?}");
+        assert!(rs[0].is_open() && rs[0].by_bridge, "{key}");
+        let q = &rs[0].question;
+        assert!(q.contains("PR #7"), "{q}");
+        assert!(q.contains("(ABC-7, ABC-8)"), "{q}");
+        assert!(q.contains("until one link remains"), "{q}");
+        // The ticket is left where it is: the open request keeps it out
+        // of its agent's next work.
+        assert_eq!(
+            w.tracker.item(key).state.status,
+            Some(Status::InProgress),
+            "{key}"
+        );
+    }
+    // Once per PR and per set of tickets: the next ticks write nothing.
+    quiet(&w);
+    for key in ["ABC-7", "ABC-8"] {
+        assert_eq!(several_requests(&w, key).len(), 1, "{key}");
+    }
+}
+
+#[test]
+fn once_one_ticket_remains_its_requests_are_withdrawn_and_the_pr_goes_on() {
+    let (w, pr) = claimed_twice();
+    w.tick(false);
+    w.tracker.unlink("ABC-8", &pr.url);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    for key in ["ABC-7", "ABC-8"] {
+        let rs = several_requests(&w, key);
+        assert!(rs.len() == 1 && rs[0].withdrawn, "{key}: {rs:?}");
+    }
+    assert_eq!(
+        w.tracker
+            .writes()
+            .iter()
+            .filter(|x| x.starts_with("withdraw decision"))
+            .count(),
+        2
+    );
+    assert!(merged(&w), "{:?}", w.github_writes());
+}
+
+#[test]
+fn a_new_set_of_tickets_withdraws_the_old_request_and_asks_anew() {
+    let (w, pr) = claimed_twice();
+    w.ticket("ABC-9", Status::Ready, &pr);
+    w.tick(false);
+    assert_eq!(several_requests(&w, "ABC-9").len(), 1);
+    w.tracker.unlink("ABC-9", &pr.url);
+    w.tick(false);
+    // The ticket the set no longer names is freed too.
+    let gone = several_requests(&w, "ABC-9");
+    assert!(gone.len() == 1 && gone[0].withdrawn, "{gone:?}");
+    for key in ["ABC-7", "ABC-8"] {
+        let rs = several_requests(&w, key);
+        assert_eq!(rs.len(), 2, "{key}: {rs:?}");
+        assert!(rs[0].withdrawn, "{key}");
+        assert!(rs[1].is_open() && rs[1].question.contains("(ABC-7, ABC-8)"));
+    }
+    assert!(!merged(&w));
+    quiet(&w);
+}
+
+#[test]
+fn an_answered_several_tickets_request_is_not_raised_again() {
+    let (w, _) = claimed_twice();
+    w.tick(false);
+    let id = several_requests(&w, "ABC-7")[0].id.clone();
+    w.tracker
+        .answer_decision("ABC-7", &id, "I will remove the second link");
+    quiet(&w);
+    assert_eq!(several_requests(&w, "ABC-7").len(), 1);
+    assert!(!merged(&w));
+}
+
+/// A tracker without decision requests hears of it in one comment on each
+/// ticket, not only on the PR.
+#[test]
+fn a_tracker_without_decisions_says_it_once_on_each_ticket() {
+    let (mut w, _) = claimed_twice();
+    w.tracker.decisions = false;
+    w.tick(false);
+    for key in ["ABC-7", "ABC-8"] {
+        assert!(several_requests(&w, key).is_empty());
+        let said = crate::tracker::Tracker::comments(&w.tracker, key)
+            .unwrap()
+            .iter()
+            .filter(|c| c.by_bridge && c.body.contains("several tickets are linked to it"))
+            .count();
+        assert_eq!(said, 1, "{key}");
+    }
+    quiet(&w);
+}
+
 #[test]
 fn a_rounds_items_are_canceled_when_its_pr_is_closed_unmerged_while_the_ticket_stays_open() {
     let w = World::new();
