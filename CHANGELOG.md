@@ -2,39 +2,30 @@
 
 ## [1.20.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.19.0...v1.20.0) (2026-11-29)
 
+EN: This release makes the release pipeline steadier under real-world messiness: pull requests and tickets are tracked more carefully, a release recovers better from a bad build or a review that needed changes, and a few integrity checks around updates and shared messages are tightened.
 
-### Features
+FR : Cette release rend le pipeline de release plus solide face aux imprévus du quotidien : les pull requests et les tickets sont suivis avec plus de soin, une release se remet mieux d'une mauvaise build ou d'une revue qui demandait des changements, et quelques vérifications d'intégrité autour des mises à jour et des messages partagés sont resserrées.
 
-* **program:** run the sync, the doctor and a release abandon through a socket tracker (ASDLC-9TXU) ([#256](https://github.com/Martin-Rancourt/spl-asdlc/issues/256)) ([f1669ea](https://github.com/Martin-Rancourt/spl-asdlc/commit/f1669ea7c7b08f27d23208aa37bf1975c8c747a1))
+- EN: The bridge now tracks each ticket correctly even when several of them claim the same pull request, records a merge only against the right branch, drops a ticket's pull-request link as soon as that pull request stops naming it, and knows to stop retrying an action GitHub has permanently refused.
+  FR : Le pont suit maintenant chaque ticket correctement même quand plusieurs d'entre eux réclament la même pull request, n'enregistre une fusion que sur la bonne branche, retire le lien d'une pull request sur un ticket dès qu'elle ne le nomme plus, et sait arrêter de réessayer une action que GitHub a refusée pour de bon.
 
+- EN: A fix that is merged back automatically now only lands through the pull request that actually names it, so the wrong one is never merged in its place.
+  FR : Un correctif fusionné automatiquement en retour ne passe maintenant que par la pull request qui le nomme réellement, pour que la mauvaise ne soit jamais fusionnée à sa place.
 
-### Bug Fixes
+- EN: A release candidate's build now always runs on every target and a failed build is retracted instead of lingering, and a release can also get its final go-ahead directly at the tip of its last candidate, instead of needing a fresh one first.
+  FR : La build d'un candidat de release s'exécute maintenant toujours sur toutes les cibles et une build en échec est retirée au lieu de rester là, et une release peut aussi recevoir son feu vert final directement à la pointe de son dernier candidat, au lieu d'en exiger un nouveau.
 
-* **bridge:** a PR several tickets claim holds each ticket once (ASDLC-D8CG) ([#250](https://github.com/Martin-Rancourt/spl-asdlc/issues/250)) ([820ecfb](https://github.com/Martin-Rancourt/spl-asdlc/commit/820ecfb44e54fbc5e7dab8dd0a3da05d766742e2))
-* **bridge:** back off an action GitHub refused for good (ASDLC-7FV4) ([#253](https://github.com/Martin-Rancourt/spl-asdlc/issues/253)) ([2b64863](https://github.com/Martin-Rancourt/spl-asdlc/commit/2b64863ec90c1667ef13641b62645c55f84342c9))
-* **contract-check:** link the ticket only by an http(s) URL (ASDLC-4YBP) ([#264](https://github.com/Martin-Rancourt/spl-asdlc/issues/264)) ([0ff6913](https://github.com/Martin-Rancourt/spl-asdlc/commit/0ff69131f56e79debe9527264b3d3f613a6d47ed))
-* **doctor:** flag a tag ruleset that also locks the moving tags (ASDLC-BUKD) ([#252](https://github.com/Martin-Rancourt/spl-asdlc/issues/252)) ([fab3b0d](https://github.com/Martin-Rancourt/spl-asdlc/commit/fab3b0d1125fb4a68929daae2c20d14eb2944c22))
-* **links:** drop a ticket link the bridge laid once the PR no longer names it (ASDLC-85SU) ([#254](https://github.com/Martin-Rancourt/spl-asdlc/issues/254)) ([d2a74c3](https://github.com/Martin-Rancourt/spl-asdlc/commit/d2a74c3cc63bcf3b1dd41cc35f9cdbe74b4201d2))
-* **merge:** record a merge only into the default or a release branch (ASDLC-H3MY) ([#268](https://github.com/Martin-Rancourt/spl-asdlc/issues/268)) ([ac60496](https://github.com/Martin-Rancourt/spl-asdlc/commit/ac60496be9259e3d2d9ee728dcf78ec0aa03f42b))
-* **merge-back:** land only the chore/merge-back PR that names the fix ticket (ASDLC-5TM3) ([#260](https://github.com/Martin-Rancourt/spl-asdlc/issues/260)) ([db5840b](https://github.com/Martin-Rancourt/spl-asdlc/commit/db5840b98909979f2fc817876103f57555aa6729))
-* **pr:** a later no-blocker review of the same angle supersedes its request for changes (ASDLC-T67D) ([#251](https://github.com/Martin-Rancourt/spl-asdlc/issues/251)) ([8bb5691](https://github.com/Martin-Rancourt/spl-asdlc/commit/8bb5691e4e227dde45ccbbbd89e79c372bfb7eee))
-* **release:** allow candidate verdict at GO tip (ASDLC-A342) ([#240](https://github.com/Martin-Rancourt/spl-asdlc/issues/240)) ([d0ad4ae](https://github.com/Martin-Rancourt/spl-asdlc/commit/d0ad4ae21de5cc52705ff939aba5a2acf802da20))
-* **release:** build every target on the candidate, retract a red build (ASDLC-TP5Y) ([#255](https://github.com/Martin-Rancourt/spl-asdlc/issues/255)) ([2dc64e6](https://github.com/Martin-Rancourt/spl-asdlc/commit/2dc64e69eb68e95e48617ce5468b8bd2f340c640))
-* **release:** create the release note tasks urgent (ASDLC-REVV) ([#248](https://github.com/Martin-Rancourt/spl-asdlc/issues/248)) ([4a8d448](https://github.com/Martin-Rancourt/spl-asdlc/commit/4a8d448080888d1783f1f929fb4dfb3f4644c397))
-* **release:** read a cherry-pick line on a patch cycle's commits only (ASDLC-SK34) ([#259](https://github.com/Martin-Rancourt/spl-asdlc/issues/259)) ([d111a14](https://github.com/Martin-Rancourt/spl-asdlc/commit/d111a140bc1c0095248b547dcae2a64a2da3448e))
-* **socket:** sign every socket write as spl-asdlc, refuse a foreign author (ASDLC-EVS8) ([#261](https://github.com/Martin-Rancourt/spl-asdlc/issues/261)) ([7338825](https://github.com/Martin-Rancourt/spl-asdlc/commit/73388256ff02664a49b1ab74287f1de443cd9b1b))
-* **update:** install only an App release whose archive is attested (ASDLC-9FEC) ([#263](https://github.com/Martin-Rancourt/spl-asdlc/issues/263)) ([d2fb3e4](https://github.com/Martin-Rancourt/spl-asdlc/commit/d2fb3e456b76882b82ce9998dc123712d2182f04))
+- EN: Writing a release's note is now flagged urgent as soon as the release starts, so it is ready before the release ships, and an urgent patch now only looks at the commits of its own cycle when deciding what to bring along.
+  FR : Écrire la note d'une release est maintenant marqué urgent dès que la release démarre, pour qu'elle soit prête avant que la release parte, et un correctif urgent ne regarde maintenant que les commits de son propre cycle pour décider quoi embarquer avec lui.
 
+- EN: A pull request review that comes back clean after an earlier round requested changes now overrides that earlier request instead of leaving the pull request looking stuck, and a review now shows as in progress the moment a reviewer picks it up.
+  FR : Une revue de pull request qui revient propre après qu'un tour précédent ait demandé des changements prend maintenant le dessus sur cette demande au lieu de laisser la pull request avoir l'air bloquée, et une revue s'affiche maintenant en cours dès qu'un réviseur la prend en main.
 
-### Documentation
+- EN: The tool's sync, health check and release-abandon flows now report through the same shared channel as everything else, and every message that channel carries is now signed, with anything written by someone else refused.
+  FR : Les flux de synchronisation, de bilan de santé et d'abandon de release de l'outil passent maintenant par le même canal partagé que le reste, et chaque message que porte ce canal est maintenant signé, ce qu'écrit quelqu'un d'autre étant refusé.
 
-* **agents:** a reviewer moves its review item In Progress as it starts (ASDLC-48G8) ([#249](https://github.com/Martin-Rancourt/spl-asdlc/issues/249)) ([e884a1b](https://github.com/Martin-Rancourt/spl-asdlc/commit/e884a1b87f5534ee096eb18d28a5dcb9c9859b8d))
-
-
-### Chores
-
-* **qa:** consolidate v1.19.0-rc.2 (ASDLC-WFPP) ([cf5e92d](https://github.com/Martin-Rancourt/spl-asdlc/commit/cf5e92d32d5f40428d3f2bfd2036d84a4fb2ec72))
-* **qa:** security report for v1.19.0-rc.2 (ASDLC-WMTC) ([46fcc71](https://github.com/Martin-Rancourt/spl-asdlc/commit/46fcc719b553768d487b5db4bfe9161c32abf3de))
+- EN: An app update now only installs a release whose package has been verified, a tag protection rule that also locks the tags that move is now caught instead of slipping through, and a ticket is linked only by a real web address, never by something that merely looks like one.
+  FR : Une mise à jour de l'application n'installe maintenant qu'une release dont le paquet a été vérifié, une règle de protection de tag qui verrouille aussi les tags qui bougent est maintenant détectée au lieu de passer inaperçue, et un ticket n'est lié que par une vraie adresse web, jamais par quelque chose qui y ressemble seulement.
 
 ## [1.19.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.18.0...v1.19.0) (2026-11-29)
 
