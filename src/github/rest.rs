@@ -765,6 +765,24 @@ fn ruleset_of(v: &Value) -> Option<Ruleset> {
         exclude: patterns("exclude")?,
         rules,
         required_checks,
+        current_user_can_bypass: v["current_user_can_bypass"].as_str().map(str::to_string),
+        // Read as far as the token may: an entry GitHub does not describe
+        // whole is left out, which can only make a bypass look absent.
+        bypass_actors: v["bypass_actors"]
+            .as_array()
+            .map(|actors| {
+                actors
+                    .iter()
+                    .filter_map(|a| {
+                        Some(BypassActor {
+                            actor_type: a["actor_type"].as_str()?.to_string(),
+                            actor_id: a["actor_id"].as_u64(),
+                            bypass_mode: a["bypass_mode"].as_str()?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 

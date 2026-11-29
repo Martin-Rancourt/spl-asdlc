@@ -8,7 +8,7 @@ use std::fmt;
 use serde::Serialize;
 
 use crate::config::{Config, Source};
-use crate::github::{CompareStatus, GitHub, Read, RepoSlug, Ruleset};
+use crate::github::{CompareStatus, GitHub, Identity, Read, RepoSlug, Ruleset};
 use crate::method::pin::{self, Pin, PinError, WORKFLOWS};
 use crate::method::release::shape::Shape;
 use crate::method::texts::protocol::{Job, angle_path, retired_in};
@@ -134,10 +134,12 @@ fn checks(
         ));
         return out;
     };
-    out.push(match github.identity() {
+    let identity = github.identity();
+    out.push(match &identity {
         Ok(i) => check("github-app", Verdict::Ok, i.to_string()),
         Err(e) => check("github-app", Verdict::Missing, e.to_string()),
     });
+    let identity = identity.ok();
     let default = match github.default_branch(&repo) {
         Ok(b) => {
             out.push(check(
@@ -161,7 +163,22 @@ fn checks(
     out.push(method_checks(github, &repo, &default));
     out.extend(method_version(config, github, &repo, &default, embedded));
     out.push(branches_and_prs(config, github, &repo, &default));
-    out.extend(ruleset_checks(config, &default, &github.rulesets(&repo)));
+    let rulesets = github.rulesets(&repo);
+    let mut lines = ruleset_checks(config, &default, &rulesets);
+    let problem = rulesets
+        .as_ref()
+        .ok()
+        .and_then(|all| moving_tags(config, github, &repo, identity.as_ref(), all));
+    if let (Some(problem), Some(tags)) = (problem, lines.iter_mut().find(|c| c.name == TAG_RULESET))
+    {
+        tags.detail = if tags.verdict == Verdict::Ok {
+            problem
+        } else {
+            format!("{}; {problem}", tags.detail)
+        };
+        tags.verdict = Verdict::Invalid;
+    }
+    out.extend(lines);
     out.extend(tracker_checks(config, tracker));
     out
 }
@@ -296,8 +313,9 @@ struct Required {
 /// id, so that a release branch or a tag that does not exist yet is judged
 /// against the configured shape. Only an
 /// `active` ruleset counts; one that covers a ref but is `evaluate` or
-/// `disabled` makes the line `invalid`. The bypass list is not judged: an
-/// App's token reads it empty.
+/// `disabled` makes the line `invalid`. The bypass list is judged only for
+/// the moving tags ([`moving_tags`]): an App's token reads it empty, and
+/// reads its own bypass only.
 const BRANCHES_AND_PRS: &str = "branches and PRs";
 
 /// The branches and open PRs that would block the method once the rulesets
@@ -434,7 +452,7 @@ fn ruleset_checks(config: &Config, default: &str, rulesets: &Read<Vec<Ruleset>>)
             ],
         });
         required.push(Required {
-            name: "ruleset tags".to_string(),
+            name: TAG_RULESET.to_string(),
             target: "tag",
             refs: Vec::new(),
             tag_templates: vec![
@@ -538,6 +556,150 @@ fn judge(req: &Required, all: &[Ruleset], default_ref: &str) -> Check {
         },
         problems.join("; "),
     )
+}
+
+/// The line of the tag rulesets.
+const TAG_RULESET: &str = "ruleset tags";
+
+/// The rules that keep a moving tag from moving, with what the report calls
+/// them: the tag is updated in place (a forced update) at each release, and
+/// created at its line's first.
+const MOVE_BLOCKING: [(&str, &str); 3] = [
+    ("update", "updates"),
+    ("non_fast_forward", "non-fast-forward updates"),
+    ("creation", "creations"),
+];
+
+/// Whether the App may bypass a ruleset, as far as the doctor's token reads
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bypass {
+    Yes,
+    No,
+    /// The token reads neither the bypass list nor its own bypass as the App.
+    Unknown,
+}
+
+/// The App's token reads its own bypass (`current_user_can_bypass`) and, with
+/// admin rights only, the list; a person's token reads the list when it may,
+/// where any App (`Integration`) bypassing always stands for the App, whose
+/// id that token does not know. Only `always` and `exempt` let a tag move:
+/// `pull_request` is for branches.
+fn app_bypass(r: &Ruleset, identity: Option<&Identity>) -> Bypass {
+    let full = |mode: &str| matches!(mode, "always" | "exempt");
+    let app_id = match identity {
+        Some(Identity::App { app_id, .. }) => Some(app_id.parse::<u64>().ok()),
+        _ => None,
+    };
+    let listed = r.bypass_actors.iter().any(|a| {
+        a.actor_type == "Integration"
+            && full(&a.bypass_mode)
+            && match app_id {
+                Some(id) => id.is_some() && id == a.actor_id,
+                None => true,
+            }
+    });
+    if listed {
+        return Bypass::Yes;
+    }
+    match (app_id, r.current_user_can_bypass.as_deref()) {
+        (Some(_), Some(mode)) if full(mode) => Bypass::Yes,
+        (Some(_), Some(_)) => Bypass::No,
+        _ if !r.bypass_actors.is_empty() => Bypass::No,
+        _ => Bypass::Unknown,
+    }
+}
+
+/// The moving tags (ASDLC-BUKD): a project whose release tags
+/// `<prefix>X.Y.Z<suffix>` are followed by a major tag `<prefix>X<suffix>`
+/// or a minor line `<prefix>X.Y<suffix>` (spl-asdlc's callers follow `v1`
+/// and `v1.N`) moves them at each release. An active tag ruleset that takes
+/// them in and restricts their updates or their creation, without letting
+/// the App bypass it, keeps the release from moving them. Judged on the tags
+/// the repository has, so that a project with no moving tag is never
+/// flagged; `None` when nothing holds them.
+fn moving_tags(
+    config: &Config,
+    github: &dyn GitHub,
+    repo: &RepoSlug,
+    identity: Option<&Identity>,
+    all: &[Ruleset],
+) -> Option<String> {
+    let blocking: Vec<(&Ruleset, Vec<&str>, Bypass)> = all
+        .iter()
+        .filter(|r| r.target == "tag" && r.is_active())
+        .filter_map(|r| {
+            let rules: Vec<&str> = MOVE_BLOCKING
+                .iter()
+                .filter(|(kind, _)| r.rules.contains(*kind))
+                .map(|(_, what)| *what)
+                .collect();
+            match app_bypass(r, identity) {
+                _ if rules.is_empty() => None,
+                Bypass::Yes => None,
+                bypass => Some((r, rules, bypass)),
+            }
+        })
+        .collect();
+    if blocking.is_empty() {
+        return None;
+    }
+    let template = &config.release.release_tag;
+    let (prefix, suffix) = template.split_once("{version}")?;
+    let shape = regex::Regex::new(&format!(
+        r"^{}(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?{}$",
+        regex::escape(prefix),
+        regex::escape(suffix)
+    ))
+    .ok()?;
+    let tags = match github.tags(repo, prefix) {
+        Ok(tags) => tags,
+        Err(e) => {
+            return Some(format!(
+                "the moving tags could not be read ({e}), so no tag ruleset is proved to leave them movable"
+            ));
+        }
+    };
+    let moving: Vec<&str> = tags
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|name| shape.is_match(name))
+        .collect();
+    let problems: Vec<String> = blocking
+        .iter()
+        .filter_map(|(r, rules, bypass)| {
+            let held: Vec<String> = moving
+                .iter()
+                .filter(|name| covers(r, &format!("refs/tags/{name}"), ""))
+                .map(|name| format!("`{name}`"))
+                .collect();
+            if held.is_empty() {
+                return None;
+            }
+            let shown = match held.len() {
+                n if n > 4 => format!("{} and {} more", held[..4].join(", "), n - 4),
+                _ => held.join(", "),
+            };
+            let who = if *bypass == Bypass::No {
+                "does not let the App bypass it"
+            } else {
+                "this token cannot read that the App bypasses it"
+            };
+            Some(format!(
+                "`{}` restricts {} on the moving tags {shown} and {who}",
+                r.name,
+                rules.join(" and ")
+            ))
+        })
+        .collect();
+    if problems.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}, so the release cannot move them: keep the release and candidate tags immutable with a ruleset on `refs/tags/{}`, and protect the moving tags with a separate tag ruleset that the App bypasses for updates",
+        problems.join("; "),
+        template.replace("{version}", "*.*.*")
+    ))
 }
 
 /// Whether a ruleset demonstrably covers every tag made by a configured
@@ -2424,6 +2586,8 @@ mod tests {
             } else {
                 Default::default()
             },
+            current_user_can_bypass: None,
+            bypass_actors: Vec::new(),
         }
     }
 
@@ -2455,8 +2619,29 @@ mod tests {
         ]
     }
 
-    /// The `ruleset …` lines of a doctor run against these rulesets.
+    fn tag(name: &str) -> crate::github::GitRef {
+        crate::github::GitRef {
+            name: name.into(),
+            sha: "c1".into(),
+            object_type: crate::github::ObjectType::Tag,
+        }
+    }
+
+    /// The `ruleset …` lines of a doctor run against these rulesets, in a
+    /// repository with a release and a candidate and no moving tag.
     fn ruleset_lines(rulesets: Read<Vec<Ruleset>>) -> Vec<Check> {
+        ruleset_lines_with(
+            rulesets,
+            Some(vec![tag("acme-v1.2.3"), tag("acme-v1.2.4-rc.1")]),
+        )
+    }
+
+    /// [`ruleset_lines`] in a repository with these tags; `None` leaves them
+    /// unscripted, which reads as unreadable.
+    fn ruleset_lines_with(
+        rulesets: Read<Vec<Ruleset>>,
+        tags: Option<Vec<crate::github::GitRef>>,
+    ) -> Vec<Check> {
         let g = FakeGitHub::new();
         let repo = RepoSlug::parse("example-org/acme").unwrap();
         {
@@ -2466,7 +2651,10 @@ mod tests {
                 app_id: "1".into(),
             });
             s.default_branch.insert(repo.clone(), "main".into());
-            s.rulesets.insert(repo, rulesets);
+            s.rulesets.insert(repo.clone(), rulesets);
+            if let Some(tags) = tags {
+                s.tags.insert(repo, tags);
+            }
         }
         let checks = run(&config(), None, &g, &FakeTracker::default(), "workstation");
         let lines: Vec<Check> = checks
@@ -2726,6 +2914,190 @@ mod tests {
             let line = ruleset_lines(Ok(r)).remove(2);
             assert_eq!(line.verdict, verdict, "{pattern}: {line}");
         }
+    }
+
+    /// A repository whose releases are followed by a major tag and a minor
+    /// line, as spl-asdlc's callers follow `v1` and `v1.N`.
+    fn moving_repo_tags() -> Option<Vec<crate::github::GitRef>> {
+        Some(vec![
+            tag("acme-v1.2.3"),
+            tag("acme-v1.2.4-rc.1"),
+            tag("acme-v1"),
+            tag("acme-v1.2"),
+        ])
+    }
+
+    /// The procedure's rulesets with this one as the tag ruleset.
+    fn with_tag_ruleset(include: &[&str], rules: &[&str], bypass: Option<&str>) -> Vec<Ruleset> {
+        let mut r = procedure_rulesets();
+        r[2] = Ruleset {
+            current_user_can_bypass: bypass.map(str::to_string),
+            ..ruleset(13, "tags", "tag", include, rules)
+        };
+        r
+    }
+
+    #[test]
+    fn a_tag_ruleset_that_holds_the_moving_tags_without_the_app_fails_with_the_remedy() {
+        // ASDLC-BUKD: one ruleset on the release tags and on `v*`, no bypass.
+        let r = with_tag_ruleset(
+            &["refs/tags/acme-v*.*.*", "refs/tags/acme-v*"],
+            &["update", "deletion", "non_fast_forward"],
+            Some("never"),
+        );
+        let line = ruleset_lines_with(Ok(r.clone()), moving_repo_tags()).remove(2);
+        assert_eq!(line.verdict, Verdict::Invalid, "{line}");
+        assert_eq!(
+            line.detail,
+            "`tags` restricts updates and non-fast-forward updates on the moving tags `acme-v1`, `acme-v1.2` and does not let the App bypass it, so the release cannot move them: keep the release and candidate tags immutable with a ruleset on `refs/tags/acme-v*.*.*`, and protect the moving tags with a separate tag ruleset that the App bypasses for updates"
+        );
+        assert_eq!(
+            line.fix.as_ref().map(|f| f.page.as_str()),
+            Some("docs/setup/repository.md")
+        );
+        // The same ruleset in a project with no moving tag holds nothing.
+        assert_eq!(ruleset_lines(Ok(r)).remove(2).verdict, Verdict::Ok);
+
+        // Any pattern that takes the moving tags in: `~ALL`, a `**`, a
+        // literal tag; a creation rule holds a new minor line.
+        for (include, rules) in [
+            ("~ALL", &["update"][..]),
+            ("refs/tags/**/acme-v*", &["update"][..]),
+            ("refs/tags/acme-v1", &["non_fast_forward"][..]),
+            ("refs/tags/acme-v*", &["creation"][..]),
+        ] {
+            let mut r = with_tag_ruleset(&["refs/tags/acme-v*.*.*"], &["update", "deletion"], None);
+            r.push(Ruleset {
+                current_user_can_bypass: Some("never".into()),
+                ..ruleset(14, "moving", "tag", &[include], rules)
+            });
+            let line = ruleset_lines_with(Ok(r), moving_repo_tags()).remove(2);
+            assert_eq!(line.verdict, Verdict::Invalid, "{include}: {line}");
+            assert!(line.detail.starts_with("`moving` restricts"), "{line}");
+        }
+
+        // The App's token that may bypass on pull requests only, an App on
+        // the list that is not this one, and a bypass the token cannot read.
+        let other_app = Ruleset {
+            bypass_actors: vec![crate::github::BypassActor {
+                actor_type: "Integration".into(),
+                actor_id: Some(2),
+                bypass_mode: "always".into(),
+            }],
+            ..with_tag_ruleset(&["refs/tags/acme-v*"], &["update"], None).remove(2)
+        };
+        for (tag_ruleset, who) in [
+            (
+                with_tag_ruleset(
+                    &["refs/tags/acme-v*"],
+                    &["update"],
+                    Some("pull_requests_only"),
+                )
+                .remove(2),
+                "does not let the App bypass it",
+            ),
+            (other_app, "does not let the App bypass it"),
+            (
+                with_tag_ruleset(&["refs/tags/acme-v*"], &["update"], None).remove(2),
+                "this token cannot read that the App bypasses it",
+            ),
+        ] {
+            let mut r = procedure_rulesets();
+            r[2] = tag_ruleset;
+            let line = ruleset_lines_with(Ok(r), moving_repo_tags()).remove(2);
+            assert_eq!(line.verdict, Verdict::Invalid, "{line}");
+            assert!(line.detail.contains(who), "{who}: {line}");
+        }
+
+        // Tags that cannot be read prove nothing movable.
+        let r = with_tag_ruleset(&["refs/tags/acme-v*"], &["update"], Some("never"));
+        let line = ruleset_lines_with(Ok(r), None).remove(2);
+        assert_eq!(line.verdict, Verdict::Invalid, "{line}");
+        assert!(
+            line.detail.contains("moving tags could not be read"),
+            "{line}"
+        );
+
+        // A lack of coverage of the release tags is kept beside it.
+        let r = with_tag_ruleset(&["refs/tags/acme-v1"], &["update"], Some("never"));
+        let line = ruleset_lines_with(Ok(r), moving_repo_tags()).remove(2);
+        assert_eq!(line.verdict, Verdict::Invalid, "{line}");
+        assert!(
+            line.detail
+                .contains("no tag ruleset covers it; `tags` restricts updates"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_two_tag_rulesets_of_the_procedure_leave_the_moving_tags_movable() {
+        // The release and candidate tags immutable, with no bypass; the
+        // moving tags in a separate ruleset that the App bypasses.
+        let mut r = with_tag_ruleset(
+            &["refs/tags/acme-v*.*.*"],
+            &["update", "deletion", "non_fast_forward"],
+            Some("never"),
+        );
+        let moving = Ruleset {
+            exclude: vec!["refs/tags/acme-v*.*.*".into()],
+            current_user_can_bypass: Some("always".into()),
+            ..ruleset(
+                14,
+                "moving tags",
+                "tag",
+                &["refs/tags/acme-v*"],
+                &["update", "deletion", "non_fast_forward"],
+            )
+        };
+        r.push(moving.clone());
+        let line = ruleset_lines_with(Ok(r.clone()), moving_repo_tags()).remove(2);
+        assert_eq!(
+            line.to_string(),
+            "ruleset tags: ok — updates restricted and deletions restricted, enforced by `tags`"
+        );
+
+        // The bypass read from the list (a person's token, or the App's
+        // with admin rights), or the App exempt.
+        for (bypass, actors, identity_app) in [
+            (None, vec![("Integration", Some(1), "always")], true),
+            (None, vec![("Integration", Some(9), "always")], false),
+            (Some("exempt"), Vec::new(), true),
+        ] {
+            let mut r = r.clone();
+            r[3] = Ruleset {
+                current_user_can_bypass: bypass.map(str::to_string),
+                bypass_actors: actors
+                    .into_iter()
+                    .map(|(t, id, mode)| crate::github::BypassActor {
+                        actor_type: t.into(),
+                        actor_id: id,
+                        bypass_mode: mode.into(),
+                    })
+                    .collect(),
+                ..moving.clone()
+            };
+            let identity = if identity_app {
+                Identity::App {
+                    slug: "spl-asdlc".into(),
+                    app_id: "1".into(),
+                }
+            } else {
+                Identity::User {
+                    login: "owner-handle".into(),
+                }
+            };
+            assert_eq!(app_bypass(&r[3], Some(&identity)), Bypass::Yes, "{r:?}");
+            if identity_app {
+                let line = ruleset_lines_with(Ok(r), moving_repo_tags()).remove(2);
+                assert_eq!(line.verdict, Verdict::Ok, "{line}");
+            }
+        }
+
+        // A ruleset that only restricts deletions never holds a move.
+        let mut r = with_tag_ruleset(&["refs/tags/acme-v*.*.*"], &["update", "deletion"], None);
+        r.push(ruleset(14, "kept", "tag", &["~ALL"], &["deletion"]));
+        let line = ruleset_lines_with(Ok(r), moving_repo_tags()).remove(2);
+        assert_eq!(line.verdict, Verdict::Ok, "{line}");
     }
 
     #[test]
