@@ -1,0 +1,29 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v1.19.0-rc.2",
+  "angle": "security",
+  "item": "ASDLC-WMTC",
+  "verdict": "go",
+  "checked": [
+    "Tag annotation of v1.19.0-rc.2 at d710fa7, the tip of release/2026-11-29-12-35-utc: Release-Class routine, reason no reviewed path touched, base v1.18.0, surfaces none; branch qa/v1.19.0-rc.2/security cut from the tag",
+    "git diff v1.19.0-rc.1..v1.19.0-rc.2: 3 files (.spl-asdlc/qa/v1.19.0-rc.1/security.json, consolidation.json, CHANGELOG.md), 5 commits (the two QA PRs #257 and #262 and the note PR #258); src/, tests/, .github/, actions/, scripts/, Cargo.toml and Cargo.lock byte-identical to rc.1, so the whole-project review of rc.1 (ASDLC-XU99) still describes the code",
+    "CHANGELOG.md 1.19.0 section rewritten as a bilingual prose note: plain text, no link, no command, no identifier form; the QA records carry only finding ids, ticket keys and reasons",
+    "Project checklist: cargo test --locked at v1.19.0-rc.2 pass (1418 passed, 0 failed, 2 ignored: lib 1142, tests/workflows/ 233, the rest 43); scripts/check-no-instance-names.sh pass (exit 0, identifier forms only; SPL_ASDLC_FORBIDDEN_WORDS is a CI secret, not set locally)",
+    "Gate run release-gate on d710fa7: completed, success",
+    "GitHub rulesets re-read via the API: main and release/** unchanged since rc.1; the tag ruleset was updated 2026-11-29 and now includes refs/tags/v*.*.* only (deletion, update, non-fast-forward), the moving tags v<X> and v<X.Y> no longer covered (security-1); bypass_actors reads null for a token without admin",
+    "release-publish.yml, the minor-tag move: refuses to move a line backwards from the list of published releases, then PATCH force=true on refs/tags/v<X.Y>; this is the only guard left on the moving tags once the ruleset no longer covers them",
+    "Tags: v1, v1.18 and v1.18.0 on the same commit, v1.17 on v1.17.0, no v1.19 yet; this repository's callers still pinned at @v1.17",
+    "Open findings of rc.1 (security-1 note marker, security-2 carry identity), accepted non-blocking by the rc.1 verdict and ticketed: code unchanged, not re-reported to avoid duplicate tickets"
+  ],
+  "findings": [
+    {
+      "id": "security-1",
+      "blocking": false,
+      "summary": "The moving tags every caller follows (v1, v1.17, v1.18, the coming v1.19) are no longer under any tag ruleset: only refs/tags/v*.*.* is protected, so any holder of contents write can move or delete them, backwards included.",
+      "anchor": "GitHub repository ruleset `v*.*.*` (target tag), conditions.ref_name.include; .github/workflows/release-publish.yml, minor-tag step (PATCH git/refs/tags/$line force=true)",
+      "evidence": "Read via the API at rc.2 review time: the tag ruleset, updated 2026-11-29 (the pattern refs/tags/v* was removed so that the publication can move v1 and v1.19, per the release item's comment), now includes refs/tags/v*.*.* only, with deletion, update and non_fast_forward. At rc.1 it also covered refs/tags/v*. The only guard left on v<X.Y> is the publish workflow's own refusal to move a line backwards, which binds that workflow, not other writers. Attacker: any token with contents write on this repository (the App's installation token the bridge and every App-token workflow mint, or a write collaborator's token, leaked or misused). Impact: force-moving v1.17 or v1 to an older or arbitrary commit of the repository reaches every repository whose workflows are pinned on it at their next run, with their own secrets. Needs a leaked or misused write token, hence should-fix. Obvious fix: put refs/tags/v* back under a ruleset (update, deletion, non-fast-forward) with the App as the only bypass actor, so the publication still moves the tags and nobody else does.",
+      "testable": false,
+      "proposed_test": ""
+    }
+  ]
+}
