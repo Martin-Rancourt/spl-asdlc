@@ -2161,21 +2161,53 @@ fn release_patch_needs_a_release_in_production_and_a_free_version() {
     assert!(w.github.writes().is_empty(), "nothing dispatched");
 }
 
+/// Security finding `security-1` of v1.18.0-rc.1 (ASDLC-SK34): outside a
+/// patch cycle, a `(cherry picked from commit …)` line is text the PR's
+/// author wrote; it never redirects the squash commit to another PR.
 #[test]
-fn a_cherry_picked_commit_embarks_the_ticket_of_the_pr_it_copies() {
+fn a_squash_commit_of_an_ordinary_cycle_whose_message_ends_with_cherry_picked_from_commit_merge_sha_of_another_pr_embarks_its_own_prs_ticket_not_the_other_prs()
+ {
     let w = World::new();
+    w.tracker.seed(
+        "ABC-9",
+        "Another",
+        "## Goal\nAnother.\n\n## Acceptance criteria\n- [x] another\n\n## Business rules\nNo new rule.\n",
+        Status::ToDeploy,
+        &[],
+    );
+    w.tracker
+        .link("ABC-9", "https://github.com/example-org/acme/pull/9");
     {
         let mut s = w.github.state.borrow_mut();
-        let mut range = cmp(CompareStatus::Ahead, &["p1"], &["src/a.rs"]).unwrap();
-        range.commits[0].picked_from = Some("m1".into());
+        // PR 5's squash commit `m1`, its message ending with the line that
+        // names the merge commit of PR 9, merged on main and not in the range.
+        let mut range = cmp(CompareStatus::Ahead, &["m1"], &["src/a.rs"]).unwrap();
+        range.commits[0].picked_from = Some("m9".into());
         s.compares
             .insert((repo(), "acme-v1.1.0".into(), "c1".into()), Ok(range));
+        s.commit_pulls.insert(
+            (repo(), "m9".into()),
+            Ok(vec![CommitPull {
+                number: 9,
+                url: "https://github.com/example-org/acme/pull/9".into(),
+                title: "feat: nine".into(),
+                merged_at: Timestamp::parse("2026-10-01T10:00:00Z"),
+                merge_commit_sha: Some("m9".into()),
+                base_ref: "main".into(),
+                head_ref: "feat/nine".into(),
+                ..CommitPull::default()
+            }]),
+        );
     }
     let t = w.tick_ctx();
     let shape = crate::method::release::shape::Shape::of(&t.config.product.name, &t.config.release);
     let (candidate, _) = crate::tick::release::newest(&t, &shape).unwrap().unwrap();
     let embarked = crate::tick::release::embarked(&t, &shape, &candidate).unwrap();
-    assert_eq!(embarked, vec![("ABC-5".to_string(), vec![5])]);
+    assert_eq!(
+        embarked,
+        vec![("ABC-5".to_string(), vec![5])],
+        "its own PR's ticket, not the other PR's"
+    );
 }
 
 #[test]
