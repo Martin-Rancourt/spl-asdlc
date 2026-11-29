@@ -3491,8 +3491,8 @@ pub fn decide(
 
 /// The open blockers of the release item, as the GO reads them (spec 05
 /// §8): open blocking issues, blocking findings whose `blocks` relation is
-/// missing, fix gaps, and the blocking findings this candidate frees (their
-/// fix merged and in it). `None` when the relations or the release's items
+/// missing, fix gaps, and the blockers this candidate frees (their fix
+/// merged and in it, ASDLC-KCXJ). `None` when the relations or the release's items
 /// cannot be read (said in `report`).
 struct Blockers {
     blockers: Vec<String>,
@@ -3521,7 +3521,7 @@ fn blockers_of(t: &Tick, report: &mut Report, item: &Item, c: &Candidate) -> Opt
         match t.tracker.get(&b.other) {
             Ok(i) if i.state.is_resolved() => {}
             Ok(i) if note_merged(&i, &version) => {}
-            Ok(i) => match blocker_fix(t, report, item, &label, c, &i) {
+            Ok(i) => match blocker_fix(t, report, item, &label, c, &i, true) {
                 Fix::InCandidate => out.freed.push(i.key),
                 Fix::Gap(gap) => out.fix_gaps.push(gap),
                 Fix::NotMerged => out.blockers.push(b.other.clone()),
@@ -3547,7 +3547,7 @@ fn blockers_of(t: &Tick, report: &mut Report, item: &Item, c: &Candidate) -> Opt
         })
         .filter(|i| !relations.blocked_by.iter().any(|b| b.other == i.key))
     {
-        match blocker_fix(t, report, item, &label, c, &i) {
+        match blocker_fix(t, report, item, &label, c, &i, false) {
             Fix::InCandidate => out.freed.push(i.key),
             _ => out.unlinked.push(i.key),
         }
@@ -3573,9 +3573,9 @@ fn note_merged(i: &Item, version: &str) -> bool {
 /// Whether the coordinator's verdict is asked on the candidate (spec 05
 /// §8, rule V7QD): never on a candidate with no QA angle; on every first
 /// pass and every pass under `later_passes = "full"`; on a later pass under
-/// the lighter policy only when the candidate frees a blocking finding of
-/// the release (ASDLC-DF2Q): the GO it frees then rests on a person
-/// judging that the merged fix fixes the finding, never on the boxes and
+/// the lighter policy only when the candidate frees a blocker of the
+/// release (ASDLC-DF2Q, ASDLC-KCXJ): the GO it frees then rests on a person
+/// judging that the merged fix fixes the blocker, never on the boxes and
 /// the merge alone. `None` when the blockers cannot be read: the GO waits.
 pub fn asks_verdict(t: &Tick, item: &Item, c: &Candidate, without_angles: bool) -> Option<bool> {
     if without_angles {
@@ -3599,29 +3599,34 @@ fn freed_findings(t: &Tick, item: &Item, c: &Candidate) -> Vec<String> {
 }
 
 /// Where an open blocker of the release stands against the candidate
-/// (spec 05 §8, ASDLC-SEJA).
+/// (spec 05 §8, ASDLC-SEJA, ASDLC-KCXJ).
 #[derive(Debug, PartialEq, Eq)]
 enum Fix {
-    /// Not a blocking finding of this release whose fix is merged: it is an
-    /// open blocking issue.
+    /// Not a blocker of this release whose fix is merged: it is an open
+    /// blocking issue.
     NotMerged,
-    /// A blocking finding whose fix is merged and in the candidate: it no
-    /// longer holds the GO, though it reaches Done only at the closure.
+    /// A blocker of this release whose fix is merged and in the candidate:
+    /// it no longer holds the GO, though it reaches Done only at the closure.
     InCandidate,
-    /// A blocking finding whose fix is merged, but not in the candidate, or
-    /// not known to be: a fix gap, which a newer candidate that contains it
-    /// frees.
+    /// A blocker of this release whose fix is merged, but not in the
+    /// candidate, or not known to be: a fix gap, which a newer candidate that
+    /// contains it frees.
     Gap(String),
 }
 
 /// Whether the open blocker `i` of the release `item` is freed by the
-/// candidate: a blocking finding of this release (the release label and the
-/// blocker marker naming the release item) at To Deploy or later, every PR
-/// the bridge recorded as merged on it merged by a commit the candidate
-/// contains (REQ-REL-059). Closing it is the closure's, after the publication,
-/// which needs the GO: counting it open until Done would never let the
-/// release go. Fail closed: a PR or an ancestry that cannot be read is a
-/// gap, never a freed blocker.
+/// candidate: a blocker of this release at To Deploy or later, every PR the
+/// bridge recorded as merged on it merged by a commit the candidate contains
+/// (REQ-REL-059). A blocker of this release is any item of the release's
+/// `blocked_by` (`linked`), a `blocks` relation a person laid by hand
+/// included, with or without the release label and the blocker marker; or a
+/// blocking finding of this release (the release label and the blocker
+/// marker naming the release item) whose relation is missing. Closing it is
+/// the closure's, after the publication, which needs the GO: counting it
+/// open until Done would never let the release go (ASDLC-KCXJ). Fail
+/// closed: a PR or an ancestry that cannot be read is a gap, never a freed
+/// blocker; a finding with no PR recorded as merged is a gap, and any other
+/// blocker with none is open.
 fn blocker_fix(
     t: &Tick,
     report: &mut Report,
@@ -3629,11 +3634,12 @@ fn blocker_fix(
     label: &str,
     c: &Candidate,
     i: &Item,
+    linked: bool,
 ) -> Fix {
     let past_merge = matches!(i.state.status, Some(Status::ToDeploy | Status::PostDeploy));
     let finding = i.labels.iter().any(|l| l.eq_ignore_ascii_case(label))
         && findings::parse_blocker_marker(&i.description).as_deref() == Some(item.key.as_str());
-    if !past_merge || !finding {
+    if !past_merge || !(linked || finding) {
         return Fix::NotMerged;
     }
     let unread = |report: &mut Report, e: String| {
@@ -3649,6 +3655,11 @@ fn blocker_fix(
         Err(e) => return unread(report, e.to_string()),
     };
     if numbers.is_empty() {
+        // The bridge merged nothing on it: a finding moved on by hand is a
+        // gap, any other blocker is still open.
+        if !finding {
+            return Fix::NotMerged;
+        }
         return Fix::Gap(format!("{}: no merged PR of it is recorded", i.key));
     }
     // Every recorded PR: a fix that took two PRs is in when both are.
