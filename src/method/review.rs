@@ -39,6 +39,18 @@ pub fn excluded_from_merge_pass(pr: &PullRequest, branch_prefix: &str) -> Option
     None
 }
 
+/// Whether a merge into `base` counts toward its ticket (spec 04 §10): only
+/// a merge into the default branch or a release branch, the bases that the
+/// review and the required checks guard. A PR merged into any other branch,
+/// which anyone with push can create and merge into unreviewed, moves no
+/// ticket and leaves no merge record.
+pub fn merge_counts(base: &str, default_branch: &str, release_prefix: &str) -> bool {
+    let base = base.trim();
+    !base.is_empty()
+        && (base == default_branch.trim()
+            || (!release_prefix.is_empty() && base.starts_with(release_prefix)))
+}
+
 /// Where a PR stands against its base (REQ-MERGE-016).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchState {

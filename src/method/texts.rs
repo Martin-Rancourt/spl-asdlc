@@ -1386,7 +1386,11 @@ pub fn stagnation_message(
 /// The comment on a ticket when one of its PRs is merged (REQ-MERGE-062 as
 /// spec 04 §10 corrects it): the state the rules gave the ticket, and what
 /// comes next. Its `merged_pr:` line is the record of the merge
-/// (REQ-MERGE-075). It states only the conditions that applied to the merge.
+/// (REQ-MERGE-075), and its `merged_into:` line names the base the PR was
+/// merged into: the default branch or a release branch, the only merges the
+/// bridge records ([`super::review::merge_counts`]). A record without it was
+/// written by an older bridge, which did not check the base. It states only
+/// the conditions that applied to the merge.
 pub fn merged_comment(
     pr_url: &str,
     base: &str,
@@ -1427,7 +1431,9 @@ pub fn merged_comment(
         MergedBy::Bridge { .. } => "bridge",
         MergedBy::Outside(who) => who,
     };
-    format!("{how}\n\nmerged_by: {by}\nmerged_pr: {pr_url}\nstate: {state}\nnext: {next}")
+    format!(
+        "{how}\n\nmerged_by: {by}\nmerged_pr: {pr_url}\nmerged_into: {base}\nstate: {state}\nnext: {next}"
+    )
 }
 
 /// Who merged a PR, as the merge comment says it.
