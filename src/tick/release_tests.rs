@@ -39,6 +39,10 @@ mod merge_back;
 /// A patch cycle beside an open cycle (ASDLC-MG26).
 mod patch_cycle;
 
+/// A later pass under the lighter policy that frees a blocking finding
+/// (ASDLC-DF2Q).
+mod lighter_pass_verdict;
+
 const BRANCH: &str = "release/2026-10-05-14-03-utc";
 const CAND: &str = "acme-v1.2.0-rc.1";
 const LABEL: &str = "release/acme-v1.2.0";
@@ -5872,16 +5876,32 @@ impl World {
     /// bridge, and `fix40` placed against the candidate as `ancestry` says
     /// (`None`: GitHub cannot say). The gate then turns green.
     fn with_a_fixed_finding(status: Status, ancestry: Option<CompareStatus>) -> World {
+        World::with_a_fixed_blocker(status, ancestry, true)
+    }
+
+    /// As [`World::with_a_fixed_finding`], but ABC-9 is the finding
+    /// (`finding`: the release label and the blocker marker) or a blocker a
+    /// person laid by hand, with neither (ASDLC-KCXJ).
+    fn with_a_fixed_blocker(
+        status: Status,
+        ancestry: Option<CompareStatus>,
+        finding: bool,
+    ) -> World {
         let w = World::without_angles();
         w.gate(vec![gate_run(1, CAND, "c1", None)]);
         w.tick();
         let release = w.release_item();
-        let description = format!(
-            "## Goal\nFix.\n\n## Acceptance criteria\n- [x] fixed\n\n## Business rules\nNo new rule.\n\n{}\n",
+        let marker = if finding {
             crate::method::release::findings::blocker_marker(&release.key)
+        } else {
+            String::new()
+        };
+        let description = format!(
+            "## Goal\nFix.\n\n## Acceptance criteria\n- [x] fixed\n\n## Business rules\nNo new rule.\n\n{marker}\n"
         );
+        let labels: &[&str] = if finding { &[LABEL] } else { &[] };
         w.tracker
-            .seed("ABC-9", "Blocker", &description, status, &[LABEL]);
+            .seed("ABC-9", "Blocker", &description, status, labels);
         w.tracker
             .relate("ABC-9", &release.key, RelationKind::Blocks)
             .unwrap();
@@ -6018,6 +6038,86 @@ fn a_blocker_in_review_still_holds_the_go_whatever_its_fix() {
     assert!(w.go_writes().is_empty());
     let (_, d) = crate::verbs::status(&w.tick_ctx()).unwrap();
     assert_eq!(d.reasons, vec!["open blocking issues: ABC-9"]);
+}
+
+// ---- ASDLC-KCXJ: a blocker laid by hand is freed by its fix in the candidate, as a finding ----
+
+#[test]
+fn a_hand_laid_blockers_fix_merged_in_the_candidate_no_longer_holds_the_go() {
+    for (status, ancestry) in [
+        (Status::ToDeploy, CompareStatus::Ahead),
+        (Status::PostDeploy, CompareStatus::Identical),
+    ] {
+        // No release label, no blocker marker: only the `blocks` relation.
+        let w = World::with_a_fixed_blocker(status, Some(ancestry), false);
+        let (_, d) = crate::verbs::status(&w.tick_ctx()).unwrap();
+        assert!(d.go, "{status:?}: {:?}", d.reasons);
+        assert!(d.blockers.is_empty() && d.fix_gaps.is_empty(), "{d:?}");
+        let r = w.tick();
+        assert_eq!(w.go_writes(), go_lines("c1"), "{status:?}: {r:?}");
+    }
+    // Freed, not closed: the closure moves it to Done.
+    let w = World::with_a_fixed_blocker(Status::ToDeploy, Some(CompareStatus::Ahead), false);
+    w.tick();
+    assert_eq!(w.tracker.item("ABC-9").state.status, Some(Status::ToDeploy));
+}
+
+#[test]
+fn a_hand_laid_blockers_fix_not_in_the_candidate_is_a_fix_gap() {
+    for ancestry in [CompareStatus::Behind, CompareStatus::Diverged] {
+        let w = World::with_a_fixed_blocker(Status::ToDeploy, Some(ancestry), false);
+        w.tick();
+        assert!(w.go_writes().is_empty(), "{ancestry:?}");
+        let (_, d) = crate::verbs::status(&w.tick_ctx()).unwrap();
+        assert!(!d.go);
+        assert!(d.blockers.is_empty(), "{d:?}");
+        assert_eq!(d.fix_gaps, vec![format!("ABC-9: PR #40 is not in {CAND}")]);
+    }
+}
+
+#[test]
+fn a_hand_laid_blockers_fix_whose_ancestry_cannot_be_read_still_holds_the_go() {
+    // Fail closed, as for a finding.
+    let w = World::with_a_fixed_blocker(Status::ToDeploy, None, false);
+    let r = w.tick();
+    assert!(w.go_writes().is_empty(), "{r:?}");
+    let (_, d) = crate::verbs::status(&w.tick_ctx()).unwrap();
+    assert!(!d.go);
+    assert_eq!(d.fix_gaps, vec!["ABC-9: its fix could not be read"]);
+}
+
+#[test]
+fn a_hand_laid_blocker_with_no_recorded_merged_pr_is_still_an_open_blocking_issue() {
+    let w = World::with_a_fixed_blocker(Status::ToDeploy, Some(CompareStatus::Ahead), false);
+    // Moved To Deploy by hand: the bridge recorded no merge on it.
+    let release = w.release_item();
+    let description = w.tracker.item("ABC-9").description;
+    w.tracker
+        .seed("ABC-9", "Blocker", &description, Status::ToDeploy, &[]);
+    w.tracker
+        .relate("ABC-9", &release.key, RelationKind::Blocks)
+        .unwrap();
+    w.tracker.human_comment(
+        "ABC-9",
+        "someone",
+        "merged_pr: https://github.com/example-org/acme/pull/40",
+    );
+    w.tick();
+    assert!(w.go_writes().is_empty());
+    let (_, d) = crate::verbs::status(&w.tick_ctx()).unwrap();
+    assert!(d.fix_gaps.is_empty(), "{d:?}");
+    assert_eq!(d.reasons, vec!["open blocking issues: ABC-9"]);
+}
+
+#[test]
+fn a_hand_laid_blocker_not_yet_to_deploy_is_still_an_open_blocking_issue() {
+    for status in [Status::Ready, Status::InProgress, Status::InReview] {
+        let w = World::with_a_fixed_blocker(status, Some(CompareStatus::Ahead), false);
+        w.tick();
+        assert!(w.go_writes().is_empty(), "{status:?}");
+        let (_, d) = crate::verbs::status(&w.tick_ctx()).unwrap();
+        assert_eq!(d.reasons, vec!["open blocking issues: ABC-9"], "{status:?}");
+    }
 }
 
 #[test]
@@ -7442,6 +7542,63 @@ fn a_note_writer_tags_the_tip_when_its_note_reports_and_verdict_follow_the_candi
         "{}",
         published.body
     );
+}
+
+/// A tracker that makes the writing step a ticket (no task type): its PR
+/// merged, it waits in To Deploy, which no longer holds the GO, and the
+/// closure closes it once the release is published (ASDLC-DJCU).
+#[test]
+fn a_note_ticket_merged_to_deploy_frees_the_go_and_the_closure_closes_it() {
+    use super::release_note::Step;
+    let mut w = World::new();
+    w.note_people(false);
+    w.tick();
+    let write = w.note_task(Step::Write).expect("the writing task");
+    w.tracker.make_ticket(&write.key).unwrap();
+    all_angles_merged(&w);
+    {
+        let mut s = w.github.state.borrow_mut();
+        s.compares.insert(
+            (repo(), "c1".into(), BRANCH.into()),
+            cmp(CompareStatus::Ahead, &["n1"], &["CHANGELOG.md"]),
+        );
+        s.branches.insert(repo(), vec![tag(BRANCH, "n1")]);
+        s.files.insert(
+            (repo(), "n1".into(), "CHANGELOG.md".into()),
+            Ok("# Changelog\n\n## [1.2.0](x) (2026-10-05)\n\n* You can now ship.\n".into()),
+        );
+    }
+    // The note PR merged by the bridge: the ticket in To Deploy.
+    w.tracker
+        .set_status(&write.key, Status::ToDeploy, None)
+        .unwrap();
+    let r = w.tick();
+    assert_eq!(w.go_writes(), go_lines("n1"), "{r:?}");
+    publish(&w);
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    assert_eq!(
+        w.tracker.get(&write.key).unwrap().state.status,
+        Some(Status::Done),
+        "the closure closes the note ticket"
+    );
+}
+
+/// A note ticket still open (its PR not merged) holds the GO.
+#[test]
+fn a_note_ticket_in_review_still_holds_the_go() {
+    use super::release_note::Step;
+    let mut w = World::new();
+    w.note_people(false);
+    w.tick();
+    let write = w.note_task(Step::Write).expect("the writing task");
+    w.tracker.make_ticket(&write.key).unwrap();
+    all_angles_merged(&w);
+    w.tracker
+        .set_status(&write.key, Status::InReview, None)
+        .unwrap();
+    w.tick();
+    assert!(w.go_writes().is_empty());
 }
 
 #[test]

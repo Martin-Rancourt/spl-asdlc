@@ -145,6 +145,10 @@ pub struct Tracker {
     /// it goes Done at the merge of its PR rather than To Deploy, and no
     /// release embarks it (spec 04 §10). The bridge reads it, never writes it.
     pub no_deploy_label: String,
+    /// The Livela runner's local socket (a path on the host): how the
+    /// program, run apart from the runner, reaches a Livela tracker
+    /// (`docs/reference/livela-contract.md`, "Socket protocol"). A host key.
+    pub socket: Option<String>,
 }
 
 /// The default of `release.hold_label`.
@@ -270,6 +274,8 @@ pub struct Preparation {
     /// `product.repository`, when the repository's file carries it.
     pub repository: Option<String>,
     pub release_tag: String,
+    /// `release.branch_prefix`: where a break-glass patch opens its branch.
+    pub branch_prefix: String,
     pub version_files: Vec<VersionFile>,
     pub changelog_sections: Vec<ChangelogSection>,
     pub changelog_dir: Option<String>,
@@ -527,6 +533,9 @@ impl Config {
             &release_tag,
             &[("{version}", 1), ("{rc}", 0)],
         );
+        let branch_prefix = release
+            .branch_prefix
+            .unwrap_or_else(|| DEFAULT_BRANCH_PREFIX.to_string());
         let version_files = v.version_files(release.version_files);
         let changelog_sections = v.changelog_sections(release.changelog_sections);
         let changelog_dir = v.changelog_dir(release.changelog_dir);
@@ -535,6 +544,7 @@ impl Config {
                 product,
                 repository,
                 release_tag,
+                branch_prefix,
                 version_files,
                 changelog_sections,
                 changelog_dir,
@@ -887,6 +897,7 @@ impl Validator {
         let no_deploy_label = self
             .optional("tracker.no_deploy_label", raw.no_deploy_label)
             .unwrap_or_else(|| DEFAULT_NO_DEPLOY_LABEL.to_string());
+        let socket = self.optional("tracker.socket", raw.socket);
         Some(Tracker {
             kind: kind?,
             team: team?,
@@ -895,6 +906,7 @@ impl Validator {
             project,
             link_fallback: link_fallback?,
             no_deploy_label,
+            socket,
         })
     }
 

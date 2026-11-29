@@ -201,6 +201,10 @@ fn every_job_runs_on_the_repositorys_runner() {
             };
         for (id, job) in jobs(&crate::harness::load(&f)) {
             let what = format!("{} job {id}", relative(&f));
+            if relative(&f).ends_with("/pr.yml") && id == "portable-test" {
+                assert_eq!(job["runs-on"].as_str(), Some("${{ matrix.os }}"), "{what}");
+                continue;
+            }
             if job["uses"].is_badvalue() {
                 assert_eq!(job["runs-on"].as_str(), Some(runs_on), "{what}");
             } else if let Some(given) = job["with"]["runs-on"].as_str() {
@@ -284,8 +288,9 @@ fn the_pr_workflow_is_unfiltered_runs_on_prs_only_and_aggregates_every_job() {
         "every job is a need of required-check (REQ-CI-025)"
     );
     let steps = aggregator["steps"].as_vec().unwrap();
-    // The action of the pinned line: nothing to check out (BR-ASDLC-023).
-    assert_eq!(steps.len(), 1);
+    // The scratch step, then the action of the pinned line: nothing to
+    // check out (BR-ASDLC-023).
+    assert_eq!(steps.len(), 2);
     let step = steps.last().unwrap();
     assert_eq!(
         local(step["uses"].as_str().unwrap(), "pr.yml required-check"),
@@ -307,9 +312,14 @@ fn the_pr_workflow_is_unfiltered_runs_on_prs_only_and_aggregates_every_job() {
     assert_eq!(may_skip, gated);
     assert_eq!(
         may_skip,
-        BTreeSet::from(["fmt".into(), "clippy".into(), "test".into()])
+        BTreeSet::from([
+            "fmt".into(),
+            "clippy".into(),
+            "test".into(),
+            "portable-test".into(),
+        ])
     );
-    for id in ["fmt", "clippy", "test"] {
+    for id in ["fmt", "clippy", "test", "portable-test"] {
         assert_eq!(
             needs(&pr["jobs"][id]),
             BTreeSet::from(["guards".into()]),

@@ -3,6 +3,7 @@
 //! (`docs/reference/07-the-bridge.md`). It contains no model call.
 
 pub mod action_log;
+pub mod break_glass;
 pub mod cli;
 pub mod config;
 pub mod doctor;
@@ -17,6 +18,7 @@ pub mod method;
 pub mod notify;
 pub mod prepare;
 pub mod quota;
+pub mod rules_check;
 pub mod setup;
 pub mod sync;
 pub mod tick;

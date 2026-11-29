@@ -221,6 +221,11 @@ jobs:
       go-published-by-kind: ${{ steps.go.outputs.go-published-by-kind }}
       verified: ${{ steps.go.outputs.verified }}
     steps:
+      # The job's temporary files go to the runner's temp folder, which the
+      # runner empties when the job ends, whatever its outcome (ASDLC-3YRA).
+      - name: Temporary files in the runner's temp
+        shell: bash
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       # Before anything is checked out: what this run is asked to publish.
       - name: Refuse a reference that cannot be published
         id: reference
@@ -627,6 +632,11 @@ jobs:
       merged: ${{ steps.mergeback.outputs.merged }}
       last-state: ${{ steps.mergeback.outputs.last-state }}
     steps:
+      # The job's temporary files go to the runner's temp folder, which the
+      # runner empties when the job ends, whatever its outcome (ASDLC-3YRA).
+      - name: Temporary files in the runner's temp
+        shell: bash
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Check out the release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -903,12 +913,36 @@ jobs:
           # REQ-CI-090: CLEAN and UNSTABLE are mergeable (the required checks
           # passed); BEHIND and BLOCKED merge over REST once the required check
           # is green on the head, from a bypass actor; DIRTY waits for a human.
-          # Every merge is pinned to the head SHA that was read.
+          # Every merge is pinned to the head SHA that was read. GitHub's answer
+          # to a refused merge is kept (ASDLC-W9HG): a refusal no poll can lift
+          # (the App's token may not update a workflow file) fails at once, and
+          # a timeout quotes the last refusal instead of guessing its cause.
+          LAST_REFUSAL=""
           rest_merge() {
-            if ! gh api -X PUT "repos/$REPO/pulls/$NUMBER/merge" \
-                  -f merge_method=merge -f sha="$1" > /dev/null; then
-              echo "::warning::#$NUMBER is $2 and GitHub refused the merge at $1; polling again."
+            local refusal file
+            if refusal="$(gh api -X PUT "repos/$REPO/pulls/$NUMBER/merge" \
+                  -f merge_method=merge -f sha="$1" 2>&1 > /dev/null)"; then
+              return 0
             fi
+            # One line, without gh's prefix, bounded: it is quoted in a
+            # workflow command.
+            refusal="$(printf '%s\n' "$refusal" | tr '\r\n' '  ' | sed -e 's/^[[:space:]]*//' -e 's/^gh: //' -e 's/[[:space:]]*$//' | cut -c 1-500)"
+            if [ -z "$refusal" ]; then
+              echo "::warning::#$NUMBER is $2 and GitHub refused the merge at $1; polling again."
+              return 0
+            fi
+            LAST_REFUSAL="$refusal"
+            if grep -Eqi 'without .workflows?. (permission|scope)|refusing to allow an? .*app to create or update workflow' <<< "$refusal"; then
+              file="$(grep -Eo '\.github/workflows/[A-Za-z0-9._/-]+' <<< "$refusal" | head -n 1 || true)"
+              echo "last-state=$2" >> "$out"
+              echo "merged=false" >> "$out"
+              {
+                echo "::error title=Workflows permission missing::GitHub refused the merge back of #$NUMBER at $1: the App's token may not update the workflow file ${file:-named in the refusal} without the Workflows permission (GitHub: $refusal). No poll lifts this. Give the App Workflows read and write (docs/setup/github-app.md) and accept it on the installation, then replay; or a person merges #$NUMBER by hand in GitHub as a merge commit (never squash), then dispatches a replay on $BRANCH (replay: true), which deletes the branch and publishes nothing. $DEFAULT_BRANCH has NOT received $BRANCH; the release stays published."
+                echo "FORBIDDEN, whatever the state: bringing $DEFAULT_BRANCH into $BRANCH (no PR from $DEFAULT_BRANCH to $BRANCH, no branch update from the base, no local merge pushed). It adds code no candidate covered."
+              } | tee -a "$summary"
+              exit 1
+            fi
+            echo "::warning::#$NUMBER is $2 and GitHub refused the merge at $1 ($refusal); polling again."
           }
           attempts=$(( POLL_TIMEOUT * 60 / POLL_INTERVAL ))
           LAST_STATE=UNKNOWN
@@ -957,6 +991,8 @@ jobs:
             echo "FORBIDDEN, whatever the state: bringing $DEFAULT_BRANCH into $BRANCH (no PR from $DEFAULT_BRANCH to $BRANCH, no branch update from the base, no local merge pushed). It adds code no candidate covered."
             if [ "$LAST_STATE" = "DIRTY" ]; then
               echo "A real conflict. Resolve it OFF the release branch: cut chore/merge-back-<stamp> from $BRANCH, merge $DEFAULT_BRANCH into that branch and resolve there, open its PR into $DEFAULT_BRANCH and merge it as a merge commit; then dispatch a replay on $BRANCH (replay: true), which deletes the branch and publishes nothing."
+            elif [ -n "$LAST_REFUSAL" ]; then
+              echo "NOT a conflict: #$NUMBER was $LAST_STATE, and GitHub's last refusal of the REST merge was: $LAST_REFUSAL. Fix that, touch nothing on $BRANCH, then replay."
             elif [ "$LAST_STATE" = "BLOCKED" ] || [ "$LAST_STATE" = "BEHIND" ]; then
               echo "NOT a conflict: #$NUMBER stayed $LAST_STATE. Either $REQUIRED_CONTEXT is not green on its head, or GitHub refused the REST merge because the App is not on the bypass list of the $DEFAULT_BRANCH ruleset. Fix that, touch nothing on $BRANCH, then replay."
             else
@@ -991,6 +1027,11 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
+      # The job's temporary files go to the runner's temp folder, which the
+      # runner empties when the job ends, whatever its outcome (ASDLC-3YRA).
+      - name: Temporary files in the runner's temp
+        shell: bash
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Refuse a publication whose close did not run
         env:
           STAGE: ${{ inputs.stage }}

@@ -193,6 +193,13 @@ pub fn identity_marker(description: &str) -> Option<String> {
         .map(|c| format!("<!-- spl-asdlc:{}{} -->", &c[1], &c[2]))
 }
 
+/// The `## Release note` of a ticket the bridge creates for its own
+/// bookkeeping (the release's unified note, a merge back): a tracker that
+/// asks every ticket for an `EN:` and an `FR:` line finds them, so the
+/// ticket is refined as it is created (ASDLC-DJCU).
+pub const INTERNAL_RELEASE_NOTE: &str =
+    "EN: Internal tooling improvements.\nFR: Amélioration de l'outillage interne.";
+
 /// What every item the bridge creates asks of whoever edits it.
 pub const KEEP_MARKER: &str = "When you edit this description, ticking a box included, change only what you mean to: \
      keep the bridge's `spl-asdlc` marker line, by which it finds this item.";
@@ -788,6 +795,7 @@ pub fn merge_back_fix_ticket(f: &BlockedMergeBack) -> (String, String) {
          - [ ] Its PR into `{default}` is open and ready, titled as a Conventional Commit naming this ticket, such as \
          `chore(release): merge back {tag} (<this ticket's id>)`.\n\n\
          ## Business rules\n{absence}\n\n\
+         ## Release note\n{note}\n\n\
          ## Context\n- Release: {release}\n- Release branch: `{branch}`\n- Merge-back PR: {pr}\n\
          - Publication run: {run}\n\
          - Never bring `{default}` into `release/**`: no PR from `{default}` into `{branch}`, no branch update from \
@@ -805,6 +813,7 @@ pub fn merge_back_fix_ticket(f: &BlockedMergeBack) -> (String, String) {
         pr = f.pr_url,
         run = f.run_url,
         absence = crate::method::business_rules::ABSENCE_DECLARATION,
+        note = INTERNAL_RELEASE_NOTE,
         keep = KEEP_MARKER,
     );
     (title, body)
@@ -986,6 +995,28 @@ pub enum AngleScope {
     /// No QA angle is configured (`release.angles = []`): none, and the
     /// candidate keeps none should angles be configured before its GO.
     NoQaAngle,
+}
+
+/// The marker of the comment that says why a later pass under the lighter
+/// policy asks a verdict (ASDLC-DF2Q).
+pub fn lighter_verdict_marker(candidate: &str) -> String {
+    marker("lighter-verdict", &[("candidate", candidate)])
+}
+
+/// Why a later pass under `later_passes = "gate-and-coordinator"`, which
+/// offers no angle, asks the coordinator's verdict: it frees blocking
+/// findings of the release, and only a person judges that their merged fix
+/// fixes them (ASDLC-DF2Q).
+pub fn lighter_verdict_comment(candidate: &str, findings: &[String]) -> String {
+    let which = if findings.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", findings.join(", "))
+    };
+    format!(
+        "`{candidate}` is a later pass under `later_passes = \"gate-and-coordinator\"`: it offers no angle, but it frees blocking findings of the release{which}, their fix merged and in it. Ticked boxes and a merged PR do not prove a finding fixed: read each fix against its finding (its proposed test included), then give the verdict on `{candidate}` as for any candidate. The GO waits for it.\n\n{}",
+        lighter_verdict_marker(candidate)
+    )
 }
 
 /// The marker of a candidate recorded while no QA angle was configured:
@@ -1467,4 +1498,4 @@ pub fn review_round_comment(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

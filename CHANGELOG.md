@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.18.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.17.0...v1.18.0) (2026-11-27)
+
+EN: Releases recover from more problems on their own, shipping an urgent fix to production is now one command, and a few rough edges around automated checks and reviews are smoother.
+
+FR : Les releases se remettent maintenant seules de plus de problèmes, livrer un correctif urgent en production se fait maintenant en une seule commande, et quelques irritants autour des vérifications et des revues automatisées sont aplanis.
+
+- EN: When the automatic merge of a finished release back into the main branch is blocked, a fix is now prepared automatically and the release closes on its own once it lands — no one has to unblock it by hand. Closing a release also now moves every ticket it shipped along, even in cases that used to leave one behind.
+  FR : Quand la fusion automatique d'une release terminée vers la branche principale est bloquée, un correctif est maintenant préparé automatiquement et la release se referme seule une fois qu'il est en place — plus besoin de débloquer ça à la main. La fermeture d'une release déplace aussi maintenant chaque ticket livré, même dans les cas qui en laissaient un de côté.
+
+- EN: Shipping an urgent fix to production beside a release already in progress is now one command — including when the release automation itself is down and everything has to be prepared by hand up to the final go-ahead.
+  FR : Livrer un correctif urgent en production à côté d'une release déjà en cours se fait maintenant en une seule commande — y compris quand l'automatisation des releases elle-même est en panne et que tout doit être préparé à la main jusqu'au feu vert final.
+
+- EN: Automatic updates always stay within the version you asked for: patches and minor versions install themselves, a new major version always waits for your go-ahead.
+  FR : Les mises à jour automatiques restent toujours dans la version demandée : les correctifs et les versions mineures s'installent seuls, une nouvelle version majeure attend toujours votre feu vert.
+
+- EN: The rule checks that used to show up in the health check now run where they matter: a pull request is blocked only by the errors it introduces, a release is blocked by any error still left in the rules.
+  FR : Les vérifications de règles qui apparaissaient auparavant dans le bilan de santé s'exécutent maintenant au bon endroit : une pull request est bloquée seulement par les erreurs qu'elle introduit, une release est bloquée par toute erreur encore présente dans les règles.
+
+- EN: When a pull request gets a new round of changes, the outdated review comments from the previous round now close automatically instead of lingering.
+  FR : Quand une pull request reçoit un nouveau tour de changements, les commentaires de revue périmés du tour précédent se ferment maintenant automatiquement au lieu de rester ouverts.
+
+- EN: This tool can now reach its tasks directly through Livela.
+  FR : Cet outil peut maintenant joindre ses tâches directement par Livela.
+
+- EN: Tests and CI runs clean up their temporary files, so nothing is left behind.
+  FR : Les tests et les exécutions de CI nettoient leurs fichiers temporaires, sans rien laisser derrière eux.
+
 ## [1.17.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.16.0...v1.17.0) (2026-11-25)
 
 
