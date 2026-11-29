@@ -347,17 +347,19 @@ fn land(
             return false;
         }
     }
-    t.act(
+    super::backoff::act(
+        t,
         log,
         report,
         &format!("pr#{}", pr.number),
         "merge (merge commit, merge back)",
         json!({"head": pr.head_sha, "tip": tip, "branch": branch}),
+        &super::backoff::Gate::pr("merge", pr),
+        pr,
         || {
             t.github
                 .merge_pull(&t.repo, pr.number, &pr.head_sha, MergeMethod::Merge)
                 .map(|_| ())
-                .map_err(|e| e.to_string())
         },
     )
     .is_some()

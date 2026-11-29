@@ -29,6 +29,8 @@ struct World {
     signal: Recorder,
     /// The action log the ticks of this world append to, as a host's.
     log_path: std::path::PathBuf,
+    /// When its ticks run ([`World::later`] moves it on).
+    now: std::cell::Cell<crate::github::Timestamp>,
 }
 
 impl Drop for World {
@@ -75,7 +77,18 @@ impl World {
             tracker,
             signal: Recorder::default(),
             log_path: log_file(),
+            now: std::cell::Cell::new(
+                crate::github::Timestamp::parse("2026-10-05T12:00:00Z").unwrap(),
+            ),
         }
+    }
+
+    /// Its next ticks run `seconds` later.
+    fn later(&self, seconds: i64) {
+        let now = self.now.get();
+        self.now.set(crate::github::Timestamp(
+            now.0 + time::Duration::seconds(seconds),
+        ));
     }
 
     fn tick(&self, dry_run: bool) -> (Report, ActionLog) {
@@ -86,7 +99,7 @@ impl World {
             tracker: &self.tracker,
             signal: &self.signal,
             github_login: bot("spl-asdlc"),
-            now: crate::github::Timestamp::parse("2026-10-05T12:00:00Z").unwrap(),
+            now: self.now.get(),
             deadline: None,
             dry_run,
             method_texts: Default::default(),
@@ -3739,6 +3752,8 @@ fn a_dismissal_is_not_repeated_when_the_merge_is_refused() {
     let (report, _) = w.tick(false);
     assert!(!report.ok());
     w.github.state.borrow_mut().failing_writes.clear();
+    // A 405 is backed off for an hour (ASDLC-7FV4).
+    w.later(3600);
     let (report, _) = w.tick(false);
     assert!(report.ok(), "{report:?}");
     let writes = w.github_writes();
@@ -5381,6 +5396,224 @@ fn a_check_refused_for_another_reason_is_a_failure_retried_next_tick() {
         "{report:?}"
     );
     assert!(pr_said(&w, 7, "The contract of ABC-7 is incomplete"));
+}
+
+/// The merges a tick asked of GitHub for PR #7, refused or not.
+fn merge_attempts(w: &World) -> usize {
+    w.github_writes()
+        .iter()
+        .filter(|l| {
+            l.trim_start_matches("REFUSED ")
+                .starts_with("merge example-org/acme#7 ")
+        })
+        .count()
+}
+
+const NO_WORKFLOWS: &str = "HTTP 405: refusing to allow a GitHub App to create or update workflow \
+                            `.github/workflows/ci.yml` without `workflows` permission";
+
+/// A merge GitHub refuses for good (a 405 for a missing permission) is not
+/// tried again at every tick (ASDLC-7FV4): after a refusal it waits an hour,
+/// then twice as long after each new refusal of the same answer, and says
+/// so in every report and once on the PR, with its remedy.
+#[test]
+fn a_merge_refused_for_good_is_backed_off_an_hour_then_doubling() {
+    let mut w = World::new();
+    no_review(&mut w);
+    ready_pr(&w);
+    w.github
+        .fail_writes_starting_with("merge example-org/acme#7", Some(405), NO_WORKFLOWS);
+    let (report, _) = w.tick(false);
+    assert_eq!(merge_attempts(&w), 1);
+    let failure = report
+        .failures
+        .iter()
+        .find(|f| f.contains("merge"))
+        .expect("the refusal is a failure of this tick");
+    assert!(failure.contains("Workflows permission"), "{failure}");
+    let said = |w: &World| {
+        w.github
+            .state
+            .borrow()
+            .comments
+            .get(&(repo(), 7))
+            .and_then(|c| c.as_ref().ok())
+            .map(|c| {
+                c.iter()
+                    .filter(|c| c.body.contains("GitHub refused the merge of this PR"))
+                    .count()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(said(&w), 1, "said on the PR");
+    assert!(pr_said(&w, 7, "Workflows permission (read and write)"));
+
+    // Every tick of the next hour: no merge asked, the report says why.
+    for _ in 0..3 {
+        w.later(15 * 60 - 1);
+        let (report, _) = w.tick(false);
+        assert!(report.ok(), "{report:?}");
+        assert_eq!(merge_attempts(&w), 1, "{:?}", w.github_writes());
+        let line = report
+            .waiting_lines()
+            .into_iter()
+            .find(|l| l.starts_with("waiting: pr#7"))
+            .expect("the PR waits");
+        assert!(
+            line.contains("GitHub refused its merge at this head (HTTP 405")
+                && line.contains("tried again after 2026-10-05T13:00:00Z"),
+            "{line}"
+        );
+    }
+    // The hour is over: tried again, refused again, said once on the PR.
+    w.later(3600);
+    w.tick(false);
+    assert_eq!(merge_attempts(&w), 2);
+    assert_eq!(said(&w), 1, "the same answer at the same head is said once");
+    // Two hours now.
+    w.later(2 * 3600 - 60);
+    w.tick(false);
+    assert_eq!(merge_attempts(&w), 2, "the delay doubled");
+    w.later(60);
+    w.tick(false);
+    assert_eq!(merge_attempts(&w), 3);
+    // The permission is granted: the next try merges.
+    w.github.state.borrow_mut().failing_writes.clear();
+    w.later(4 * 3600);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(merged(&w), "{:?}", w.github_writes());
+}
+
+/// A new head is another merge: tried at once, whatever the back-off of
+/// the previous one.
+#[test]
+fn a_new_head_resets_the_back_off() {
+    let mut w = World::new();
+    no_review(&mut w);
+    let pr = ready_pr(&w);
+    w.github.fail_writes_starting_with(
+        "merge example-org/acme#7",
+        Some(403),
+        "HTTP 403: Repository rule violations found",
+    );
+    w.tick(false);
+    assert_eq!(merge_attempts(&w), 1);
+    w.later(60);
+    w.tick(false);
+    assert_eq!(merge_attempts(&w), 1, "backed off at the same head");
+    let mut pushed = pr.clone();
+    pushed.head_sha = "head-7b".into();
+    w.open(pushed);
+    w.later(60);
+    w.tick(false);
+    assert_eq!(merge_attempts(&w), 2, "{:?}", w.github_writes());
+    assert!(
+        w.github_writes()
+            .contains(&"REFUSED merge example-org/acme#7 at head-7b squash".to_string())
+    );
+}
+
+/// A transient error (a 5xx, a secondary rate limit) is retried at the next
+/// tick, as before.
+#[test]
+fn a_transient_refusal_is_retried_at_the_next_tick() {
+    for (status, detail) in [
+        (Some(502), "HTTP 502: bad gateway"),
+        (
+            Some(403),
+            "HTTP 403: You have exceeded a secondary rate limit",
+        ),
+        (None, "timed out"),
+    ] {
+        let mut w = World::new();
+        no_review(&mut w);
+        ready_pr(&w);
+        w.github
+            .fail_writes_starting_with("merge example-org/acme#7", status, detail);
+        w.tick(false);
+        w.later(60);
+        let (report, _) = w.tick(false);
+        assert!(!report.ok(), "{report:?}");
+        assert_eq!(merge_attempts(&w), 2, "{detail}: {:?}", w.github_writes());
+        assert!(
+            !pr_said(&w, 7, "GitHub refused the merge"),
+            "{detail}: nothing said on the PR"
+        );
+    }
+}
+
+/// A branch update GitHub refuses for good is backed off like a merge.
+#[test]
+fn a_branch_update_refused_for_good_is_backed_off() {
+    let mut w = World::new();
+    no_review(&mut w);
+    w.config.review.require_up_to_date = true;
+    let mut pr = ready_pr(&w);
+    pr.merge_state = "BEHIND".into();
+    w.open(pr);
+    w.github.fail_writes_starting_with(
+        "update-branch example-org/acme#7",
+        Some(403),
+        "HTTP 403: Resource not accessible by integration",
+    );
+    let updates = |w: &World| {
+        w.github_writes()
+            .iter()
+            .filter(|l| l.contains("update-branch example-org/acme#7"))
+            .count()
+    };
+    w.tick(false);
+    assert_eq!(updates(&w), 1, "{:?}", w.github_writes());
+    w.later(60);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert_eq!(updates(&w), 1, "{:?}", w.github_writes());
+    assert!(
+        report
+            .waiting_lines()
+            .iter()
+            .any(|l| l.contains("GitHub refused its update branch at this head")),
+        "{:?}",
+        report.waiting_lines()
+    );
+    assert!(pr_said(&w, 7, "`spl-asdlc doctor` names it"));
+    w.later(3600);
+    w.tick(false);
+    assert_eq!(updates(&w), 2);
+}
+
+/// The contract check GitHub refuses with a 403 is not tried again in the
+/// next passes for an hour, on any PR of the repository.
+#[test]
+fn a_contract_check_refused_for_good_is_backed_off_for_the_repository() {
+    let mut w = World::new();
+    no_review(&mut w);
+    ready_pr(&w);
+    w.tracker
+        .restyle("ABC-7", |d| d.replace("## Goal", "## Context"));
+    w.github.fail_check_runs(
+        Some(403),
+        "HTTP 403: Resource not accessible by integration",
+    );
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert_eq!(w.github.check_run_writes().len(), 1);
+    w.later(60);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert_eq!(w.github.check_run_writes().len(), 1, "backed off");
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("spl-asdlc / contract") && n.contains("tried again after")),
+        "{:?}",
+        report.notes
+    );
+    w.later(3600);
+    w.tick(false);
+    assert_eq!(w.github.check_run_writes().len(), 2, "tried after the hour");
 }
 
 #[path = "approval_notice_tests.rs"]

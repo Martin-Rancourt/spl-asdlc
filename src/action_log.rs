@@ -63,6 +63,33 @@ pub struct ActionLog {
     /// The last waiting note of each (repository, object), read back from
     /// the file the first time one is noted.
     waits: Option<BTreeMap<(String, String), Value>>,
+    /// The refusals in a row of each backed-off write (repository, target,
+    /// kind), read back from the file the first time one is asked, and the
+    /// number of this log's entries the file held then.
+    refusals: Option<(BTreeMap<RefusalKey, Refusals>, usize)>,
+}
+
+/// A backed-off write: its repository, its target (`pr#12`) and its kind
+/// (`merge`).
+type RefusalKey = (String, String, String);
+
+/// The input of an entry that names a write the bridge backs off when
+/// GitHub refuses it for good (ASDLC-7FV4): `{"kind", "target", "head"}`.
+pub const BACKOFF: &str = "backoff";
+/// The input of a refused entry of such a write: `{"status", "reason",
+/// "message"}`, `reason` the digest of the normalised message.
+pub const REFUSED: &str = "refused";
+
+/// What the log says of a backed-off write: the refusals in a row of the
+/// same answer at the same head, and when the last one came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusals {
+    pub head: String,
+    pub status: u64,
+    pub reason: String,
+    pub message: String,
+    pub count: u32,
+    pub last: Timestamp,
 }
 
 impl ActionLog {
@@ -123,6 +150,42 @@ impl ActionLog {
         waits.insert(key, inputs.clone());
         self.record(at, repo, object, WAITING, inputs, Outcome::Waiting);
         true
+    }
+
+    /// The refusals in a row of the write `kind` on `target`, the file's
+    /// and this tick's: `None` when its last outcome was not a refusal GitHub
+    /// would repeat (none, or a success since). A log whose file cannot be
+    /// read back remembers only this tick: the log is an audit cache, and
+    /// losing it costs one more try.
+    pub fn refusals(&mut self, repo: &RepoSlug, kind: &str, target: &str) -> Option<Refusals> {
+        let key = (repo.to_string(), target.to_string(), kind.to_string());
+        if self.refusals.is_none() {
+            let entries = self
+                .path
+                .as_deref()
+                .and_then(|p| ActionLog::read(p).ok())
+                .map(|(entries, _)| entries)
+                .unwrap_or_default();
+            let mut map = BTreeMap::new();
+            for e in &entries {
+                if let Some(k) = refusal_key(e) {
+                    let mut state = map.remove(&k);
+                    step(&mut state, e);
+                    if let Some(s) = state {
+                        map.insert(k, s);
+                    }
+                }
+            }
+            self.refusals = Some((map, self.flushed));
+        }
+        let (map, from) = self.refusals.as_ref()?;
+        let mut state = map.get(&key).cloned();
+        for e in &self.entries[*from..] {
+            if refusal_key(e).as_ref() == Some(&key) {
+                step(&mut state, e);
+            }
+        }
+        state
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -249,6 +312,52 @@ fn last_waits(path: Option<&Path>) -> BTreeMap<(String, String), Value> {
         .filter(|e| e.outcome == Outcome::Waiting && e.action == WAITING)
         .map(|e| ((e.repo, e.object), e.inputs))
         .collect()
+}
+
+/// The backed-off write an entry is about, if it is one.
+fn refusal_key(e: &Entry) -> Option<RefusalKey> {
+    let b = e.inputs.get(BACKOFF)?;
+    Some((
+        e.repo.clone(),
+        b["target"].as_str()?.to_string(),
+        b["kind"].as_str()?.to_string(),
+    ))
+}
+
+/// One entry of a backed-off write folded into its refusals in a row: a
+/// refusal GitHub would repeat counts one more when it is the same answer
+/// at the same head, else starts a new row; a success ends the row; any
+/// other failure (a 5xx, a timeout) changes nothing.
+fn step(state: &mut Option<Refusals>, e: &Entry) {
+    match (&e.outcome, e.inputs.get(REFUSED)) {
+        (Outcome::Failed(_), Some(r)) => {
+            let Some(last) = Timestamp::parse(&e.at) else {
+                return;
+            };
+            let head = e.inputs[BACKOFF]["head"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let status = r["status"].as_u64().unwrap_or_default();
+            let reason = r["reason"].as_str().unwrap_or_default().to_string();
+            let count = match state {
+                Some(p) if p.head == head && p.status == status && p.reason == reason => {
+                    p.count + 1
+                }
+                _ => 1,
+            };
+            *state = Some(Refusals {
+                head,
+                status,
+                reason,
+                message: r["message"].as_str().unwrap_or_default().to_string(),
+                count,
+                last,
+            });
+        }
+        (Outcome::Done, _) => *state = None,
+        _ => {}
+    }
 }
 
 /// One line of the human-readable account of a tick (`tick --dry-run`
@@ -391,6 +500,59 @@ mod tests {
         assert!(
             ActionLog::in_memory().note_waiting(at(), &repo(), "pr#7", "h2", "red"),
             "a log without a file remembers nothing"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_refusals_of_a_backed_off_write_are_read_back_across_ticks() {
+        let dir = std::env::temp_dir().join(format!("spl-asdlc-log-r-{}", std::process::id()));
+        let path = dir.join("acme-widget.jsonl");
+        let _ = std::fs::remove_file(&path);
+        let gate = |head: &str| json!({"kind": "merge", "target": "pr#7", "head": head});
+        let refused = |head: &str, reason: &str| json!({BACKOFF: gate(head), REFUSED: {"status": 405, "reason": reason, "message": "no"}});
+        let tick = |entries: Vec<(Value, Outcome)>| {
+            let mut log = ActionLog::at(path.clone());
+            for (inputs, outcome) in entries {
+                log.record(
+                    at(),
+                    &repo(),
+                    "pr#7 ABC-7",
+                    "merge (squash)",
+                    inputs,
+                    outcome,
+                );
+            }
+            let now = log.refusals(&repo(), "merge", "pr#7");
+            log.flush().unwrap();
+            now
+        };
+        let failed = || Outcome::Failed("refused".into());
+        assert_eq!(tick(vec![]), None);
+        assert_eq!(tick(vec![(refused("h1", "a"), failed())]).unwrap().count, 1);
+        let r = tick(vec![(refused("h1", "a"), failed())]).unwrap();
+        assert_eq!((r.count, r.head.as_str(), r.status), (2, "h1", 405));
+        assert_eq!(
+            tick(vec![(json!({BACKOFF: gate("h1")}), failed())])
+                .unwrap()
+                .count,
+            2,
+            "a transient failure changes nothing"
+        );
+        assert_eq!(
+            tick(vec![(refused("h1", "b"), failed())]).unwrap().count,
+            1,
+            "another answer starts a new row"
+        );
+        assert_eq!(tick(vec![(refused("h2", "b"), failed())]).unwrap().count, 1);
+        assert_eq!(
+            tick(vec![(json!({BACKOFF: gate("h2")}), Outcome::Done)]),
+            None,
+            "a success ends the row"
+        );
+        assert_eq!(
+            ActionLog::in_memory().refusals(&repo(), "merge", "pr#7"),
+            None
         );
         let _ = std::fs::remove_dir_all(dir);
     }

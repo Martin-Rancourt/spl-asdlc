@@ -2498,37 +2498,37 @@ fn angle_pr(
         BranchState::Conflicting => return AngleState::InReview,
         BranchState::Behind => {
             // From the release branch only, never from main.
-            t.act(
+            super::backoff::act(
+                t,
                 log,
                 report,
                 &object,
                 "update branch",
                 json!({"base": branch}),
-                || {
-                    t.github
-                        .update_branch(&t.repo, pr.number, &pr.head_sha)
-                        .map_err(|e| e.to_string())
-                },
+                &super::backoff::Gate::pr("update branch", pr),
+                pr,
+                || t.github.update_branch(&t.repo, pr.number, &pr.head_sha),
             );
             return AngleState::InReview;
         }
         BranchState::Current => {}
     }
-    let done = t.act(
+    let done = super::backoff::act(
+        t,
         log,
         report,
         &object,
         "merge (merge commit) into the release branch",
         json!({"head": pr.head_sha, "angle": angle}),
+        &super::backoff::Gate::pr("merge", pr),
+        pr,
         || {
-            t.github
-                .merge_pull(
-                    &t.repo,
-                    pr.number,
-                    &pr.head_sha,
-                    crate::github::MergeMethod::Merge,
-                )
-                .map_err(|e| e.to_string())
+            t.github.merge_pull(
+                &t.repo,
+                pr.number,
+                &pr.head_sha,
+                crate::github::MergeMethod::Merge,
+            )
         },
     );
     if done.is_none() {
@@ -3153,17 +3153,16 @@ fn verdict_pr(
     match review::branch_state(pr) {
         BranchState::Conflicting => return,
         BranchState::Behind => {
-            t.act(
+            super::backoff::act(
+                t,
                 log,
                 report,
                 &object,
                 "update branch",
                 json!({"base": branch}),
-                || {
-                    t.github
-                        .update_branch(&t.repo, pr.number, &pr.head_sha)
-                        .map_err(|e| e.to_string())
-                },
+                &super::backoff::Gate::pr("update branch", pr),
+                pr,
+                || t.github.update_branch(&t.repo, pr.number, &pr.head_sha),
             );
             return;
         }
@@ -3193,21 +3192,22 @@ fn verdict_pr(
         }
         None => {}
     }
-    let done = t.act(
+    let done = super::backoff::act(
+        t,
         log,
         report,
         &object,
         "merge (merge commit) the verdict into the release branch",
         json!({"head": pr.head_sha, "approved_by": approved}),
+        &super::backoff::Gate::pr("merge", pr),
+        pr,
         || {
-            t.github
-                .merge_pull(
-                    &t.repo,
-                    pr.number,
-                    &pr.head_sha,
-                    crate::github::MergeMethod::Merge,
-                )
-                .map_err(|e| e.to_string())
+            t.github.merge_pull(
+                &t.repo,
+                pr.number,
+                &pr.head_sha,
+                crate::github::MergeMethod::Merge,
+            )
         },
     );
     if done.is_some() {

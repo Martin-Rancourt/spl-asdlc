@@ -19,19 +19,22 @@
 //! - Without the permission (GitHub answers 403: the App lacks Checks: write,
 //!   or the bridge writes with a personal token, which cannot create check
 //!   runs), no check is published: the hold comment stays as it is, the
-//!   pass is not failed, and its report says so once.
+//!   pass is not failed, and its report says so once. A 403 no retry
+//!   changes backs the check off for the whole repository (ASDLC-7FV4,
+//!   [`backoff`]): no run is read nor written for an hour, then twice as
+//!   long after each new refusal (at most a day); the report says so.
 //!
 //! [`checks::is_contract_check`]: crate::method::checks::is_contract_check
 
 use serde_json::json;
 
-use crate::action_log::ActionLog;
-use crate::github::{NewCheckRun, PullRequest, ReadError, WriteError};
+use crate::action_log::{ActionLog, Outcome};
+use crate::github::{NewCheckRun, PullRequest, ReadError, Timestamp, WriteError};
 use crate::method::checks;
 use crate::method::contract::{CONTRACT_CHECK, Verdict};
 use crate::tracker::Item;
 
-use super::{Report, Tick};
+use super::{Report, Tick, backoff};
 
 /// Where the ticket contract is defined, in the method's repository at the
 /// version of this bridge.
@@ -160,6 +163,15 @@ pub fn publish(
     if report.notes.iter().any(|n| n.starts_with(DENIED)) {
         return;
     }
+    // GitHub refused it for good: no run is read nor written until the
+    // back-off runs out, for any PR of the repository.
+    let gate = gate();
+    if let Some(h) = backoff::held(t, log, &gate) {
+        let detail = format!("HTTP {}: {}", h.status, h.message);
+        denied(report, None, &detail, Some(&h.until));
+        return;
+    }
+    let object = format!("pr#{} {}", pr.number, ticket.key);
     let seen = if fresh { Seen::Read } else { seen(pr, &run) };
     let existing = match seen {
         Seen::Same => return,
@@ -176,7 +188,15 @@ pub fn publish(
                 detail,
                 ..
             }) => {
-                denied(report, Some(403), &detail);
+                refused(
+                    t,
+                    log,
+                    &object,
+                    "read contract checks",
+                    &pr.head_sha,
+                    &detail,
+                );
+                denied(report, Some(403), &detail, None);
                 return;
             }
             Err(e) => {
@@ -206,29 +226,67 @@ pub fn publish(
     };
     if let Err(e) = &result {
         if e.status == Some(403) {
-            denied(report, e.status, &e.detail);
+            refused(t, log, &object, action, &pr.head_sha, &e.detail);
+            denied(report, e.status, &e.detail, None);
             return;
         }
     }
     t.act(
         log,
         report,
-        &format!("pr#{} {}", pr.number, ticket.key),
+        &object,
         action,
-        json!({"head": pr.head_sha, "conclusion": run.conclusion, "verdict": run.external_id}),
+        backoff::inputs(
+            json!({"head": pr.head_sha, "conclusion": run.conclusion, "verdict": run.external_id}),
+            &gate,
+            None,
+        ),
         || result.map_err(|e| e.to_string()),
     );
 }
 
+/// The back-off of the check: one per repository, whatever the head, since
+/// a missing permission refuses it on every PR.
+fn gate() -> backoff::Gate<'static> {
+    backoff::Gate {
+        kind: "contract check",
+        target: "repository".into(),
+        head: "",
+    }
+}
+
+/// A 403 that no retry changes is kept in the action log, where the next
+/// passes find it and back off; it is no failure of the pass.
+fn refused(t: &Tick, log: &mut ActionLog, object: &str, action: &str, head: &str, detail: &str) {
+    let Some(refusal) = backoff::permanent(Some(403), detail) else {
+        return;
+    };
+    if t.dry_run {
+        return;
+    }
+    log.record(
+        t.now,
+        &t.repo,
+        object,
+        action,
+        backoff::inputs(json!({"head": head}), &gate(), Some(&refusal)),
+        Outcome::Failed(detail.to_string()),
+    );
+}
+
 /// GitHub refused the check: said once in the pass's report, never a
-/// failure; the hold comment carries the verdict alone.
-fn denied(report: &mut Report, status: Option<u16>, detail: &str) {
+/// failure; the hold comment carries the verdict alone. `until`: when the
+/// back-off tries it again.
+fn denied(report: &mut Report, status: Option<u16>, detail: &str, until: Option<&Timestamp>) {
     if report.notes.iter().any(|n| n.starts_with(DENIED)) {
         return;
     }
+    let status = status.map(|s| format!("HTTP {s}: ")).unwrap_or_default();
+    let next = until
+        .map(|u| format!("; tried again after {u}"))
+        .unwrap_or_default();
     report.notes.push(format!(
-        "{DENIED}: GitHub refused it (HTTP {}: {detail}); the GitHub App needs Checks: read and write. \
-         The bridge's comments still say why a PR is held",
-        status.map(|s| s.to_string()).unwrap_or_default()
+        "{DENIED}: GitHub refused it ({status}{detail}); the GitHub App needs Checks: read and write. \
+         The bridge's comments still say why a PR is held{next}"
     ));
 }
