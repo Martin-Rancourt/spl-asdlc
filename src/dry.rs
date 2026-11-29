@@ -8,7 +8,9 @@ use std::cell::RefCell;
 use crate::github::{self, GitHub, Read, Release, RepoSlug, Timestamp, Write};
 use crate::method::vocabulary::{ItemState, Status};
 use crate::notify::Signal;
-use crate::tracker::{Comment, Item, NewItem, RelationKind, Relations, TResult, Tracker, User};
+use crate::tracker::{
+    Comment, Item, NewItem, PrReviews, PrStatus, RelationKind, Relations, TResult, Tracker, User,
+};
 
 /// The writes a dry run would have made, in order.
 #[derive(Debug, Default)]
@@ -537,6 +539,31 @@ impl Tracker for DryTracker<'_> {
             .push(format!("tracker: unlink {key} from {pr_url}"));
         Ok(())
     }
+    // The GitHub sync's reads and writes (`sync --dry-run`).
+    fn holds_pr_status(&self) -> bool {
+        self.inner.holds_pr_status()
+    }
+    fn pr_status(&self, key: &str, pr_url: &str) -> TResult<Option<PrStatus>> {
+        self.inner.pr_status(key, pr_url)
+    }
+    fn record_pr_status(&self, key: &str, pr_url: &str, status: &PrStatus) -> TResult<()> {
+        self.intents
+            .push(format!("tracker: {key} records {pr_url} as {status}"));
+        Ok(())
+    }
+    fn holds_pr_reviews(&self) -> bool {
+        self.inner.holds_pr_reviews()
+    }
+    fn pr_reviews(&self, key: &str, pr_url: &str) -> TResult<Option<PrReviews>> {
+        self.inner.pr_reviews(key, pr_url)
+    }
+    fn record_pr_reviews(&self, key: &str, pr_url: &str, reviews: &PrReviews) -> TResult<()> {
+        self.intents.push(format!(
+            "tracker: {key} mirrors the reviews of {pr_url}: {}",
+            reviews.code()
+        ));
+        Ok(())
+    }
     fn holds_decisions(&self) -> bool {
         self.inner.holds_decisions()
     }
@@ -656,6 +683,37 @@ mod tests {
                 "tracker: archive ABC-1",
                 "github acme/widget: merge #7 at abc (squash)",
             ]
+        );
+    }
+
+    /// `sync --dry-run` (ASDLC-9TXU): the sync reads the PR statuses the
+    /// tracker holds, and the statuses it would record are intents.
+    #[test]
+    fn a_dry_sync_reads_the_pr_statuses_and_records_none() {
+        let t = FakeTracker::default();
+        t.seed("ABC-1", "t", "d", Status::InReview, &[]);
+        let url = "https://github.com/acme/widget/pull/7";
+        t.link("ABC-1", url);
+        t.record_pr_status("ABC-1", url, &PrStatus::Draft).unwrap();
+        let before = t.writes().len();
+        let intents = Intents::default();
+        let dry = DryTracker {
+            inner: &t,
+            intents: &intents,
+        };
+        assert!(dry.holds_pr_status(), "the real capability");
+        assert_eq!(dry.holds_pr_reviews(), t.holds_pr_reviews());
+        assert_eq!(dry.pr_status("ABC-1", url).unwrap(), Some(PrStatus::Draft));
+        dry.record_pr_status("ABC-1", url, &PrStatus::Merged)
+            .unwrap();
+        assert_eq!(t.writes().len(), before, "the real tracker saw no write");
+        assert_eq!(t.pr_status("ABC-1", url).unwrap(), Some(PrStatus::Draft));
+        assert_eq!(
+            intents.lines(),
+            vec![format!(
+                "tracker: ABC-1 records {url} as {}",
+                PrStatus::Merged
+            )]
         );
     }
 

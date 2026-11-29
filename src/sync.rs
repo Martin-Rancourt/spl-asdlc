@@ -70,6 +70,7 @@ pub fn pass_from_repository(host: &RepositoryHost, github: &dyn GitHub) -> PassO
         host.log_path.clone(),
         host.env,
         &Instant::now,
+        Remember::Yes,
     )
 }
 
@@ -98,6 +99,22 @@ pub fn pass_with(host: &Host, config: &Config, github: &dyn GitHub) -> PassOutco
     pass_with_clock(host, config, github, &Instant::now)
 }
 
+/// [`pass_with`] for `sync --dry-run`, with the command line's dry clients:
+/// it reads its memory beside `host.log_path` but never writes it, and
+/// takes no lock, as a dry tick.
+pub(crate) fn dry_pass_with(host: &Host, config: &Config, github: &dyn GitHub) -> PassOutcome {
+    run(
+        config,
+        host.tracker,
+        github,
+        host.budget,
+        host.log_path.clone(),
+        host.env,
+        &Instant::now,
+        Remember::No,
+    )
+}
+
 /// [`pass_with`] reading the time from `now`: the tests give it a clock the
 /// fake GitHub advances, so a time budget never depends on the runner's
 /// speed (ASDLC-HVUN).
@@ -115,7 +132,16 @@ pub(crate) fn pass_with_clock(
         host.log_path.clone(),
         host.env,
         now,
+        Remember::Yes,
     )
+}
+
+/// Whether a pass writes its memory and takes its lock: a dry run does
+/// neither.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Remember {
+    Yes,
+    No,
 }
 
 /// The memory of the sync between its passes.
@@ -181,6 +207,7 @@ struct Tally {
     failures: Vec<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     config: &Config,
     tracker: &dyn Tracker,
@@ -189,6 +216,7 @@ fn run(
     log_path: Option<PathBuf>,
     env: &dyn Fn(&str) -> Option<String>,
     now: &dyn Fn() -> Instant,
+    remember: Remember,
 ) -> PassOutcome {
     let started = now();
     let deadline = budget.map(|b| started + b);
@@ -198,7 +226,9 @@ fn run(
     let log = log_path.or_else(|| ActionLog::default_path(&repo, env));
     let path = log.as_deref().map(memory_path);
     // One sync at a time per repository; its own lock, apart from the tick's.
-    let _lock = match &path {
+    // A dry run writes nothing: no lock, no memory (it is read, below).
+    let writable = path.clone().filter(|_| remember == Remember::Yes);
+    let _lock = match &writable {
         Some(p) => {
             let lock_path = TickLock::beside(p);
             match TickLock::try_acquire(&lock_path) {
@@ -328,7 +358,7 @@ fn run(
             }
             memory.handled_at_since.insert(row.number);
             checkpointed += 1;
-            if let Some(p) = &path {
+            if let Some(p) = &writable {
                 if let Err(e) = save(p, &memory) {
                     tally.failures.push(format!(
                         "the checkpoint after PR #{} could not be written: {e}",
@@ -423,7 +453,7 @@ fn run(
         message.push_str(&format!(", {} review mirror(s) recorded", tally.reviews));
     }
     let mut saved = true;
-    if let (Some(p), true) = (&path, memory != before) {
+    if let (Some(p), true) = (&writable, memory != before) {
         if let Err(e) = save(p, &memory) {
             message.push_str(&format!(
                 "; its memory {} could not be written: {e}",

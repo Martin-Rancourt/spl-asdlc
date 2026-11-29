@@ -43,8 +43,8 @@ mod patch_cycle;
 /// (ASDLC-DF2Q).
 mod lighter_pass_verdict;
 
-const BRANCH: &str = "release/2026-10-05-14-03-utc";
-const CAND: &str = "acme-v1.2.0-rc.1";
+pub(crate) const BRANCH: &str = "release/2026-10-05-14-03-utc";
+pub(crate) const CAND: &str = "acme-v1.2.0-rc.1";
 const LABEL: &str = "release/acme-v1.2.0";
 
 fn repo() -> RepoSlug {
@@ -159,6 +159,79 @@ fn legacy_report_json(angle: &str, findings: &[(&str, &str)]) -> String {
     )
 }
 
+/// GitHub just after a cut: the release branch and the first candidate
+/// `CAND`, one PR merged in its range, its gate green, no publication yet
+/// (also the command line's tests through the runner's socket, ASDLC-9TXU).
+pub(crate) fn just_cut() -> FakeGitHub {
+    let github = FakeGitHub::new();
+    github.pin_method(&repo(), METHOD_REF);
+    {
+        let mut s = github.state.borrow_mut();
+        s.identity = Some(Identity::App {
+            slug: "spl-asdlc".into(),
+            app_id: "1".into(),
+        });
+        s.default_branch.insert(repo(), "main".into());
+        s.tags
+            .insert(repo(), vec![tag("acme-v1.1.0", "r0"), tag(CAND, "c1")]);
+        s.branches.insert(repo(), vec![tag(BRANCH, "c1")]);
+        s.commits.insert(
+            (repo(), "c1".into()),
+            Ok(Commit {
+                sha: "c1".into(),
+                message: "chore: candidate".into(),
+                committer_date: Timestamp::parse("2026-10-05T11:30:00Z"),
+                parents: vec![],
+            }),
+        );
+        s.compares.insert(
+            (repo(), "c1".into(), BRANCH.into()),
+            cmp(CompareStatus::Identical, &[], &[]),
+        );
+        s.compares.insert(
+            (repo(), "acme-v1.1.0".into(), "c1".into()),
+            cmp(CompareStatus::Ahead, &["m1"], &["src/a.rs"]),
+        );
+        s.commit_pulls.insert(
+            (repo(), "m1".into()),
+            Ok(vec![CommitPull {
+                number: 5,
+                url: "https://github.com/example-org/acme/pull/5".into(),
+                title: "feat: five".into(),
+                merge_commit_sha: Some("m1".into()),
+                base_ref: "main".into(),
+                head_ref: "feat/five".into(),
+                ..CommitPull::default()
+            }]),
+        );
+        s.runs.insert(
+            (repo(), "release-gate.yml".into()),
+            Ok(vec![gate_run(1, CAND, "c1", Some("success"))]),
+        );
+        // No publication has run yet.
+        s.runs
+            .insert((repo(), "release-publish.yml".into()), Ok(Vec::new()));
+        s.artifacts.insert(
+            (repo(), 1),
+            Ok(vec![evidence(&gate::evidence_artifact("c1"))]),
+        );
+        s.open_pulls.insert(repo(), Ok(Vec::new()));
+        s.merged_pulls.insert(repo(), Ok(Vec::new()));
+        s.required_checks.insert(
+            (repo(), BRANCH.into()),
+            Ok(RequiredChecks {
+                contexts: ["required-check".to_string()].into(),
+                strict: false,
+            }),
+        );
+        for sha in ["c1", "c2", "c3"] {
+            s.files
+                .insert((repo(), sha.into(), "CHANGELOG.md".into()), Ok(changelog()));
+        }
+    }
+    github
+}
+
 struct World {
     config: Config,
     github: FakeGitHub,
@@ -170,72 +243,7 @@ impl World {
     /// A cut just happened: the release branch and the first candidate,
     /// one shipped ticket in the range, the gate green.
     fn new() -> World {
-        let github = FakeGitHub::new();
-        github.pin_method(&repo(), METHOD_REF);
-        {
-            let mut s = github.state.borrow_mut();
-            s.identity = Some(Identity::App {
-                slug: "spl-asdlc".into(),
-                app_id: "1".into(),
-            });
-            s.default_branch.insert(repo(), "main".into());
-            s.tags
-                .insert(repo(), vec![tag("acme-v1.1.0", "r0"), tag(CAND, "c1")]);
-            s.branches.insert(repo(), vec![tag(BRANCH, "c1")]);
-            s.commits.insert(
-                (repo(), "c1".into()),
-                Ok(Commit {
-                    sha: "c1".into(),
-                    message: "chore: candidate".into(),
-                    committer_date: Timestamp::parse("2026-10-05T11:30:00Z"),
-                    parents: vec![],
-                }),
-            );
-            s.compares.insert(
-                (repo(), "c1".into(), BRANCH.into()),
-                cmp(CompareStatus::Identical, &[], &[]),
-            );
-            s.compares.insert(
-                (repo(), "acme-v1.1.0".into(), "c1".into()),
-                cmp(CompareStatus::Ahead, &["m1"], &["src/a.rs"]),
-            );
-            s.commit_pulls.insert(
-                (repo(), "m1".into()),
-                Ok(vec![CommitPull {
-                    number: 5,
-                    url: "https://github.com/example-org/acme/pull/5".into(),
-                    title: "feat: five".into(),
-                    merge_commit_sha: Some("m1".into()),
-                    base_ref: "main".into(),
-                    head_ref: "feat/five".into(),
-                    ..CommitPull::default()
-                }]),
-            );
-            s.runs.insert(
-                (repo(), "release-gate.yml".into()),
-                Ok(vec![gate_run(1, CAND, "c1", Some("success"))]),
-            );
-            // No publication has run yet.
-            s.runs
-                .insert((repo(), "release-publish.yml".into()), Ok(Vec::new()));
-            s.artifacts.insert(
-                (repo(), 1),
-                Ok(vec![evidence(&gate::evidence_artifact("c1"))]),
-            );
-            s.open_pulls.insert(repo(), Ok(Vec::new()));
-            s.merged_pulls.insert(repo(), Ok(Vec::new()));
-            s.required_checks.insert(
-                (repo(), BRANCH.into()),
-                Ok(RequiredChecks {
-                    contexts: ["required-check".to_string()].into(),
-                    strict: false,
-                }),
-            );
-            for sha in ["c1", "c2", "c3"] {
-                s.files
-                    .insert((repo(), sha.into(), "CHANGELOG.md".into()), Ok(changelog()));
-            }
-        }
+        let github = just_cut();
         let tracker = FakeTracker::new("ABC");
         tracker.seed_angle_labels(&config());
         tracker.seed(

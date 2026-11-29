@@ -223,8 +223,26 @@ fn install(
     Ok(())
 }
 
-/// Supervise short-lived ticks, checking updates before each pass. The
-/// supervisor itself remains tiny; all bridge work runs in the installed image.
+/// The commands of one pass after the update, in order, each run by the
+/// installed executable over every listed configuration: the bridge's tick,
+/// then the GitHub → tracker sync. One that fails costs the next nothing.
+fn passes(config: &RunnerConfig) -> Vec<Vec<std::ffi::OsString>> {
+    ["tick", "sync"]
+        .into_iter()
+        .map(|verb| {
+            let mut args = vec![verb.into()];
+            for file in &config.files {
+                args.push("--file".into());
+                args.push(file.into());
+            }
+            args
+        })
+        .collect()
+}
+
+/// Supervise short-lived ticks and syncs, checking updates before each
+/// pass. The supervisor itself remains tiny; all bridge work runs in the
+/// installed image.
 pub fn runner(file: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     loop {
@@ -238,14 +256,14 @@ pub fn runner(file: &Path) -> Result<(), String> {
         if !result.success() {
             eprintln!("update failed; keeping installed binary");
         }
-        let mut tick = Command::new(&exe);
-        tick.arg("tick");
-        for file in &config.files {
-            tick.arg("--file").arg(file);
-        }
-        let status = tick.status().map_err(|e| e.to_string())?;
-        if !status.success() {
-            eprintln!("tick exited with {status}");
+        for args in passes(&config) {
+            let status = Command::new(&exe)
+                .args(&args)
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                eprintln!("{} exited with {status}", args[0].to_string_lossy());
+            }
         }
         std::thread::sleep(std::time::Duration::from_secs(config.interval_seconds));
     }
@@ -328,6 +346,31 @@ mod tests {
         let c: RunnerConfig = toml::from_str("major = 2\nfiles = ['config.toml']").unwrap();
         assert_eq!(c.major, 2);
         assert_eq!(c.interval_seconds, 300);
+    }
+
+    /// ASDLC-9TXU: each pass runs the tick, then the GitHub sync, over every
+    /// listed configuration.
+    #[test]
+    fn a_pass_runs_the_tick_then_the_sync_over_every_file() {
+        let c: RunnerConfig =
+            toml::from_str("major = 1\nfiles = ['a/config.toml', 'b/config.toml']").unwrap();
+        let passes: Vec<Vec<String>> = passes(&c)
+            .iter()
+            .map(|a| a.iter().map(|s| s.to_string_lossy().into_owned()).collect())
+            .collect();
+        let files = ["--file", "a/config.toml", "--file", "b/config.toml"];
+        let with = |verb: &str| {
+            std::iter::once(verb)
+                .chain(files)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(passes, vec![with("tick"), with("sync")]);
+        // Both are commands of the program, with the files as `tick` takes them.
+        for args in &passes {
+            let argv = std::iter::once("spl-asdlc").chain(args.iter().map(String::as_str));
+            crate::cli::parses(argv).unwrap();
+        }
     }
 
     #[test]
