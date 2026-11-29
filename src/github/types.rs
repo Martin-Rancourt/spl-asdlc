@@ -457,8 +457,9 @@ pub struct RequiredChecks {
 }
 
 /// A ruleset that applies to a repository (its own or an organisation's),
-/// as GitHub returns it by id. Its bypass list is not read: an App's token
-/// sees it empty without admin rights.
+/// as GitHub returns it by id. Its bypass list is read as far as the token
+/// may: an App's token sees it empty without admin rights, but GitHub tells
+/// that token whether it may bypass the ruleset (`current_user_can_bypass`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ruleset {
     pub id: u64,
@@ -476,6 +477,24 @@ pub struct Ruleset {
     pub rules: BTreeSet<String>,
     /// The contexts its `required_status_checks` rules require.
     pub required_checks: BTreeSet<String>,
+    /// `current_user_can_bypass`: whether the identity that read the ruleset
+    /// may bypass it (`always`, `pull_requests_only`, `exempt`, `never`);
+    /// `None` when GitHub did not say.
+    pub current_user_can_bypass: Option<String>,
+    /// `bypass_actors`, empty when the token may not read them.
+    pub bypass_actors: Vec<BypassActor>,
+}
+
+/// One entry of a ruleset's bypass list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BypassActor {
+    /// `Integration` (a GitHub App), `RepositoryRole`, `Team`,
+    /// `OrganizationAdmin` or `DeployKey`.
+    pub actor_type: String,
+    /// The App's id for an `Integration`; `None` when GitHub gives none.
+    pub actor_id: Option<u64>,
+    /// `always`, `pull_request` or `exempt`.
+    pub bypass_mode: String,
 }
 
 impl Ruleset {

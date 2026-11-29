@@ -165,7 +165,7 @@ fn each_ruleset_is_read_by_id_with_its_conditions_and_rules() {
         "GET",
         &url("/repos/example-org/acme/rulesets/12?"),
         200,
-        r#"{"id":12,"name":"tags","target":"tag","enforcement":"evaluate","conditions":{"ref_name":{"include":["refs/tags/*-rc.*"],"exclude":["refs/tags/v1"]}},"rules":[{"type":"update"},{"type":"deletion"}]}"#,
+        r#"{"id":12,"name":"tags","target":"tag","enforcement":"evaluate","conditions":{"ref_name":{"include":["refs/tags/*-rc.*"],"exclude":["refs/tags/v1"]}},"rules":[{"type":"update"},{"type":"deletion"}],"current_user_can_bypass":"always","bypass_actors":[{"actor_id":7,"actor_type":"Integration","bypass_mode":"always"},{"actor_id":null,"actor_type":"OrganizationAdmin","bypass_mode":"always"},{"actor_type":"Team"}]}"#,
     );
     let r = gh.rulesets(&repo()).unwrap();
     assert_eq!(r.len(), 2);
@@ -183,6 +183,26 @@ fn each_ruleset_is_read_by_id_with_its_conditions_and_rules() {
     assert!(!r[1].is_active());
     assert_eq!(r[1].exclude, vec!["refs/tags/v1"]);
     assert!(r[1].rules.contains("update") && r[1].rules.contains("deletion"));
+    // The bypass, as far as the token reads it: none said on the first, the
+    // reader's own and the whole entries of the list on the second.
+    assert_eq!(r[0].current_user_can_bypass, None);
+    assert!(r[0].bypass_actors.is_empty());
+    assert_eq!(r[1].current_user_can_bypass.as_deref(), Some("always"));
+    assert_eq!(
+        r[1].bypass_actors,
+        vec![
+            BypassActor {
+                actor_type: "Integration".into(),
+                actor_id: Some(7),
+                bypass_mode: "always".into(),
+            },
+            BypassActor {
+                actor_type: "OrganizationAdmin".into(),
+                actor_id: None,
+                bypass_mode: "always".into(),
+            },
+        ]
+    );
 }
 
 #[test]
