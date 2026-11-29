@@ -783,6 +783,18 @@ fn one(
             return None;
         }
         BranchState::Behind if must_be_current => {
+            // A branch update GitHub refused for good waits with why first.
+            super::backoff::act(
+                t,
+                log,
+                report,
+                &object,
+                "update branch",
+                json!({"head": pr.head_sha, "base": pr.base_ref}),
+                &super::backoff::Gate::pr("update branch", &pr),
+                &pr,
+                || t.github.update_branch(&t.repo, pr.number, &pr.head_sha),
+            );
             t.wait(
                 report,
                 &pr,
@@ -790,18 +802,6 @@ fn one(
                     "it is behind {}, which it must be up to date with: its branch is updated",
                     pr.base_ref
                 ),
-            );
-            t.act(
-                log,
-                report,
-                &object,
-                "update branch",
-                json!({"head": pr.head_sha, "base": pr.base_ref}),
-                || {
-                    t.github
-                        .update_branch(&t.repo, pr.number, &pr.head_sha)
-                        .map_err(|e| e.to_string())
-                },
             );
             return None;
         }
@@ -1325,7 +1325,8 @@ pub fn merge(
             return false;
         }
     }
-    let merged = t.act(log, report, &object, &action, inputs, || {
+    let gate = super::backoff::Gate::pr("merge", pr);
+    let merged = super::backoff::act(t, log, report, &object, &action, inputs, &gate, pr, || {
         match t
             .github
             .merge_pull(&t.repo, pr.number, &pr.head_sha, method)
@@ -1334,7 +1335,7 @@ pub fn merge(
             // The answer may be lost, not the merge: GitHub says what happened.
             Err(e) => match t.github.pull(&t.repo, pr.number) {
                 Ok(p) if p.state == PrState::Merged => Ok(p.merge_commit_sha.unwrap_or_default()),
-                _ => Err(e.to_string()),
+                _ => Err(e),
             },
         }
     });
@@ -2684,17 +2685,16 @@ fn refresh_or_return(
         return;
     }
     let object = format!("pr#{}", pr.number);
-    if t.act(
+    if super::backoff::act(
+        t,
         log,
         report,
         &object,
         "refresh failed CI",
         json!({"head": pr.head_sha, "base": base}),
-        || {
-            t.github
-                .update_branch(&t.repo, pr.number, &pr.head_sha)
-                .map_err(|e| e.to_string())
-        },
+        &super::backoff::Gate::pr("update branch", pr),
+        pr,
+        || t.github.update_branch(&t.repo, pr.number, &pr.head_sha),
     )
     .is_some()
     {
