@@ -1,0 +1,16 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v1.19.0-rc.2",
+  "item": "ASDLC-WFPP",
+  "verdict": "go",
+  "between_angles": "Security is the only configured release angle at the candidate, so no second angle could assume ownership of a concern. I cross-checked its report against the complete v1.19.0-rc.1..v1.19.0-rc.2 delta: only the prior candidate's QA records and the unified CHANGELOG note changed, while source, workflows, actions, scripts, dependencies, configuration and release mechanics remained byte-identical. I also checked the boundary between the publish workflow's guarded moving-tag update and other holders of repository contents write access, where security-1 sits, and confirmed that the report revisited the two accepted non-blocking rc.1 findings without duplicating their tickets. CI, build and packaging remain the release gate's responsibility. No configured angle is missing and no additional unowned gap was found.",
+  "findings": [
+    {
+      "angle": "security",
+      "id": "security-1",
+      "decision": "accepted",
+      "blocking": false,
+      "reason": "The moving major and minor tags are outside the tag ruleset, so a holder of repository contents write access can move or delete the references followed by downstream workflow callers; the finding is real and its summary, anchor and evidence are sufficiently faithful for a follow-up ticket. Exploitation requires a leaked or misused write-capable credential, and the publication workflow itself refuses backward moves, so this is a material supply-chain hardening gap rather than a reason to hold this candidate."
+    }
+  ]
+}
