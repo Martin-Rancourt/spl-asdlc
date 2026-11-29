@@ -1,0 +1,8 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v1.18.0-rc.3",
+  "item": "ASDLC-U2B7",
+  "verdict": "go",
+  "between_angles": "The candidate config has one QA angle, security. I cross-checked its report against the complete v1.18.0-rc.2..v1.18.0-rc.3 delta: the release-cut scratch handling, portable path calculation, macOS and Windows PR test coverage, Unix-only socket-test guard, and their workflow tests are all covered, while runtime code, dependencies, actions, configuration, and publication behavior are otherwise unchanged. I also checked that the report explicitly carried forward the four accepted non-blocking rc.1 findings without duplicating their tickets. No second angle assumed ownership, no configured angle was missing, and no concern fell between angle coverage and the candidate delta.",
+  "findings": []
+}
