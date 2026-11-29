@@ -12,11 +12,21 @@ name: Binaries
 # so that a target whose build or tests fail makes the candidate's gate red
 # before its GO; then by release-publish.yml once the release is published,
 # to attach the archives. A dispatch rebuilds an existing tag. No tag push
-# trigger: the release tag would start a second, duplicate build. The one
-# write, `contents: write` to attach to the release, is the `release` job's,
-# which runs only when `attach` is true; the caller's job grants it, as a
-# called job holds at most its caller's permissions, and GitHub checks that
-# grant before it starts the run, whether the job then runs or not.
+# trigger: the release tag would start a second, duplicate build. The
+# writes, `contents: write` to attach to the release and `id-token: write`
+# with `attestations: write` to attest the archives, are the `release`
+# job's, which runs only when `attach` is true; the caller's job grants
+# them, as a called job holds at most its caller's permissions, and GitHub
+# checks that grant before it starts the run, whether the job then runs or
+# not.
+#
+# The attestation (ASDLC-9FEC): `spl-asdlc update` and the runner install a
+# release only when its archive has a build provenance attestation whose
+# builder is this workflow at the release's own tag, `binaries.yml@refs/tags/
+# v<X.Y.Z>`, as release-publish.yml calls it on the release. A dispatch
+# that rebuilds a release must therefore run on its tag (`gh workflow run
+# binaries.yml --ref v<X.Y.Z> -f tag=v<X.Y.Z>`): run on a branch, its
+# attestation names the branch and the updaters refuse the archive.
 
 on:
   workflow_call:
@@ -119,6 +129,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       TAG: ${{ inputs.tag }}
       GH_TOKEN: ${{ github.token }}
@@ -127,6 +139,13 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # The build provenance of each archive, signed with this run's OIDC
+      # identity and stored in this repository's attestations, before any
+      # is attached: the updaters refuse an archive without it.
+      - name: Attest the archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/spl-asdlc-*
       - name: Checksums
         working-directory: dist
         run: sha256sum * > SHA256SUMS

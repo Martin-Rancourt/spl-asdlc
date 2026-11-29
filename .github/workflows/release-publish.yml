@@ -18,8 +18,9 @@ name: release-publish
 # resumes a publication or, with `replay` on the release branch, merges the
 # branch back only.
 #
-# Writes: binaries.yml's, which attaches the archives (this caller grants
-# `contents: write`, and binaries.yml keeps it to that one job), the minor
+# Writes: binaries.yml's, which attests the archives and attaches them (this
+# caller grants `contents: write`, `id-token: write` and `attestations:
+# write`, and binaries.yml keeps them to that one job), the minor
 # tag's, the crate's, with the crates.io token of the `crates-io`
 # environment, and the merge back's, with the App token. The major tag `v<X>`
 # is never moved here: it stays the owner's gesture
@@ -69,10 +70,16 @@ jobs:
       # have been published by this App or by a person; any other bot is no GO.
       go-publisher-login: ${{ vars.SPL_ASDLC_APP_SLUG }}
 
+  # The updaters install a release only when its archives are attested by
+  # binaries.yml at the release tag (ASDLC-9FEC). A resume dispatched on a
+  # branch attests that branch's binaries.yml, which they refuse: rebuild
+  # such a release with a dispatch of binaries.yml on its tag.
   binaries:
     needs: verify
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/binaries.yml
     with:
       tag: ${{ github.event.release.tag_name || inputs.release-tag }}
