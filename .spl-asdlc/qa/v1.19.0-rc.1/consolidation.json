@@ -1,0 +1,23 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v1.19.0-rc.1",
+  "item": "ASDLC-H53W",
+  "verdict": "go",
+  "between_angles": "Security is the only configured release angle at the candidate, so no second angle could assume ownership of a concern. I cross-checked its report against the complete v1.18.0..v1.19.0-rc.1 delta: feature-flag guards, patch carry and release mapping, merge-back handling, release-note ticket handling, tracker boundaries, workflows and dependencies are covered; CI, build and packaging remain the release gate's responsibility. I also checked the boundary between human tracker gestures and bridge-owned release state, which is where security-1 sits, and between reviewed Git history and privileged patch dispatch, which is where security-2 sits. Both concerns are owned and faithfully documented by the security report; no configured angle is missing and no additional unowned gap was found.",
+  "findings": [
+    {
+      "angle": "security",
+      "id": "security-1",
+      "decision": "accepted",
+      "blocking": false,
+      "reason": "The marker-only recognition can misclassify a person-created blocker and bypass the intended merged-PR proof, so the finding is real and its report is sufficiently faithful for a follow-up ticket. Exploitation already requires tracker write access plus an overt edit and status move on the blocker, capabilities that can directly alter the same hold; this is a hardening and audit-integrity gap, not a reason to hold this candidate."
+    },
+    {
+      "angle": "security",
+      "id": "security-2",
+      "decision": "accepted",
+      "blocking": false,
+      "reason": "Git author and committer identity is forgeable, so the carry check does not prove that the App created the commit and the proposed verification check is warranted. Exploitation also requires a reviewed commit to reach main and a privileged patch dispatcher to select its SHA; it does not introduce unreviewed content by itself, so it is non-blocking for this candidate."
+    }
+  ]
+}
