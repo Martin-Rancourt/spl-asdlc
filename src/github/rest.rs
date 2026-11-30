@@ -462,7 +462,16 @@ fn message_of(response: &HttpResponse) -> String {
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| String::from_utf8_lossy(&response.body).to_string());
-    clip(&format!("HTTP {}: {message}", response.status))
+    // GitHub's top-level message is often only "Validation Failed". The
+    // useful part (the refused resource, field and code) is in `errors` and
+    // must survive into the action log.
+    let errors = parsed
+        .as_ref()
+        .and_then(|v| v.get("errors"))
+        .filter(|v| !v.is_null())
+        .map(|v| format!("; errors: {v}"))
+        .unwrap_or_default();
+    clip(&format!("HTTP {}: {message}{errors}", response.status))
 }
 
 fn classify_read(what: &str, response: HttpResponse) -> Read<(Value, HttpResponse)> {

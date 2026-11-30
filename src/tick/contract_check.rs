@@ -29,7 +29,7 @@
 use serde_json::json;
 
 use crate::action_log::{ActionLog, Outcome};
-use crate::github::{NewCheckRun, PullRequest, ReadError, Timestamp, WriteError};
+use crate::github::{NewCheckRun, PrState, PullRequest, ReadError, Timestamp, WriteError};
 use crate::method::checks;
 use crate::method::contract::{CONTRACT_CHECK, Verdict};
 use crate::tracker::Item;
@@ -165,6 +165,12 @@ pub fn publish(
     verdict: &Verdict,
     fresh: bool,
 ) {
+    // Closed and merged PRs are terminal history. Their head may still be
+    // reachable, but publishing a new check there is both misleading and
+    // racy with the close/merge event that made this tick read the PR.
+    if pr.state != PrState::Open {
+        return;
+    }
     let Some(run) = output(ticket, &pr.head_sha, verdict) else {
         return;
     };

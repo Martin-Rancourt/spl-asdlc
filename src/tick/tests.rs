@@ -5376,6 +5376,38 @@ fn a_new_head_commit_gets_the_contract_check_again() {
     );
 }
 
+/// A terminal PR is history: the bridge must not create a check after the
+/// close/merge event raced with the tick that first saw its head.
+#[test]
+fn a_closed_or_merged_pr_gets_no_contract_check() {
+    for state in [PrState::Closed, PrState::Merged] {
+        let w = World::new();
+        let mut pr = green(pull_request(7));
+        w.ticket("ABC-7", Status::InProgress, &pr);
+        pr.state = state;
+        let mut github = w.github.state.borrow_mut();
+        github.open_pulls.insert(repo(), Ok(Vec::new()));
+        match state {
+            PrState::Closed => {
+                github.closed_pulls.insert(repo(), Ok(vec![pr]));
+            }
+            PrState::Merged => {
+                github.merged_pulls.insert(repo(), Ok(vec![pr]));
+            }
+            PrState::Open => unreachable!(),
+        }
+        drop(github);
+
+        let (report, _) = w.tick(false);
+        assert!(report.ok(), "{state:?}: {report:?}");
+        assert!(
+            w.github.check_run_writes().is_empty(),
+            "{state:?}: {:?}",
+            w.github.check_run_writes()
+        );
+    }
+}
+
 /// Rule M6TQ: the check informs, it never gates alone. A red contract check
 /// left on a head whose ticket is complete holds nothing: the bridge reads
 /// the contract itself, and turns the check green.
