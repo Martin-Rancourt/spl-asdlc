@@ -1359,3 +1359,35 @@ fn the_livela_runner_socket_is_a_host_key_of_the_overlay() {
     );
     assert_eq!(Config::parse(MINIMAL).unwrap().tracker.socket, None);
 }
+
+#[test]
+fn coordinator_participant_map_is_validated_and_can_live_in_the_overlay() {
+    let mapping = "coordinator_assignees = { 'coordinator-login' = 'reviewer-handle' }\n";
+    let repository = MINIMAL.replace("[review]\n", &format!("[review]\n{mapping}"));
+    let c = Config::parse(&repository).unwrap();
+    assert_eq!(
+        c.review.coordinator_assignees["coordinator-login"],
+        "reviewer-handle"
+    );
+    let overlay = OVERLAY.replace("[review]\n", &format!("[review]\n{mapping}"));
+    let c = merged(NEUTRAL, &overlay).unwrap();
+    assert_eq!(
+        c.review.coordinator_assignees["coordinator-login"],
+        "reviewer-handle"
+    );
+    assert!(
+        merged(&repository, &overlay).is_err(),
+        "a key set in both files is refused"
+    );
+    for invalid in [
+        "coordinator_assignees = { outsider = 'reviewer-handle' }",
+        "coordinator_assignees = { 'coordinator-login' = '' }",
+        "coordinator_assignees = { 'coordinator-login' = 'one', 'COORDINATOR-LOGIN' = 'two' }",
+    ] {
+        assert!(
+            errors(&MINIMAL.replace("[review]\n", &format!("[review]\n{invalid}\n")))
+                .iter()
+                .any(|e| e.contains("review.coordinator_assignees"))
+        );
+    }
+}

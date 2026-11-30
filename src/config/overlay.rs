@@ -42,7 +42,12 @@ pub const INSTANCE_KEYS: [(&str, &[&str]); 5] = [
     ),
     (
         "review",
-        &["coordinators", "coordinator_assignee", "human_reviewer"],
+        &[
+            "coordinators",
+            "coordinator_assignee",
+            "coordinator_assignees",
+            "human_reviewer",
+        ],
     ),
 ];
 
@@ -190,6 +195,12 @@ pub(super) fn merge(
             "review",
             "coordinator_assignee",
             r.coordinator_assignee.map(Value::from),
+        );
+        m.put(
+            "review",
+            "coordinator_assignees",
+            r.coordinator_assignees
+                .map(|m| Value::Table(m.into_iter().map(|(k, v)| (k, Value::String(v))).collect())),
         );
         m.put(
             "review",

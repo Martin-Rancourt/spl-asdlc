@@ -122,6 +122,7 @@ pub(super) struct RawReview {
     pub human_approval: Option<String>,
     pub coordinators: Option<Vec<String>>,
     pub coordinator_assignee: Option<String>,
+    pub coordinator_assignees: Option<std::collections::BTreeMap<String, String>>,
     pub human_reviewer: Option<String>,
     pub ticketless_authors: Option<Vec<String>>,
     /// `None` when the file says nothing (refused: no PR review is an
@@ -209,6 +210,7 @@ pub(super) struct RawOverlayRelease {
 pub(super) struct RawOverlayReview {
     pub coordinators: Option<Vec<String>>,
     pub coordinator_assignee: Option<String>,
+    pub coordinator_assignees: Option<std::collections::BTreeMap<String, String>>,
     pub human_reviewer: Option<String>,
     #[serde(default)]
     pub angles: Vec<RawOverlayAngle>,

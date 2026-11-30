@@ -117,6 +117,7 @@ fn checks(
             instance.map_or("none", |i| i.label.as_str()),
         ),
         pr_review(config),
+        independent_coordinators(config),
         webhook_queue(config),
     ];
     for key in &config.review.retired {
@@ -258,6 +259,46 @@ fn pr_review(config: &Config) -> Check {
             "{}; a ticket asks for an angle with its label `angle/<key>`, and a PR that gets no angle merges on its CI with no round",
             parts.join("; ")
         ),
+    )
+}
+
+/// A single agent cannot approve its own PR, even when a person is listed.
+fn independent_coordinators(config: &Config) -> Check {
+    let r = &config.review;
+    let agents: std::collections::BTreeSet<_> = r
+        .coordinators
+        .iter()
+        .map(|c| crate::github::login_key(c))
+        .filter(|c| c.ends_with("[bot]"))
+        .collect();
+    if r.angle_possible() && agents.len() == 1 {
+        return check(
+            "independent review coordinators",
+            Verdict::Invalid,
+            "only one agent coordinator: its own PRs require the owner; configure another agent and review.coordinator_assignees to route consolidation",
+        );
+    }
+    if r.angle_possible() && agents.len() > 1 {
+        let unmapped: Vec<_> = agents
+            .iter()
+            .filter(|login| !r.coordinator_assignees.contains_key(*login))
+            .cloned()
+            .collect();
+        if !unmapped.is_empty() {
+            return check(
+                "independent review coordinators",
+                Verdict::Invalid,
+                format!(
+                    "review.coordinator_assignees is missing participants for: {}",
+                    unmapped.join(", ")
+                ),
+            );
+        }
+    }
+    check(
+        "independent review coordinators",
+        Verdict::Ok,
+        "no single-agent self-approval trap",
     )
 }
 
@@ -1488,6 +1529,12 @@ fn participants(config: &Config) -> Vec<(String, &str)> {
             out.push((format!("{table}.coordinator_assignee"), name.as_str()));
         }
     }
+    for (login, name) in &config.review.coordinator_assignees {
+        out.push((
+            format!("review.coordinator_assignees.{login}"),
+            name.as_str(),
+        ));
+    }
     for (key, name) in [
         ("release.fix_assignee", &config.release.fix_assignee),
         ("release.note_writer", &config.release.note_writer),
@@ -1569,11 +1616,16 @@ fn fix_of(name: &str, config: &Config) -> Fix {
             "Let the bridge's identity read the tracker's labels.",
             tracker,
         ),
+        "independent review coordinators" => (
+            "Configure at least two agent review.coordinators and map them to distinct tracker participants in review.coordinator_assignees.",
+            "docs/reference/08-configuration.md",
+        ),
         "review.human_approval" | "review.human_reviewer" => (
             "Remove the key from the configuration (or the instance overlay); to have a person review, add a `[[review.angles]]` table assigned to that person.",
             "docs/reference/08-configuration.md",
         ),
-        n if n.ends_with(".assignee")
+        n if n.starts_with("review.coordinator_assignees.")
+            || n.ends_with(".assignee")
             || n.ends_with(".coordinator_assignee")
             || n == "release.fix_assignee"
             || n == "release.note_writer"
@@ -1641,6 +1693,36 @@ mod tests {
     use crate::github::{Identity, ReadError};
     use crate::tracker::User;
     use crate::tracker::fake::FakeTracker;
+
+    #[test]
+    fn doctor_reports_a_single_agent_even_when_a_person_is_also_listed() {
+        let mut c = config();
+        for logins in [
+            vec!["app/first-agent"],
+            vec!["app/first-agent", "person-coordinator"],
+            vec!["app/first-agent", "APP/FIRST-AGENT"],
+        ] {
+            c.review.coordinators = logins.into_iter().map(String::from).collect();
+            assert_eq!(independent_coordinators(&c).verdict, Verdict::Invalid);
+        }
+        c.review.coordinators.push("app/second-agent".into());
+        assert_eq!(
+            independent_coordinators(&c).verdict,
+            Verdict::Invalid,
+            "missing mappings are actionable"
+        );
+        for login in ["first-agent", "second-agent"] {
+            c.review.coordinator_assignees.insert(
+                crate::github::login_key(&format!("app/{login}")),
+                format!("{login}-handle"),
+            );
+        }
+        assert_eq!(independent_coordinators(&c).verdict, Verdict::Ok);
+        c.review.angles.clear();
+        c.review.diff_size_extra_angle = 0;
+        c.review.coordinators = vec!["app/first-agent".into()];
+        assert_eq!(independent_coordinators(&c).verdict, Verdict::Ok);
+    }
 
     fn config() -> Config {
         crate::config::spec_example::config()

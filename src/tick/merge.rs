@@ -931,6 +931,12 @@ fn one(
         }
     }
 
+    if let Some(children) = &read_children {
+        if !repair_self_consolidations(t, log, report, &pr, children) {
+            return None;
+        }
+    }
+
     // ---- In Review: changes requested, or the merge ----
     let coordinators = counted_coordinators(
         t,
@@ -1631,6 +1637,133 @@ pub fn latest_merge(comments: &[crate::tracker::Comment]) -> Option<String> {
         .next_back()
 }
 
+/// A coordinator author must never receive its own consolidation (rule K8RM).
+/// GitHub logins and tracker participants are distinct namespaces: only the
+/// explicit map can identify a replacement; never infer a name from an App slug.
+fn consolidation_coordinator(
+    t: &Tick,
+    pr: &PullRequest,
+) -> Result<Option<crate::tracker::User>, String> {
+    let r = &t.config.review;
+    let author = pr.author.as_ref().map(|a| a.login.as_str());
+    let author_coordinates =
+        author.is_some_and(|a| r.coordinators.iter().any(|c| same_login(c, a)));
+    if !author_coordinates {
+        if let Some(name) = &r.coordinator_assignee {
+            return Ok(t.tracker.user(name).ok());
+        }
+    }
+    let author_user = author
+        .and_then(|a| r.coordinator_assignees.get(&crate::github::login_key(a)))
+        .map(|name| t.tracker.user(name))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let eligible: Vec<_> = r
+        .coordinators
+        .iter()
+        .filter(|c| !author.is_some_and(|a| same_login(c, a)))
+        .collect();
+    // Prefer an agent over a person: the owner is the fallback, never the
+    // normal approver of an agent's PR.
+    let independent_agent = eligible
+        .iter()
+        .any(|c| crate::github::login_key(c).ends_with("[bot]"));
+    for app in [true, false] {
+        if !app && independent_agent {
+            break;
+        }
+        for login in &eligible {
+            let key = crate::github::login_key(login);
+            if key.ends_with("[bot]") != app {
+                continue;
+            }
+            if let Some(name) = r.coordinator_assignees.get(&key) {
+                let user = t.tracker.user(name).map_err(|e| e.to_string())?;
+                if author_user.as_ref().is_some_and(|a| a.id == user.id) {
+                    continue;
+                }
+                return Ok(Some(user));
+            }
+        }
+    }
+    if author_coordinates {
+        if independent_agent {
+            return Err("an independent coordinator exists but review.coordinator_assignees does not map it to a tracker participant".into());
+        }
+        return t
+            .tracker
+            .user(&t.config.owner.tracker_user)
+            .map(Some)
+            .map_err(|e| e.to_string());
+    }
+    Ok(None)
+}
+
+/// Repair only items known to be assigned to this PR's author. Other taken
+/// items keep their assignee. This also repairs a round created before upgrade.
+fn repair_self_consolidations(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    pr: &PullRequest,
+    children: &[Item],
+) -> bool {
+    let Some(author) = &pr.author else {
+        return true;
+    };
+    let r = &t.config.review;
+    if !r.coordinators.iter().any(|c| same_login(c, &author.login)) {
+        return true;
+    }
+    let Some(name) = r
+        .coordinator_assignees
+        .get(&crate::github::login_key(&author.login))
+    else {
+        return true;
+    };
+    let author_user = match t.tracker.user(name) {
+        Ok(u) => u,
+        Err(e) => {
+            t.unreadable(report, &pr.url, e);
+            return false;
+        }
+    };
+    for item in children.iter().filter(|c| {
+        !c.state.is_resolved()
+            && round_of(c, &pr.url)
+            && matches!(
+                texts::bridge_item(&c.description, c.parent.as_deref()),
+                Some(BridgeItem::Consolidation { .. })
+            )
+            && c.assignee.as_ref().is_some_and(|u| u.id == author_user.id)
+    }) {
+        let replacement = match consolidation_coordinator(t, pr) {
+            Ok(u) => u,
+            Err(e) => {
+                t.unreadable(report, &pr.url, e);
+                return false;
+            }
+        };
+        if t.act(
+            log,
+            report,
+            &item.key,
+            "reassign self consolidation",
+            json!({"pr": pr.url}),
+            || {
+                t.tracker
+                    .assign(&item.key, replacement.as_ref())
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .is_none()
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Explain exceptional approval waits without adding noise to normal rounds.
 fn approval_notice(
     t: &Tick,
@@ -1682,10 +1815,9 @@ fn approval_notice(
             .cloned()
             .collect();
         let text = format!(
-            "Waiting for a coordinator approval at `{}`. Every configured App coordinator \
-             is the PR's author, and GitHub refuses an author's own approval. Only a person \
-             coordinator can approve this PR. Configured coordinators: {}. Person coordinators: {}.",
-            pr.head_sha,
+            "Every configured App coordinator is the PR's author, and GitHub refuses an author's own approval. \
+             The owner is the fallback: a person coordinator or owner.github_login must approve the current head. \
+             Configured coordinators: {}. Person coordinators: {}.",
             coordinators.join(", "),
             if people.is_empty() {
                 "none configured".into()
@@ -1693,7 +1825,15 @@ fn approval_notice(
                 people.join(", ")
             }
         );
-        say_once(t, log, report, pr, "author-coordinator", &fields, &text);
+        say_once(
+            t,
+            log,
+            report,
+            pr,
+            "author-coordinator",
+            &[("pr", pr.url.as_str())],
+            &text,
+        );
         for child in children.iter().filter(|c| {
             !c.state.is_resolved()
                 && round_of(c, &pr.url)
@@ -1708,7 +1848,7 @@ fn approval_notice(
                 report,
                 &child.key,
                 "author-coordinator",
-                &fields,
+                &[("pr", pr.url.as_str())],
                 &text,
             );
         }
@@ -1842,6 +1982,15 @@ fn enter_review(
     plan: &review::ReviewPlan,
 ) {
     let object = format!("pr#{} {}", pr.number, ticket.key);
+    // Resolve the assignee before creating any angle: a missing mapping
+    // must not leave a partial round that hides the configuration error.
+    let coordinator_assignee = match consolidation_coordinator(t, pr) {
+        Ok(user) => user,
+        Err(e) => {
+            t.unreadable(report, &object, e);
+            return;
+        }
+    };
     let scope = texts::round_scope(&pr.url, &pr.head_sha);
     let children = match t.tracker.children(&ticket.key) {
         Ok(c) => c,
@@ -1991,14 +2140,6 @@ fn enter_review(
                 }
             };
             let (_, body) = texts::consolidation_item(&scope, &title_of, of, &pinned);
-            // Its coordinator, at creation only: an existing consolidation
-            // item is never reassigned (someone may have taken it).
-            let assignee = t
-                .config
-                .review
-                .coordinator_assignee
-                .as_ref()
-                .and_then(|name| t.tracker.user(name).ok());
             match create(
                 t,
                 log,
@@ -2007,7 +2148,7 @@ fn enter_review(
                 &title,
                 &body,
                 &ticket.key,
-                assignee,
+                coordinator_assignee,
                 &pr.url,
             ) {
                 Some(k) => k,
@@ -2481,7 +2622,29 @@ fn counted_coordinators(
     ticket: &str,
     children: Option<&[Item]>,
 ) -> Option<Vec<String>> {
-    let coordinators = &t.config.review.coordinators;
+    let mut coordinators = t.config.review.coordinators.clone();
+    // The owner is the last resort only when the PR author is the sole
+    // agent coordinator; an independent agent keeps the normal approval set.
+    let author_trap = pr.author.as_ref().is_some_and(|a| {
+        coordinators.iter().any(|c| same_login(c, &a.login))
+            && coordinators
+                .iter()
+                .filter(|c| crate::github::login_key(c).ends_with("[bot]"))
+                .all(|c| same_login(c, &a.login))
+    });
+    if author_trap {
+        if let Some(owner) = &t.config.owner.github_login {
+            if !pr
+                .author
+                .as_ref()
+                .is_some_and(|a| same_login(owner, &a.login))
+                && !crate::github::login_key(owner).ends_with("[bot]")
+                && !coordinators.iter().any(|c| same_login(c, owner))
+            {
+                coordinators.push(owner.clone());
+            }
+        }
+    }
     let older = review::latest_stateful(&pr.reviews).into_iter().any(|r| {
         r.state.eq_ignore_ascii_case("CHANGES_REQUESTED")
             && r.commit_sha.as_deref() != Some(pr.head_sha.as_str())
@@ -2499,7 +2662,7 @@ fn counted_coordinators(
             return None;
         }
     };
-    let withdrawn = review::withdrawn_requests(&pr.reviews, coordinators, &pr.head_sha, &keys);
+    let withdrawn = review::withdrawn_requests(&pr.reviews, &coordinators, &pr.head_sha, &keys);
     Some(
         coordinators
             .iter()
