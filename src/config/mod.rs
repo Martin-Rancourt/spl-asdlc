@@ -13,7 +13,7 @@
 pub mod overlay;
 mod raw;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
@@ -314,6 +314,8 @@ pub struct Review {
     /// The tracker participant who receives the consolidation item of a PR
     /// round; `None` leaves it unassigned.
     pub coordinator_assignee: Option<String>,
+    /// GitHub coordinator login to tracker participant, for independent assignment.
+    pub coordinator_assignees: BTreeMap<String, String>,
     /// Apps whose PRs need no ticket: the bridge opens one for each.
     pub ticketless_authors: Vec<String>,
     /// The review angles, each asked by its ticket label (`angle/<key>`) or
@@ -1245,6 +1247,34 @@ impl Validator {
         // The coordinator approves a round; a project where no PR can get an
         // angle has no round, so no coordinator to name.
         let coordinators = self.list("review.coordinators", raw.coordinators, Vec::new(), false);
+        let mut coordinator_assignees = BTreeMap::new();
+        for (login, participant) in raw.coordinator_assignees.unwrap_or_default() {
+            let key = crate::github::login_key(&login);
+            if !coordinators
+                .iter()
+                .any(|c| crate::github::same_login(c, &login))
+            {
+                self.err(
+                    "review.coordinator_assignees",
+                    format!("{login} is not in review.coordinators"),
+                );
+            }
+            if participant.trim().is_empty() || key.is_empty() {
+                self.err(
+                    "review.coordinator_assignees",
+                    "logins and participants must be nonempty",
+                );
+            }
+            if coordinator_assignees
+                .insert(key, participant.trim().to_string())
+                .is_some()
+            {
+                self.err(
+                    "review.coordinator_assignees",
+                    "duplicate coordinator login (including App aliases)",
+                );
+            }
+        }
         let angle_possible = angle_possible(!angles.is_empty(), diff_size_extra_angle);
         if angle_possible && coordinators.is_empty() {
             self.err(
@@ -1259,6 +1289,7 @@ impl Validator {
             diff_size_angle,
             coordinators,
             coordinator_assignee,
+            coordinator_assignees,
             ticketless_authors,
             angles,
             retired,

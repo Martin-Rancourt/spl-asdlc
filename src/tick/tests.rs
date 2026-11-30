@@ -5729,3 +5729,206 @@ fn a_contract_check_refused_for_good_is_backed_off_for_the_repository() {
 
 #[path = "approval_notice_tests.rs"]
 mod approval_notice_tests;
+
+// K8RM: independent consolidation of a coordinator's own PR.
+fn independent_world() -> World {
+    let mut w = World::new();
+    w.config.review.coordinators = vec!["app/first-agent".into(), "app/second-agent".into()];
+    w.config.review.coordinator_assignees = [
+        (bot("first-agent"), "first-participant".into()),
+        (bot("second-agent"), "second-participant".into()),
+    ]
+    .into();
+    w.config.review.coordinator_assignee = Some("first-participant".into());
+    for name in ["first-participant", "second-participant", "owner-handle"] {
+        w.tracker
+            .state
+            .borrow_mut()
+            .users
+            .push(crate::tracker::User {
+                id: format!("u-{name}"),
+                name: name.into(),
+            });
+    }
+    w
+}
+
+fn coordinator_authored_round(w: &World) -> PullRequest {
+    let mut pr = green(pull_request(7));
+    pr.author = Some(Actor {
+        login: bot("FIRST-AGENT"),
+        is_bot: true,
+    });
+    w.ticket("ABC-7", Status::InProgress, &pr);
+    check_every_box(w, "ABC-7");
+    w.open(pr.clone());
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    w.open_pr(7).unwrap_or(pr)
+}
+
+#[test]
+fn a_coordinator_author_gets_another_agent_whose_head_approval_merges() {
+    let w = independent_world();
+    let mut pr = coordinator_authored_round(&w);
+    assert_eq!(
+        consolidation(&w, "ABC-7", &pr).assignee.unwrap().name,
+        "second-participant"
+    );
+    pr.reviews = angle_reviews(&w, &pr);
+    pr.reviews
+        .push(review(&bot("second-agent"), "APPROVED", "older", "ok"));
+    w.open(pr.clone());
+    w.tick(false);
+    assert!(!merged(&w), "older approval cannot merge");
+    pr.reviews
+        .push(review(&bot("second-agent"), "APPROVED", &pr.head_sha, "ok"));
+    w.open(pr);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(merged(&w));
+}
+
+#[test]
+fn an_ordinary_author_keeps_the_designated_coordinator_with_a_map() {
+    let w = independent_world();
+    let pr = in_review(&w, 7);
+    assert_eq!(
+        consolidation(&w, "ABC-7", &pr).assignee.unwrap().name,
+        "first-participant"
+    );
+    quiet(&w);
+}
+
+#[test]
+fn an_existing_self_consolidation_is_reassigned_once() {
+    use crate::tracker::Tracker;
+    let w = independent_world();
+    let pr = coordinator_authored_round(&w);
+    let item = consolidation(&w, "ABC-7", &pr);
+    let author = w.tracker.user("first-participant").unwrap();
+    w.tracker.assign(&item.key, Some(&author)).unwrap();
+    w.tick(false);
+    assert_eq!(
+        w.tracker.item(&item.key).assignee.unwrap().name,
+        "second-participant"
+    );
+    quiet(&w);
+}
+
+#[test]
+fn an_unmapped_independent_agent_does_not_escalate_to_the_owner() {
+    let mut w = independent_world();
+    w.config
+        .review
+        .coordinator_assignees
+        .remove(&bot("second-agent"));
+    let mut pr = green(pull_request(7));
+    pr.author = Some(Actor {
+        login: bot("first-agent"),
+        is_bot: true,
+    });
+    w.ticket("ABC-7", Status::InProgress, &pr);
+    w.open(pr);
+    let (report, _) = w.tick(false);
+    assert!(!report.ok());
+    assert!(
+        children_of(&w, "ABC-7")
+            .iter()
+            .all(|c| !c.title.contains("Consolidation"))
+    );
+}
+
+#[test]
+fn a_single_agent_routes_to_the_owner_and_explains_once_across_heads() {
+    let mut w = independent_world();
+    w.config.review.coordinators = vec!["app/first-agent".into()];
+    let mut pr = coordinator_authored_round(&w);
+    assert_eq!(
+        consolidation(&w, "ABC-7", &pr).assignee.unwrap().name,
+        "owner-handle"
+    );
+    pr.reviews = angle_reviews(&w, &pr);
+    w.open(pr.clone());
+    w.tick(false);
+    let count = || {
+        w.github.state.borrow().comments[&(repo(), 7)]
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|c| c.body.contains("spl-asdlc:author-coordinator"))
+            .count()
+    };
+    assert_eq!(count(), 1);
+    quiet(&w);
+    pr.head_sha = "a-new-full-head".into();
+    w.open(pr.clone());
+    w.tick(false);
+    pr.reviews = angle_reviews(&w, &pr);
+    w.open(pr);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(
+        report
+            .waiting_lines()
+            .iter()
+            .any(|line| line.contains("no coordinator approval")),
+        "{report:?}"
+    );
+    assert_eq!(count(), 1);
+}
+
+#[test]
+fn a_person_never_substitutes_for_an_unmapped_independent_agent() {
+    let mut w = independent_world();
+    w.config
+        .review
+        .coordinators
+        .push("person-coordinator".into());
+    w.config
+        .review
+        .coordinator_assignees
+        .remove(&bot("second-agent"));
+    w.config
+        .review
+        .coordinator_assignees
+        .insert("person-coordinator".into(), "owner-handle".into());
+    let mut pr = green(pull_request(7));
+    pr.author = Some(Actor {
+        login: bot("first-agent"),
+        is_bot: true,
+    });
+    w.ticket("ABC-7", Status::InProgress, &pr);
+    w.open(pr);
+    let (report, _) = w.tick(false);
+    assert!(!report.ok());
+    assert!(
+        children_of(&w, "ABC-7")
+            .iter()
+            .all(|c| !c.title.contains("Consolidation"))
+    );
+}
+
+#[test]
+fn the_owners_head_approval_counts_only_when_no_independent_agent_exists() {
+    for single in [false, true] {
+        let mut w = independent_world();
+        w.config.owner.github_login = Some("owner-login".into());
+        if single {
+            w.config.review.coordinators = vec!["app/first-agent".into()];
+        }
+        let mut pr = coordinator_authored_round(&w);
+        pr.reviews = angle_reviews(&w, &pr);
+        pr.reviews
+            .push(review("owner-login", "APPROVED", "older", "ok"));
+        w.open(pr.clone());
+        w.tick(false);
+        assert!(!merged(&w));
+        pr.reviews
+            .push(review("owner-login", "APPROVED", &pr.head_sha, "ok"));
+        w.open(pr);
+        let (report, _) = w.tick(false);
+        assert!(report.ok(), "{report:?}");
+        assert_eq!(merged(&w), single);
+    }
+}
