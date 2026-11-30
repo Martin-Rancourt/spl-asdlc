@@ -2,22 +2,9 @@
 
 ## [1.20.1](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.20.0...v1.20.1) (2026-11-30)
 
+EN: When one of the automated reviewers is also the one who wrote a pull request, another reviewer now approves it instead of leaving it to wait for your own approval by hand.
 
-### Bug Fixes
-
-* **contract-check:** preserve refusal details (ASDLC-JAR3) ([#274](https://github.com/Martin-Rancourt/spl-asdlc/issues/274)) ([6662f9d](https://github.com/Martin-Rancourt/spl-asdlc/commit/6662f9d3cbb31e5dd8000a5c23a8de8da0bec4a2))
-* **review:** assign independent PR coordinators (ASDLC-D5D8) ([#275](https://github.com/Martin-Rancourt/spl-asdlc/issues/275)) ([e427d02](https://github.com/Martin-Rancourt/spl-asdlc/commit/e427d023aa78ff8be473bc72186b9c769b34ba59))
-
-
-### Documentation
-
-* **changelog:** unified release note for v1.20.0 (ASDLC-UU2F) ([#270](https://github.com/Martin-Rancourt/spl-asdlc/issues/270)) ([d1e7671](https://github.com/Martin-Rancourt/spl-asdlc/commit/d1e76710ae3f10eba6dd5ce0f6c8d3c3264887e2))
-
-
-### Chores
-
-* **qa:** drop bot login from security report (ASDLC-H7TB) ([8bab5c6](https://github.com/Martin-Rancourt/spl-asdlc/commit/8bab5c6d611fdada983f7c32e0745593567aebcc))
-* **qa:** security report for v1.20.0-rc.1 (ASDLC-H7TB) ([4c8e697](https://github.com/Martin-Rancourt/spl-asdlc/commit/4c8e6977a3557a71a3cf63c13c9aeffe87af8f7d))
+FR : Quand un des réviseurs automatisés est aussi celui qui a écrit une pull request, un autre réviseur l'approuve maintenant, au lieu de la laisser attendre votre approbation manuelle.
 
 ## [1.20.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.19.0...v1.20.0) (2026-11-29)
 
