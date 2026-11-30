@@ -1889,6 +1889,23 @@ fn a_check_run_is_created_completed_updated_by_id_and_listed_by_name() {
 
     let (gh, t) = client();
     t.on(
+        "POST",
+        &url("/repos/example-org/acme/check-runs"),
+        422,
+        r#"{"message":"Validation Failed","errors":[{"resource":"CheckRun","field":"details_url","code":"invalid"}]}"#,
+    );
+    let error = gh.create_check_run(&repo(), &run).unwrap_err();
+    assert_eq!(error.status, Some(422));
+    assert!(
+        error.detail.contains("Validation Failed"),
+        "{}",
+        error.detail
+    );
+    assert!(error.detail.contains("details_url"), "{}", error.detail);
+    assert!(error.detail.contains("invalid"), "{}", error.detail);
+
+    let (gh, t) = client();
+    t.on(
         "GET",
         &url("/repos/example-org/acme/commits/h7/check-runs?check_name=spl-asdlc%20%2F%20contract&filter=latest&per_page=100"),
         200,
