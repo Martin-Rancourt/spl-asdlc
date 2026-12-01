@@ -8,6 +8,7 @@
 //! The lints run everywhere; the executions need `bash`, `git` and `jq`, so
 //! they run on Unix only.
 
+mod binary;
 mod examples;
 mod harness;
 mod lints;

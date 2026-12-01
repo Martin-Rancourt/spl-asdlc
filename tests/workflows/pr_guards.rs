@@ -719,17 +719,20 @@ fn the_rules_step_and_the_doctor_read_a_status_alike() {
 /// stub, as a caller pinning `v9.9` would.
 fn check_registry(repo: &Repo, base: &str, head: &str, env: &[(&str, &str)]) -> (Ran, Vec<String>) {
     use crate::harness::{Scratch, calls, path_with};
-    use crate::release_cut::{gh_releases, published};
+    use crate::release_cut::{gh_releases, listed, published, release, with_assets};
     let serve = Scratch::new("serve");
     let stubs = Scratch::new("stubs");
     published(&serve.0, "v9.9.1", false);
-    std::fs::write(
-        serve.0.join("releases.json"),
-        r#"[{"tag_name":"v9.9.1","draft":false,"prerelease":false},
-            {"tag_name":"v9.9.0","draft":false,"prerelease":false},
-            {"tag_name":"v9.9.2","draft":true,"prerelease":false}]"#,
-    )
-    .unwrap();
+    // v9.9.3 is published, its binaries not attached yet (ASDLC-789V).
+    listed(
+        &serve.0,
+        &[
+            with_assets("v9.9.3", false, false, &[]),
+            release("v9.9.1", false, false),
+            release("v9.9.0", false, false),
+            release("v9.9.2", true, false),
+        ],
+    );
     gh_releases(&stubs.0, &serve.0, "v9.9.1");
     let path = path_with(&stubs.0);
     let mut all = vec![
@@ -788,12 +791,20 @@ fn a_pr_fails_only_on_the_registry_errors_it_brings() {
     let (r, seen) = check_registry(&repo, &base, &quiet, &[]);
     assert_eq!(r.code, 0, "{}", r.log);
     assert!(r.log.contains("0 error(s) brought since"), "{}", r.log);
-    // The caller's pin, `v9.9`, is its newest published release.
+    // The caller's pin, `v9.9`, is its newest published release that
+    // carries the binary: v9.9.3, without it yet, is skipped and named.
     assert_eq!(
         seen[0],
         "api --paginate repos/example-org/spl-asdlc/releases?per_page=100"
     );
     assert!(seen[1].starts_with("release download v9.9.1 "), "{seen:?}");
+    assert!(
+        r.log.contains(
+            "::notice title=spl-asdlc release::Skipped v9.9.3: its release does not carry"
+        ),
+        "{}",
+        r.log
+    );
 
     // A PR whose rule cites a test it does not add fails, naming it alone.
     repo.write(

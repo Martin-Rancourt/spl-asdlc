@@ -536,27 +536,62 @@ jobs:
             Darwin/x86_64) target=x86_64-apple-darwin ;;
             *) refuse "No spl-asdlc binary is published for this runner ($(uname -s)/$(uname -m)): run the gate on a Linux x86_64 runner (runs-on)." ;;
           esac
-          # A minor line is its newest published release, a release tag is
-          # itself, anything else (a branch, a commit) is the latest release.
-          if [[ "$SPL_VERSION" =~ ^v[0-9]+\.[0-9]+$ ]]; then
+          # A minor line `v<X.Y>` ($1), or every release when $1 is empty: the
+          # newest published release `v<X.Y.Z>` of it (no draft, no prerelease),
+          # ranked by version, never by date, that carries both this runner's
+          # archive and SHA256SUMS. A newer release published while its binaries
+          # are still being attached does not carry them yet: it is skipped, with
+          # a notice naming it (ASDLC-789V). Sets `tag`. The same function in
+          # every workflow that installs the binary (tests/workflows/binary.rs).
+          resolve_release() {
+            local line="$1" prefix listed rows release state skipped=''
+            prefix="${line:+$line.}"
+            prefix="${prefix:-v}"
             listed="$(mktemp)"
             if ! gh api --paginate "repos/$SPL_REPOSITORY/releases?per_page=100" > "$listed"; then
-              refuse "Could not list the releases of $SPL_REPOSITORY: gh api repos/$SPL_REPOSITORY/releases"
+              refuse "Could not list the releases of $SPL_REPOSITORY. Check that the token reads them: gh api repos/$SPL_REPOSITORY/releases"
             fi
-            patch="$(jq -r --arg line "$SPL_VERSION." '.[]
-              | select((.draft | not) and (.prerelease | not))
-              | .tag_name | select(startswith($line)) | ltrimstr($line)
-              | select(test("^(0|[1-9][0-9]*)$"))' "$listed" | sort -n | tail -n 1)"
-            if [ -z "$patch" ]; then
-              refuse "$SPL_REPOSITORY has no published release of the line $SPL_VERSION."
+            if ! rows="$(jq -nr --arg prefix "$prefix" --arg target "$target" '
+                [inputs[]
+                  | select((.draft | not) and (.prerelease | not))
+                  | select(.tag_name | startswith($prefix) and test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))]
+                | sort_by(.tag_name | ltrimstr("v") | split(".") | map(tonumber))
+                | reverse | .[]
+                | .tag_name as $tag
+                | [.assets[]? | select((.state // "uploaded") == "uploaded") | .name] as $names
+                | if ($names | any(. == "spl-asdlc-\($tag)-\($target).tar.gz")) and ($names | any(. == "SHA256SUMS"))
+                  then "\($tag) ready" else "\($tag) missing" end' "$listed")"; then
+              refuse "The releases of $SPL_REPOSITORY could not be read as JSON."
             fi
-            tag="$SPL_VERSION.$patch"
+            rm -f "$listed"
+            tag=''
+            while read -r release state; do
+              if [ -z "$release" ]; then
+                continue
+              fi
+              if [ "$state" = ready ]; then
+                tag="$release"
+                break
+              fi
+              skipped="$skipped $release"
+              echo "::notice title=spl-asdlc release::Skipped $release: its release does not carry spl-asdlc-$release-$target.tar.gz and SHA256SUMS yet (its binaries are not attached)."
+            done <<< "$rows"
+            if [ -z "$tag" ] && [ -n "$skipped" ]; then
+              refuse "No published release${line:+ of the line $line} of $SPL_REPOSITORY carries its spl-asdlc-<version>-$target.tar.gz and SHA256SUMS yet:$skipped."
+            fi
+            if [ -z "$tag" ]; then
+              refuse "$SPL_REPOSITORY has no published release${line:+ of the line $line}."
+            fi
+          }
+          # A minor line is its newest published release that carries the
+          # binary, a release tag is itself, anything else (a branch, a
+          # commit) is the newest published release that carries it.
+          if [[ "$SPL_VERSION" =~ ^v[0-9]+\.[0-9]+$ ]]; then
+            resolve_release "$SPL_VERSION"
           elif [[ "$SPL_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             tag="$SPL_VERSION"
           else
-            if ! tag="$(gh release view --repo "$SPL_REPOSITORY" --json tagName --jq .tagName)" || [ -z "$tag" ]; then
-              refuse "Could not read the latest release of $SPL_REPOSITORY: gh release view --repo $SPL_REPOSITORY"
-            fi
+            resolve_release ''
           fi
           name="spl-asdlc-$tag-$target"
           dir="${RUNNER_TEMP:?}/asdlc-gate-spl"
