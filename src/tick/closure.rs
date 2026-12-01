@@ -522,9 +522,15 @@ fn judge_member(
     shipped: &std::collections::BTreeMap<String, Vec<u64>>,
     result: &mut CloseResult,
 ) {
+    // A note task counts only as the bridge's own, marked by its identity
+    // comment: a person's child of the release quoting the marker is not
+    // closed with it (ASDLC-MTSF). Comments that cannot be read leave it to
+    // the next tick.
     let bridge_child = m.parent.as_deref() == Some(release.key.as_str())
         && (texts::bridge_item(&m.description, m.parent.as_deref()).is_some()
-            || super::release_note::is_note_task(&m.description));
+            || (super::release_note::is_note_task(&m.description)
+                && super::release_note::bridge_markers(t, m, &release.key)
+                    .is_ok_and(|found| !found.is_empty())));
     let member = Member {
         id: m.key.clone(),
         state: m.state.clone(),
