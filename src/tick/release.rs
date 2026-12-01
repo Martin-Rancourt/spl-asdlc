@@ -47,7 +47,7 @@ use crate::method::release::verdict;
 use crate::method::review::{self, Approval, BranchState};
 use crate::method::texts::{self, AngleLine, AngleScope, BridgeItem, protocol};
 use crate::method::vocabulary::{self, Status};
-use crate::tracker::{Item, ItemKind, NewItem, Priority, RelationKind};
+use crate::tracker::{Comment, Item, ItemKind, NewItem, Priority, RelationKind};
 
 use super::merge::{for_tracker, tracker_said};
 use super::{Report, Tick, closure, identity, method_texts};
@@ -270,6 +270,16 @@ fn cycle_pass(
                 t.unreadable(report, &object, e);
                 return false;
             }
+        }
+    }
+    // An abandoned cycle stays abandoned: its candidates left behind open
+    // no release item and report nothing until the version is cut again.
+    match abandoned_candidate(t, shape, &candidate) {
+        Ok(true) => return false,
+        Ok(false) => {}
+        Err(e) => {
+            t.unreadable(report, &object, e);
+            return false;
         }
     }
     let Some(item) = release_item(t, log, report, shape, version) else {
@@ -583,7 +593,15 @@ fn cycle_pass(
     stagnation(t, log, report, &item, &candidate, &decision);
     // With `auto_candidate`, the next candidate once the fixes are merged.
     super::auto_candidate::cut(
-        t, log, report, &item, &candidate, &branch, &label, &decision,
+        t,
+        log,
+        report,
+        &item,
+        &candidate,
+        &branch,
+        &label,
+        &decision,
+        &merged_pulls,
     );
     false
 }
@@ -713,6 +731,24 @@ fn read_candidate(t: &Tick, tag: &GitRef, version: Version, rc: u64) -> Result<C
 /// after the last one their release items recorded (spec 05 §13: the next
 /// cut starts a new cycle, whose passes count from its own first candidate).
 pub fn cycle_start(t: &Tick, shape: &Shape, version: Version, rc: u64) -> Result<u64, String> {
+    let mut last = 0;
+    for comments in &abandoned_cycles(t, shape, version)? {
+        for n in (last + 1)..rc {
+            if records_candidate(comments, &shape.candidate_tag(version, n)) {
+                last = n;
+            }
+        }
+    }
+    Ok(last + 1)
+}
+
+/// The comments of each release item of `version` whose cycle the bridge's
+/// `release abandon` ended: Canceled, with the bridge's abandon comment.
+fn abandoned_cycles(
+    t: &Tick,
+    shape: &Shape,
+    version: Version,
+) -> Result<Vec<Vec<Comment>>, String> {
     let v = version.to_string();
     let label = vocabulary::release_label(&shape.product, &v);
     let want = BridgeItem::Release {
@@ -727,29 +763,42 @@ pub fn cycle_start(t: &Tick, shape: &Shape, version: Version, rc: u64) -> Result
         .filter(|i| i.state.status == Some(Status::Canceled))
         .filter(|i| texts::bridge_item(&i.description, i.parent.as_deref()).as_ref() == Some(&want))
         .collect();
-    let mut last = 0;
+    let mut cycles = Vec::new();
     for item in &canceled {
         let comments = t
             .tracker
             .comments(&item.key)
             .map_err(|e| format!("the comments of {}: {e}", item.key))?;
-        if !comments
+        if comments
             .iter()
             .any(|c| c.by_bridge && texts::records_abandon(&c.body))
         {
-            continue;
-        }
-        for n in (last + 1)..rc {
-            let marker = texts::marker("candidate", &[("tag", &shape.candidate_tag(version, n))]);
-            if comments
-                .iter()
-                .any(|c| c.by_bridge && texts::has_marker(&c.body, &marker))
-            {
-                last = n;
-            }
+            cycles.push(comments);
         }
     }
-    Ok(last + 1)
+    Ok(cycles)
+}
+
+/// Whether the bridge recorded the candidate `tag` in these comments.
+fn records_candidate(comments: &[Comment], tag: &str) -> bool {
+    let marker = texts::marker("candidate", &[("tag", tag)]);
+    comments
+        .iter()
+        .any(|c| c.by_bridge && texts::has_marker(&c.body, &marker))
+}
+
+/// Whether `c` is a candidate of an abandoned cycle, left behind: a release
+/// item of its version that `release abandon` ended recorded it, and no
+/// release branch holds it any more (ASDLC-A576). Its version then has no
+/// cycle in flight until a new cut: no release item is opened for it and no
+/// failure is reported. A candidate the abandoned cycle never recorded, or
+/// one a release branch still holds, is not this case; a read that fails is
+/// an error, never a quiet pass.
+pub fn abandoned_candidate(t: &Tick, shape: &Shape, c: &Candidate) -> Result<bool, String> {
+    let recorded = abandoned_cycles(t, shape, c.version)?
+        .iter()
+        .any(|comments| records_candidate(comments, &c.tag));
+    Ok(recorded && holding_branches(t, shape, c)?.is_empty())
 }
 
 /// The candidate before `c` in its cycle; none for a cycle's first.
@@ -767,6 +816,20 @@ fn previous_candidate(shape: &Shape, tags: &[GitRef], c: &Candidate) -> Option<S
 
 /// The release branch that holds the candidate: exactly one, or unreadable.
 pub fn release_branch(t: &Tick, shape: &Shape, c: &Candidate) -> Result<String, String> {
+    let mut holding = holding_branches(t, shape, c)?;
+    match holding.len() {
+        1 => Ok(holding.remove(0)),
+        0 => Err(format!("no release branch holds {}", c.tag)),
+        _ => Err(format!(
+            "several release branches hold {}: {}",
+            c.tag,
+            holding.join(", ")
+        )),
+    }
+}
+
+/// The release branches that hold the candidate.
+fn holding_branches(t: &Tick, shape: &Shape, c: &Candidate) -> Result<Vec<String>, String> {
     let branches = t
         .github
         .branches(&t.repo, &shape.branch_prefix)
@@ -781,15 +844,7 @@ pub fn release_branch(t: &Tick, shape: &Shape, c: &Candidate) -> Result<String, 
             holding.push(b.name.clone());
         }
     }
-    match holding.len() {
-        1 => Ok(holding.remove(0)),
-        0 => Err(format!("no release branch holds {}", c.tag)),
-        _ => Err(format!(
-            "several release branches hold {}: {}",
-            c.tag,
-            holding.join(", ")
-        )),
-    }
+    Ok(holding)
 }
 
 /// The release item: an item with the release label whose marker names this

@@ -4569,6 +4569,19 @@ fn shipped(w: &World, merge_sha: &str) {
             object_type: ObjectType::Commit,
         }],
     );
+    s.releases.insert(
+        (repo(), "acme-v1.0.0".into()),
+        Ok(crate::github::Release {
+            id: 1,
+            tag: "acme-v1.0.0".into(),
+            url: "https://github.com/example-org/acme/releases/tag/acme-v1.0.0".into(),
+            body: String::new(),
+            draft: false,
+            prerelease: false,
+            published_at: None,
+            author: None,
+        }),
+    );
     s.compares.insert(
         (repo(), merge_sha.into(), "acme-v1.0.0".into()),
         Ok(Comparison {
@@ -4681,6 +4694,59 @@ fn a_ticket_stranded_in_to_deploy_after_its_release_is_recovered() {
         comments[0].contains("That PR already shipped in `acme-v1.0.0`."),
         "{}",
         comments[0]
+    );
+}
+
+#[test]
+fn a_ticket_is_never_settled_in_a_release_whose_tag_or_release_is_gone() {
+    // ASDLC-6B6M: a PR status recorded before a retraction still names the
+    // release; its tag or its GitHub release is gone.
+    for gone in ["release", "tag"] {
+        let w = World::new();
+        let pr = merged_with_a_box_open(&w);
+        check_every_box(&w, "ABC-7");
+        w.tick(false);
+        assert_eq!(w.tracker.item("ABC-7").state.status, Some(Status::ToDeploy));
+        shipped(&w, "merge-of-7");
+        {
+            let mut s = w.github.state.borrow_mut();
+            match gone {
+                "release" => s.releases.clear(),
+                _ => s.tags.get_mut(&repo()).unwrap().clear(),
+            }
+        }
+        crate::tracker::Tracker::record_pr_status(
+            &w.tracker,
+            "ABC-7",
+            &pr.url,
+            &crate::tracker::PrStatus::Released("acme-v1.0.0".into()),
+        )
+        .unwrap();
+        let (report, _) = w.tick(false);
+        assert!(report.ok(), "{gone}: {report:?}");
+        assert_eq!(
+            w.tracker.item("ABC-7").state.status,
+            Some(Status::ToDeploy),
+            "{gone}"
+        );
+        assert!(
+            said(&w, "ABC-7", &texts::settled_marker(&pr.url, "Done")).is_empty(),
+            "{gone}"
+        );
+    }
+    // In Progress, its merge held by a tag whose release is gone: To
+    // Deploy, for the release that ships it, never Done.
+    let w = World::new();
+    let pr = merged_with_a_box_open(&w);
+    shipped(&w, "merge-of-7");
+    w.github.state.borrow_mut().releases.clear();
+    quiet(&w);
+    check_every_box(&w, "ABC-7");
+    w.tick(false);
+    assert_eq!(w.tracker.item("ABC-7").state.status, Some(Status::ToDeploy));
+    assert_eq!(
+        said(&w, "ABC-7", &texts::settled_marker(&pr.url, "To Deploy")).len(),
+        1
     );
 }
 
