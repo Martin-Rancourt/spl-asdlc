@@ -1480,7 +1480,9 @@ fn an_unreadable_artifact_list_decides_no_rerun() {
 
 #[test]
 fn the_gate_fetches_the_binary_its_callers_pin_checked_against_its_sums() {
-    use crate::release_cut::{gh_releases, listed, published, release, target, with_assets};
+    use crate::release_cut::{
+        gh_releases, listed, published, published_by, release, target, with_assets,
+    };
     if target().is_none() {
         return;
     }
@@ -1541,6 +1543,35 @@ fn the_gate_fetches_the_binary_its_callers_pin_checked_against_its_sums() {
     assert_eq!(r.code, 1, "{}", r.log);
     assert!(
         r.log.contains("does not match its SHA256SUMS line"),
+        "{}",
+        r.log
+    );
+    assert!(r.output("bin").is_none());
+    // ASDLC-9CS7: the App's release whose archive has no build provenance
+    // attestation never runs, nor does a line only another login published.
+    let serve = Scratch::new("serve");
+    let stubs = Scratch::new("gh-stubs");
+    published(&serve.0, "v9.9.1", false);
+    std::fs::write(serve.0.join("v9.9.1/unattested"), "").unwrap();
+    listed(&serve.0, &[release("v9.9.1", false, false)]);
+    gh_releases(&stubs.0, &serve.0, "v9.9.9");
+    g.set("PATH", &path_with(&stubs.0));
+    let r = g.step("spl", &extra);
+    assert_eq!(r.code, 1, "{}", r.log);
+    assert!(
+        r.log.contains("has no build provenance attestation of example-org/spl-asdlc/.github/workflows/binaries.yml run at refs/tags/v9.9.1"),
+        "{}",
+        r.log
+    );
+    assert!(r.output("bin").is_none());
+    listed(
+        &serve.0,
+        &[published_by(&release("v9.9.1", false, false), "a-writer")],
+    );
+    let r = g.step("spl", &extra);
+    assert_eq!(r.code, 1, "{}", r.log);
+    assert!(
+        r.log.contains("Passed over v9.9.1: published by a-writer"),
         "{}",
         r.log
     );

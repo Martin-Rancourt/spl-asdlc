@@ -2,8 +2,11 @@
 //! A reusable workflow cannot share a script with another, so each workflow
 //! that downloads `spl-asdlc` carries the same `resolve_release` function:
 //! a minor line or `latest` is the newest published release that carries
-//! the runner's archive and SHA256SUMS. These tests hold every copy to the
-//! same text; the copies' behaviour is run in `release_cut.rs`,
+//! the runner's archive and SHA256SUMS that the method's App published, and
+//! `provenance` checks the release's publisher and its archive's build
+//! provenance attestation before the binary is unpacked (ASDLC-9CS7). These
+//! tests hold every copy to the same text; the copies' behaviour is run in
+//! `release_cut.rs`,
 //! `pr_guards.rs` (which `pr_checks.rs` holds `asdlc-pr-checks.yml` to) and
 //! `release_gate.rs`.
 
@@ -17,9 +20,10 @@ const INSTALLERS: [(&str, &str); 4] = [
     (".github/workflows/asdlc-release-gate.yml", "spl"),
 ];
 
-/// `resolve_release() {` up to its closing `}`, as written in `body`.
-fn function(body: &str) -> Option<String> {
-    let mut lines = body.lines().skip_while(|l| *l != "resolve_release() {");
+/// `<name>() {` up to its closing `}`, as written in `body`.
+fn function_named(body: &str, name: &str) -> Option<String> {
+    let opening = format!("{name}() {{");
+    let mut lines = body.lines().skip_while(|l| *l != opening);
     let first = lines.next()?;
     let mut out = vec![first];
     for l in lines {
@@ -63,7 +67,7 @@ fn every_workflow_that_installs_the_binary_resolves_a_line_or_latest_the_same_wa
     assert_eq!(named, expected, "the steps that download spl-asdlc");
     let mut reference: Option<(String, String)> = None;
     for (file, id, body) in &found {
-        let text = function(body)
+        let text = function_named(body, "resolve_release")
             .unwrap_or_else(|| panic!("{file} ({id}): no `resolve_release` function"));
         // GitHub's own "latest" release may be one whose binaries are not
         // attached yet: it is never read.
@@ -84,4 +88,57 @@ fn every_workflow_that_installs_the_binary_resolves_a_line_or_latest_the_same_wa
             ),
         }
     }
+}
+
+/// ASDLC-9CS7. tests/workflows: the Fetch spl-asdlc step of each reusable
+/// workflow refuses a release whose author is not the App, and an archive
+/// with no build provenance attestation of binaries.yml at its tag. Every
+/// copy of `provenance` is the same text, run on the archive once its sums
+/// matched and before it is unpacked; its behaviour on each refusal is run
+/// here on the cut's copy, and in `pr_guards.rs` and `release_gate.rs` on
+/// theirs.
+#[test]
+fn the_fetch_step_of_each_reusable_workflow_refuses_a_release_whose_author_is_not_the_app_and_an_archive_with_no_build_provenance_attestation_of_binaries_yml_at_its_tag()
+ {
+    let found = installing_steps();
+    assert_eq!(found.len(), INSTALLERS.len(), "{found:?}");
+    let mut reference: Option<(String, String)> = None;
+    for (file, id, body) in &found {
+        let text = function_named(body, "provenance")
+            .unwrap_or_else(|| panic!("{file} ({id}): no `provenance` function"));
+        for needle in [
+            r#"gh api "repos/$SPL_REPOSITORY/releases/tags/$release""#,
+            r#"publisher="$(printf '%s' "${SPL_REPOSITORY##*/}" | tr '[:upper:]' '[:lower:]')"#,
+            r#"gh attestation verify "$archive" --repo "$SPL_REPOSITORY""#,
+            r#"--signer-workflow "$SPL_REPOSITORY/.github/workflows/binaries.yml""#,
+            r#"--source-ref "refs/tags/$release" --deny-self-hosted-runners"#,
+        ] {
+            assert!(text.contains(needle), "{file} ({id}): no {needle}");
+        }
+        match &reference {
+            None => reference = Some((file.clone(), text)),
+            Some((first, same)) => assert_eq!(
+                &text, same,
+                "{file} ({id}): provenance differs from {first}'s"
+            ),
+        }
+        // Called on the downloaded archive, after its SHA256SUMS line and
+        // before anything is unpacked or run.
+        let call = body
+            .find(r#"provenance "$tag" "$dir/$name.tar.gz""#)
+            .unwrap_or_else(|| panic!("{file} ({id}): provenance is never called"));
+        let sums = body.find("SHA256SUMS line").expect("the sums check");
+        let unpack = body.find("tar -xzf").expect("the unpacking");
+        assert!(
+            sums < call && call < unpack,
+            "{file} ({id}): provenance runs after the sums and before tar"
+        );
+        // The App's releases only, from the list as well.
+        let resolve = function_named(body, "resolve_release").unwrap();
+        assert!(
+            resolve.contains("Passed over $release: published by $by, not $publisher"),
+            "{file} ({id}): resolve_release passes over another publisher's release"
+        );
+    }
+    crate::release_cut::a_release_not_the_apps_or_unattested_never_runs();
 }
