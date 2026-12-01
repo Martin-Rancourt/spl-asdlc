@@ -13,6 +13,14 @@ const BRANCH2: &str = "release/2026-10-06-09-00-utc";
 /// `w`'s cycle of `rc.1` opened, then abandoned; `rc.2` cut on a new release
 /// branch, its gate green. The abandoned cycle's release item is returned.
 fn recut(w: &World) -> String {
+    let abandoned = abandon(w);
+    cut_again(w);
+    abandoned
+}
+
+/// `w`'s cycle of `rc.1` opened, then abandoned: its release branch deleted,
+/// its tag kept. The abandoned cycle's release item is returned.
+fn abandon(w: &World) -> String {
     w.tick();
     let abandoned = w.release_item().key;
     w.github.state.borrow_mut().compares.insert(
@@ -22,6 +30,12 @@ fn recut(w: &World) -> String {
     let t = w.tick_ctx();
     let mut log = ActionLog::in_memory();
     crate::verbs::abandon(&t, &mut log, "me").unwrap();
+    abandoned
+}
+
+/// `rc.2` cut on a new release branch after `rc.1`'s cycle was abandoned,
+/// its gate green.
+fn cut_again(w: &World) {
     {
         let mut s = w.github.state.borrow_mut();
         s.tags.insert(
@@ -63,7 +77,6 @@ fn recut(w: &World) -> String {
         gate_run(2, CAND2, "c2", Some("success")),
         gate_run(1, CAND, "c1", Some("success")),
     ]);
-    abandoned
 }
 
 /// Every release item of v1.2.0.
@@ -185,6 +198,123 @@ fn the_next_cut_after_an_abandon_opens_a_second_release_item_and_records_its_can
     assert_eq!(cycle.item.key, open.key);
     assert_eq!(cycle.candidate.first_rc, 2);
     assert_eq!(cycle.candidate.pass(), 1);
+}
+
+#[test]
+fn the_passes_after_an_abandon_open_no_release_item_and_report_nothing() {
+    // ASDLC-A576: `rc.1` stays the newest candidate, its cycle abandoned and
+    // its release branch gone; until the next cut the version has no cycle
+    // in flight.
+    let w = World::new();
+    let abandoned = abandon(&w);
+    let tracker_writes = w.tracker.writes().len();
+    let github_writes = w.github.writes().len();
+
+    for _ in 0..3 {
+        let r = w.tick();
+        assert!(r.ok(), "{r:?}");
+    }
+
+    let items = release_items(&w);
+    assert_eq!(items.len(), 1, "no new release item: {items:?}");
+    assert_eq!(items[0].key, abandoned);
+    assert_eq!(items[0].state.status, Some(Status::Canceled));
+    assert_eq!(
+        &w.tracker.writes()[tracker_writes..],
+        &[] as &[String],
+        "no tracker write"
+    );
+    assert_eq!(
+        &w.github.writes()[github_writes..],
+        &[] as &[String],
+        "no GitHub write"
+    );
+    let err = crate::verbs::status(&w.tick_ctx()).err().unwrap();
+    assert!(
+        err.contains(&format!("the cycle of {CAND} was abandoned")),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_new_cut_after_the_quiet_passes_opens_its_own_cycle() {
+    let w = World::new();
+    let abandoned = abandon(&w);
+    for _ in 0..2 {
+        let r = w.tick();
+        assert!(r.ok(), "{r:?}");
+    }
+    assert_eq!(release_items(&w).len(), 1);
+
+    cut_again(&w);
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+
+    let open = open_release(&w);
+    assert_ne!(open.key, abandoned);
+    assert_eq!(open.state.status, Some(Status::InProgress));
+    let marker = texts::marker("candidate", &[("tag", CAND2)]);
+    assert!(
+        w.tracker
+            .comments(&open.key)
+            .unwrap()
+            .iter()
+            .any(|c| c.by_bridge && texts::has_marker(&c.body, &marker)),
+        "rc.2 recorded on the new cycle's item"
+    );
+    let (cycle, _) = crate::verbs::status(&w.tick_ctx()).unwrap();
+    assert_eq!(cycle.item.key, open.key);
+    assert_eq!((cycle.candidate.rc, cycle.candidate.first_rc), (2, 2));
+}
+
+#[test]
+fn a_candidate_the_abandoned_cycle_never_recorded_is_still_reported_without_a_branch() {
+    // Fail-closed: only the abandoned cycle's own candidates go quiet. `rc.2`
+    // cut after the abandon, but held by no release branch, is a real
+    // problem and stays one.
+    let w = World::new();
+    abandon(&w);
+    {
+        let mut s = w.github.state.borrow_mut();
+        s.tags.insert(
+            repo(),
+            vec![tag("acme-v1.1.0", "r0"), tag(CAND, "c1"), tag(CAND2, "c2")],
+        );
+        s.commits.insert(
+            (repo(), "c2".into()),
+            Ok(Commit {
+                sha: "c2".into(),
+                message: "chore: candidate".into(),
+                committer_date: Timestamp::parse("2026-10-05T11:50:00Z"),
+                parents: vec![],
+            }),
+        );
+    }
+    let r = w.tick();
+    assert!(
+        r.failures
+            .iter()
+            .any(|f| f.contains(&format!("no release branch holds {CAND2}"))),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn an_abandoned_candidate_a_release_branch_still_holds_is_not_quiet() {
+    // The abandon deletes the release branch; a branch that holds the
+    // candidate again (made by hand, say) is not the clearly abandoned case.
+    let w = World::new();
+    abandon(&w);
+    {
+        let mut s = w.github.state.borrow_mut();
+        s.branches.insert(repo(), vec![tag(BRANCH, "c1")]);
+    }
+    let t = w.tick_ctx();
+    let shape = crate::method::release::shape::Shape::of(&w.config.product.name, &w.config.release);
+    let (c, _) = crate::tick::release::newest(&t, &shape).unwrap().unwrap();
+    assert!(!crate::tick::release::abandoned_candidate(&t, &shape, &c).unwrap());
+    w.github.state.borrow_mut().branches.insert(repo(), vec![]);
+    assert!(crate::tick::release::abandoned_candidate(&t, &shape, &c).unwrap());
 }
 
 #[test]
