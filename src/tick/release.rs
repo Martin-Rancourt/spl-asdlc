@@ -583,7 +583,15 @@ fn cycle_pass(
     stagnation(t, log, report, &item, &candidate, &decision);
     // With `auto_candidate`, the next candidate once the fixes are merged.
     super::auto_candidate::cut(
-        t, log, report, &item, &candidate, &branch, &label, &decision,
+        t,
+        log,
+        report,
+        &item,
+        &candidate,
+        &branch,
+        &label,
+        &decision,
+        &merged_pulls,
     );
     false
 }

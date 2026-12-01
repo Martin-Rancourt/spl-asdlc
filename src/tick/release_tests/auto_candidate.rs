@@ -21,6 +21,14 @@ fn edited(edits: &[(&str, &str)]) -> Config {
 
 const AUTO: (&str, &str) = ("auto_candidate = false", "auto_candidate = true");
 
+/// Where a fix ticket's PR into the release branch stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fix {
+    Merged,
+    Open,
+    Draft,
+}
+
 impl World {
     /// The example as edited, the cycle opened.
     fn opened(edits: &[(&str, &str)]) -> World {
@@ -82,6 +90,47 @@ impl World {
             findings::blocker_marker(&release.key)
         );
         self.tracker.seed(key, "Finding", &body, status, &[LABEL]);
+    }
+
+    /// The ticket `key`'s contract, its one acceptance box `ticked` or not.
+    fn contract(&self, key: &str, ticked: bool) {
+        let item = self.tracker.item(key);
+        let mark = if ticked { "x" } else { " " };
+        let body = item.description.replacen(
+            "\n\n",
+            &format!("\n\n## Acceptance criteria\n- [{mark}] fixed\n\n## Business rules\nNo new rule.\n\n"),
+            1,
+        );
+        self.tracker.update_description(key, &body).unwrap();
+    }
+
+    /// PR #`number`, linked to the ticket `key`, its base the release
+    /// branch: merged (by a person, outside the bridge), open or a draft.
+    fn fix_pr(&self, key: &str, number: u64, state: Fix) {
+        let mut pr = pull_request(number);
+        pr.base_ref = BRANCH.into();
+        pr.head_ref = format!("fix/{}-the-gate", key.to_ascii_lowercase());
+        pr.title = format!("fix: the gate ({key})");
+        self.tracker.link(key, &pr.url);
+        let mut s = self.github.state.borrow_mut();
+        if state == Fix::Merged {
+            pr.state = PrState::Merged;
+            pr.merge_commit_sha = Some(format!("fix{number}"));
+            s.merged_pulls
+                .get_mut(&repo())
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .push(pr);
+        } else {
+            pr.draft = state == Fix::Draft;
+            s.open_pulls
+                .get_mut(&repo())
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .push(pr);
+        }
     }
 }
 
@@ -161,6 +210,99 @@ fn no_cut_while_a_fix_ticket_of_the_release_is_before_to_deploy() {
         .unwrap();
     w.tick();
     assert_eq!(w.dispatches(), vec![DISPATCH.to_string()]);
+}
+
+/// The example as edited, the cycle opened, the gate of its candidate red:
+/// a gate-fix ticket of that candidate is in flight.
+fn red(edits: &[(&str, &str)]) -> World {
+    let w = World::opened(edits);
+    w.red_settled(1, CAND, "c1", r#""unit""#);
+    w
+}
+
+/// ASDLC-P4KZ: the release pass runs before the PR pass, which moves a
+/// merged fix's ticket To Deploy. A fix merged into the release branch
+/// while its ticket is still In Progress or In Review counts as merged: the
+/// next candidate is cut on that very tick, not one tick later.
+#[test]
+fn a_fix_merged_into_the_release_branch_cuts_on_the_same_tick_before_its_ticket_moves() {
+    for status in [Status::InProgress, Status::InReview] {
+        let w = red(&[AUTO]);
+        w.gate_fix_in("ABC-90", status);
+        w.contract("ABC-90", true);
+        w.blocking_finding_in("ABC-91", status);
+        w.contract("ABC-91", true);
+        w.fix_pr("ABC-90", 41, Fix::Merged);
+        w.fix_pr("ABC-91", 42, Fix::Merged);
+        w.fix_merged("f1");
+        // The release pass reads the tickets before any status moves.
+        assert_eq!(w.tracker.item("ABC-90").state.status, Some(status));
+        assert_eq!(w.tracker.item("ABC-91").state.status, Some(status));
+        let r = w.tick();
+        assert_eq!(
+            w.dispatches(),
+            vec![DISPATCH.to_string()],
+            "{status:?}: cut on the tick that finds the fixes merged: {r:?}"
+        );
+        assert_eq!(w.cut_comments(), 1);
+        assert_eq!(w.gate_fixes().len(), 1, "the bridge opened no other");
+        assert_ne!(
+            w.tracker.item("ABC-90").state.status,
+            Some(Status::Done),
+            "the gate is red: nothing closed the gate fix"
+        );
+    }
+}
+
+/// ASDLC-P4KZ: a fix ticket still before To Deploy holds the cut unless its
+/// fix is merged into the release branch and done: with no merged PR, with
+/// a PR of it still open into the release branch (a draft too), or with a
+/// box of its contract open, the bridge cuts nothing.
+#[test]
+fn a_fix_ticket_with_an_open_pr_or_no_merged_pr_still_holds_the_cut() {
+    // Only its PR, still open.
+    let w = red(&[AUTO]);
+    w.gate_fix_in("ABC-90", Status::InReview);
+    w.contract("ABC-90", true);
+    w.fix_pr("ABC-90", 41, Fix::Open);
+    w.fix_merged("f1");
+    w.tick();
+    assert!(w.dispatches().is_empty(), "open: {:?}", w.dispatches());
+
+    // One PR merged, another of the same ticket still open, as a draft.
+    let w = red(&[AUTO]);
+    w.gate_fix_in("ABC-90", Status::InProgress);
+    w.contract("ABC-90", true);
+    w.fix_pr("ABC-90", 41, Fix::Merged);
+    w.fix_pr("ABC-90", 43, Fix::Draft);
+    w.fix_merged("f1");
+    w.tick();
+    assert!(w.dispatches().is_empty(), "second PR: {:?}", w.dispatches());
+
+    // Its fix merged, but another fix ticket has no merged PR.
+    let w = red(&[AUTO]);
+    w.gate_fix_in("ABC-90", Status::InProgress);
+    w.contract("ABC-90", true);
+    w.fix_pr("ABC-90", 41, Fix::Merged);
+    w.blocking_finding_in("ABC-91", Status::InProgress);
+    w.contract("ABC-91", true);
+    w.fix_merged("f1");
+    w.tick();
+    assert!(
+        w.dispatches().is_empty(),
+        "no merged PR: {:?}",
+        w.dispatches()
+    );
+
+    // Its PR merged, a box of its contract still open: the state rules
+    // keep it In Progress.
+    let w = red(&[AUTO]);
+    w.gate_fix_in("ABC-90", Status::InProgress);
+    w.contract("ABC-90", false);
+    w.fix_pr("ABC-90", 41, Fix::Merged);
+    w.fix_merged("f1");
+    w.tick();
+    assert!(w.dispatches().is_empty(), "box open: {:?}", w.dispatches());
 }
 
 #[test]
