@@ -7,7 +7,10 @@
 //! Every fix of the release is merged when no gate-fix ticket of the
 //! release (a child of the release item carrying the gate-fix marker) and
 //! no blocking finding's ticket of the release (the release label and the
-//! blocker marker naming the release item) is still before To Deploy. The
+//! blocker marker naming the release item) is still before To Deploy. A
+//! ticket still before To Deploy whose fix is merged into the release
+//! branch counts as merged on the same tick, before the PR pass moves its
+//! status ([`merged_on_branch`]). The
 //! bridge never cuts a candidate already reaching its GO (the GO computed,
 //! or the release tag already there), nor past the last allowed pass
 //! (`release.max_rc_passes`): there the escalation hands the cycle to the
@@ -23,13 +26,16 @@
 use serde_json::json;
 
 use crate::action_log::ActionLog;
+use crate::github::PullRequest;
 use crate::method::release::findings;
 use crate::method::release::go::GoDecision;
 use crate::method::release::shape::Shape;
 use crate::method::texts;
+use crate::method::ticket_state::{self, Facts};
 use crate::method::vocabulary::Status;
 use crate::tracker::Item;
 
+use super::link::{self, Linked};
 use super::merge::{for_tracker, tracker_said};
 use super::release::{self, Candidate};
 use super::{Report, Tick};
@@ -40,8 +46,9 @@ pub fn marker(branch: &str, head: &str) -> String {
 }
 
 /// Cut the next candidate when the policy lets the bridge and the facts
-/// call for it. Reads fail closed: nothing is dispatched, the failure is
-/// reported and the next tick retries.
+/// call for it. `merged_pulls` are the PRs merged into `branch`, as the
+/// release pass read them. Reads fail closed: nothing is dispatched, the
+/// failure is reported and the next tick retries.
 #[allow(clippy::too_many_arguments)]
 pub fn cut(
     t: &Tick,
@@ -52,6 +59,7 @@ pub fn cut(
     branch: &str,
     label: &str,
     decision: &GoDecision,
+    merged_pulls: &[PullRequest],
 ) {
     let cfg = release::section(t);
     if !cfg.auto_candidate || decision.go || c.pass() >= u64::from(cfg.max_rc_passes) {
@@ -99,7 +107,7 @@ pub fn cut(
             return;
         }
     }
-    let pending = match open_fixes(t, item, label) {
+    let pending = match open_fixes(t, item, label, branch, merged_pulls) {
         Ok(p) => p,
         Err(e) => {
             t.unreadable(report, &item.key, e);
@@ -146,10 +154,18 @@ pub fn cut(
     );
 }
 
-/// The release's fix tickets still before To Deploy: its gate-fix tickets
-/// and its blocking findings' tickets. A state outside the status table
-/// counts as open unless the tracker resolved it (fail-closed).
-pub fn open_fixes(t: &Tick, item: &Item, label: &str) -> Result<Vec<String>, String> {
+/// The release's fix tickets whose fix is not merged yet: its gate-fix
+/// tickets and its blocking findings' tickets still before To Deploy,
+/// unless their fix is merged into the release branch already
+/// ([`merged_on_branch`]). A state outside the status table counts as
+/// open unless the tracker resolved it (fail-closed).
+pub fn open_fixes(
+    t: &Tick,
+    item: &Item,
+    label: &str,
+    branch: &str,
+    merged_pulls: &[PullRequest],
+) -> Result<Vec<String>, String> {
     let children = release::release_children(t, item).map_err(|e| format!("children: {e}"))?;
     let gate_fixes = children
         .into_iter()
@@ -162,13 +178,86 @@ pub fn open_fixes(t: &Tick, item: &Item, label: &str) -> Result<Vec<String>, Str
         .filter(|i| {
             findings::parse_blocker_marker(&i.description).as_deref() == Some(item.key.as_str())
         });
-    let mut open: Vec<String> = Vec::new();
+    let mut before: Vec<Item> = Vec::new();
     for i in gate_fixes.chain(findings) {
-        if !i.archived && before_to_deploy(&i) && !open.contains(&i.key) {
-            open.push(i.key);
+        if !i.archived && before_to_deploy(&i) && !before.iter().any(|b| b.key == i.key) {
+            before.push(i);
         }
     }
-    Ok(open)
+    if before.is_empty() {
+        return Ok(Vec::new());
+    }
+    let merged = merged_on_branch(t, branch, merged_pulls, &before)?;
+    Ok(before
+        .into_iter()
+        .filter(|i| !merged.contains(&i.key))
+        .map(|i| i.key)
+        .collect())
+}
+
+/// The tickets of `pending` (each still before To Deploy) whose fix is
+/// merged into the release branch, though the PR pass, which runs after the
+/// release pass, has not moved their status yet: a PR merged into `branch`
+/// is linked to the ticket, no open PR into `branch` is (a draft included),
+/// and the state rules would put it To Deploy (every box of its contract
+/// outside `## Post deploy` checked, `ticket_state::decide`). A ticket
+/// whose fix PR is still open, or with no merged PR, stays pending. A link
+/// that cannot be read is an error, never "not linked" (fail-closed).
+fn merged_on_branch(
+    t: &Tick,
+    branch: &str,
+    merged_pulls: &[PullRequest],
+    pending: &[Item],
+) -> Result<Vec<String>, String> {
+    let on_branch: Vec<&PullRequest> = merged_pulls
+        .iter()
+        .filter(|p| p.base_ref == branch)
+        .collect();
+    if on_branch.is_empty() {
+        return Ok(Vec::new());
+    }
+    let merged = tickets_of(t, &on_branch)?;
+    let complete: Vec<&Item> = pending
+        .iter()
+        .filter(|i| merged.iter().any(|k| k.eq_ignore_ascii_case(&i.key)))
+        .filter(|i| {
+            let facts = Facts {
+                open: &[],
+                open_known: true,
+                description: &i.description,
+                merged: true,
+            };
+            matches!(ticket_state::decide(&facts), Some((Status::ToDeploy, _)))
+        })
+        .collect();
+    if complete.is_empty() {
+        return Ok(Vec::new());
+    }
+    let open = t
+        .github
+        .open_pulls(&t.repo, Some(branch))
+        .map_err(|e| format!("the open PRs of {branch}: {e}"))?;
+    let open: Vec<&PullRequest> = open.iter().filter(|p| p.base_ref == branch).collect();
+    let in_flight = tickets_of(t, &open)?;
+    Ok(complete
+        .into_iter()
+        .filter(|i| !in_flight.iter().any(|k| k.eq_ignore_ascii_case(&i.key)))
+        .map(|i| i.key.clone())
+        .collect())
+}
+
+/// The tickets `prs` are linked to (`link::ticket_item`), each PR resolved
+/// once: a PR no ticket names, or several do, names none.
+fn tickets_of(t: &Tick, prs: &[&PullRequest]) -> Result<Vec<String>, String> {
+    let mut keys = Vec::new();
+    for pr in prs {
+        match link::ticket_item(pr, t.tracker, &t.config.tracker) {
+            Ok(Linked::One(ticket)) => keys.push(ticket.key),
+            Ok(Linked::None | Linked::Several(_)) => {}
+            Err(e) => return Err(format!("the ticket of PR #{}: {e}", pr.number)),
+        }
+    }
+    Ok(keys)
 }
 
 /// Whether a ticket's fix is not merged yet: Triage to In Review, or an
