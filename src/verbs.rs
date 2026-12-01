@@ -71,8 +71,17 @@ pub fn cycle_on(t: &Tick, branch: Option<&str>) -> Result<Cycle, String> {
             })?
         }
     };
-    let item = release::find_release_item(t, &shape, candidate.version)?
-        .ok_or("no release item yet: the next tick creates it")?;
+    let item = match release::find_release_item(t, &shape, candidate.version)? {
+        Some(item) => item,
+        // The tick opens no release item for an abandoned cycle (ASDLC-A576).
+        None if release::abandoned_candidate(t, &shape, &candidate)? => {
+            return Err(format!(
+                "no cycle in flight: the cycle of {} was abandoned; the next cut starts a new one",
+                candidate.tag
+            ));
+        }
+        None => return Err("no release item yet: the next tick creates it".into()),
+    };
     candidate.first_rc = release::cycle_start(t, &shape, candidate.version, candidate.rc)?;
     let branch = release::release_branch(t, &shape, &candidate).ok();
     Ok(Cycle {
