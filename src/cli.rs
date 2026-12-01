@@ -1127,6 +1127,28 @@ fn doctor(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> ExitCode {
+    if let Ok(runner) = crate::update::RunnerConfig::read(file) {
+        let checks = runner.queue_checks();
+        if json {
+            let _ = writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&checks).expect("checks serialise")
+            );
+        } else {
+            for check in &checks {
+                let _ = writeln!(out, "{check}");
+            }
+        }
+        return if checks
+            .iter()
+            .all(|c| c.verdict == crate::doctor::Verdict::Ok)
+        {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        };
+    }
     let c = match connect(file, instance, reach) {
         Ok(c) => c,
         Err(e) => {

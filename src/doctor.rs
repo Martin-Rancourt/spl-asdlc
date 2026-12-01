@@ -1668,7 +1668,7 @@ fn fix_of(name: &str, config: &Config) -> Fix {
     }
 }
 
-fn webhook_queue(config: &Config) -> Check {
+pub(crate) fn webhook_queue(config: &Config) -> Check {
     if config.bridge.queue_url.is_none() {
         return check(
             "webhook queue",

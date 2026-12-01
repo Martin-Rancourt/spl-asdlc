@@ -76,3 +76,32 @@ Run `node --test relay/worker.test.mjs` and `cargo test --locked`. Deliver an Ap
 webhook from GitHub's recent deliveries and observe the next watch tick without
 waiting for the poll interval. Stop the relay: periodic ticks must continue.
 Deployment is optional; the tests do not provision a Cloudflare account.
+
+## The published runner
+
+For `spl-asdlc runner --file spl-asdlc-runner.toml`, put the queue settings
+in that **runner file**, at the top level (not in a `[bridge]` table):
+
+```toml
+major = 1
+files = ["/srv/bridge/project-a.toml", "/srv/bridge/project-b.toml"]
+interval_seconds = 300
+queue_url = "https://relay.example.org"
+queue_token = "env:SPL_ASDLC_QUEUE_TOKEN"
+```
+
+Set the referenced environment variable in the runner service's environment.
+The relay's repository allowlist must include every repository served by these
+files. `spl-asdlc doctor --file spl-asdlc-runner.toml` checks authenticated queue
+health for each repository without consuming hints. Without `queue_url`, it
+reports `disabled; periodic polling only`.
+
+Between periodic passes, the runner long-polls each served repository in parallel.
+A hint wakes that repository's tick and GitHub sync on the supervisor thread;
+repeated hints coalesce into one pending wake per repository. Hints never supply
+commands or release decisions. A wake does not reset the periodic deadline;
+a pass already running finishes before the next pass starts. Queue errors are
+reported once per affected configuration, which then uses periodic polling only
+until the runner restarts. Without a queue, the update, full pass and sleep cycle
+is unchanged. Queue settings in project `[bridge]` tables still serve `watch`;
+they do not opt the supervisor into queue consumption.
