@@ -7010,6 +7010,113 @@ fn after_a_retraction_the_next_green_candidate_gets_the_go_on_the_same_version()
     assert_eq!(w.go_comments(), 2);
 }
 
+impl World {
+    /// ABC-5 as the sync leaves it once the release is published: merged by
+    /// the bridge, To Deploy, its PR recorded as released in `RELEASE_TAG`.
+    fn recorded_as_released(&self) -> String {
+        let url = "https://github.com/example-org/acme/pull/5";
+        let merged = texts::merged_comment(
+            url,
+            "main",
+            &texts::MergedBy::Bridge {
+                approved_by: None,
+                up_to_date: false,
+            },
+            "To Deploy",
+            "the closure",
+        );
+        self.tracker.comment("ABC-5", &merged).unwrap();
+        self.tracker
+            .record_pr_status(
+                "ABC-5",
+                url,
+                &crate::tracker::PrStatus::Released(RELEASE_TAG.into()),
+            )
+            .unwrap();
+        self.github.state.borrow_mut().compares.insert(
+            (repo(), "m1".into(), RELEASE_TAG.into()),
+            cmp(CompareStatus::Ahead, &[], &[]),
+        );
+        url.to_string()
+    }
+
+    /// The bridge's settlement comments on ABC-5.
+    fn settled_on_abc5(&self) -> Vec<String> {
+        self.tracker
+            .comments("ABC-5")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.body)
+            .filter(|b| b.contains("spl-asdlc:settled"))
+            .collect()
+    }
+}
+
+#[test]
+fn a_pass_that_retracts_a_release_settles_none_of_its_tickets() {
+    // ASDLC-6B6M: the release retracted, then the same pass settled its
+    // tickets as shipped in it.
+    let w = World::published_then(
+        publication_run(50, "c1", Some("failure")),
+        Ok(publication_jobs("failure", "skipped")),
+    );
+    w.recorded_as_released();
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    assert_eq!(w.retract_writes().len(), 2, "retracted");
+    assert_eq!(w.retraction_comments().len(), 1);
+    assert!(w.settled_on_abc5().is_empty(), "{:?}", w.settled_on_abc5());
+    assert_eq!(w.tracker.item("ABC-5").state.status, Some(Status::ToDeploy));
+    assert_eq!(r.retracting, [RELEASE_TAG.to_string()].into());
+    // Nor at a later pass, its tag and release gone though the PR's
+    // recorded status still names it.
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    assert!(w.settled_on_abc5().is_empty(), "{:?}", w.settled_on_abc5());
+    assert_eq!(w.tracker.item("ABC-5").state.status, Some(Status::ToDeploy));
+}
+
+#[test]
+fn a_retraction_cut_short_still_settles_nothing_in_its_release() {
+    // The release's deletion refused: the release and its tag are still
+    // there, but the pass is retracting them.
+    let w = World::published_then(
+        publication_run(50, "c1", Some("failure")),
+        Ok(publication_jobs("failure", "skipped")),
+    );
+    w.recorded_as_released();
+    w.github
+        .fail_writes_starting_with("delete-release", Some(422), "refused");
+    let r = w.tick();
+    assert!(!r.ok(), "the failed deletion is said");
+    assert!(w.github.release(&repo(), RELEASE_TAG).is_ok());
+    assert!(w.release_tag_exists());
+    assert_eq!(w.retraction_comments().len(), 1);
+    assert!(w.settled_on_abc5().is_empty(), "{:?}", w.settled_on_abc5());
+    assert_eq!(w.tracker.item("ABC-5").state.status, Some(Status::ToDeploy));
+}
+
+#[test]
+fn a_ticket_is_settled_in_a_release_kept_by_its_publication() {
+    // The release published and kept (its publication deployed): settled.
+    let w = World::published_then(
+        publication_run(50, "c1", Some("success")),
+        Ok(publication_jobs("success", "success")),
+    );
+    let url = w.recorded_as_released();
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    assert!(w.retract_writes().is_empty());
+    let settled = w.settled_on_abc5();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert!(
+        texts::has_marker(&settled[0], &texts::settled_marker(&url, "Done")),
+        "{}",
+        settled[0]
+    );
+    assert!(r.retracting.is_empty());
+}
+
 #[test]
 fn a_tag_left_by_a_failed_retraction_is_deleted_at_the_next_candidates_go() {
     let w = World::published_then(

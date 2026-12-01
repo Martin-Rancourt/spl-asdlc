@@ -335,7 +335,8 @@ fn merged(t: &Tick, log: &mut ActionLog, report: &mut Report, open: &OpenPrs) {
 /// them by the state rules:
 /// with no PR of theirs open, every box outside `## Post deploy` checked and
 /// a merge recorded, To Deploy while their last merged PR waits for a
-/// release; once a release tag holds it, judged as the closure judges, Done
+/// release; once a release that stands holds it ([`stands`]: never one
+/// this tick retracts), judged as the closure judges, Done
 /// or Post Deploy (never To Deploy: no later closure would judge them); with
 /// nothing to deploy, as at a merge. A box still open leaves the ticket
 /// where it is, and says nothing. The reads go from the cheapest: the
@@ -430,10 +431,17 @@ fn settle_merged_one(
             }
         }
     } else {
-        match recorded_release
-            .map(|tag| Ok(Some(tag)))
-            .unwrap_or_else(|| shipped_in(t, &pr_url))
-        {
+        let shipped_in = match recorded_release {
+            Some(tag) => match stands(t, report, &tag) {
+                // Its recorded release was retracted, or is being so by
+                // this tick: it shipped nothing, and the ticket waits where
+                // it is for the release that ships it (ASDLC-6B6M).
+                Ok(false) => return,
+                stands => stands.map(|_| Some(tag)),
+            },
+            None => shipped_in(t, report, &pr_url),
+        };
+        match shipped_in {
             Ok(None) => (Status::ToDeploy, Judged::State(why), None),
             Ok(Some(tag)) => match judge_shipped(t, ticket, &tag) {
                 Ok((to, why)) => (to, why, Some(tag)),
@@ -503,15 +511,20 @@ enum Judged {
 }
 
 /// The release tag that already holds the merge of this PR: the newest
-/// release tag, when it holds the PR's merge commit. `None` before the
-/// first release, or while the merge waits for one.
-fn shipped_in(t: &Tick, pr_url: &str) -> Result<Option<String>, String> {
+/// release tag, when it holds the PR's merge commit and stands
+/// ([`stands`]). `None` before the first release, or while the merge waits
+/// for one.
+fn shipped_in(t: &Tick, report: &Report, pr_url: &str) -> Result<Option<String>, String> {
     let shape = Shape::of(&t.config.product.name, &t.config.release);
     let tags = t
         .github
         .tags(&t.repo, shape.release_tag_prefix())
         .map_err(|e| e.to_string())?;
-    let Some((tag, _)) = shape.previous_release(tags.iter().map(|r| r.name.as_str()), None) else {
+    let standing = tags
+        .iter()
+        .map(|r| r.name.as_str())
+        .filter(|name| !report.retracting.contains(*name));
+    let Some((tag, _)) = shape.previous_release(standing, None) else {
         return Ok(None);
     };
     let number = pr_url
@@ -528,7 +541,36 @@ fn shipped_in(t: &Tick, pr_url: &str) -> Result<Option<String>, String> {
         .github
         .compare_status(&t.repo, &sha, &tag)
         .map_err(|e| e.to_string())?;
-    Ok(matches!(status, CompareStatus::Ahead | CompareStatus::Identical).then_some(tag))
+    if !matches!(status, CompareStatus::Ahead | CompareStatus::Identical) {
+        return Ok(None);
+    }
+    Ok(published(t, &tag)?.then_some(tag))
+}
+
+/// Whether `tag` stands as a release that shipped: not retracted by this
+/// tick, its tag there and its GitHub release published. A status recorded
+/// before a retraction may still name a release that is gone, or going
+/// (ASDLC-6B6M).
+fn stands(t: &Tick, report: &Report, tag: &str) -> Result<bool, String> {
+    if report.retracting.contains(tag) {
+        return Ok(false);
+    }
+    let tagged = t
+        .github
+        .tags(&t.repo, tag)
+        .map_err(|e| format!("the tag {tag}: {e}"))?
+        .iter()
+        .any(|r| r.name == tag);
+    Ok(tagged && published(t, tag)?)
+}
+
+/// Whether the GitHub release of `tag` is there and published.
+fn published(t: &Tick, tag: &str) -> Result<bool, String> {
+    match t.github.release(&t.repo, tag) {
+        Ok(r) => Ok(!r.draft),
+        Err(e) if e.is_not_found() => Ok(false),
+        Err(e) => Err(format!("the release {tag}: {e}")),
+    }
 }
 
 /// A shipped ticket judged as the closure judges it (spec 05 §11): the
