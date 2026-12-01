@@ -65,6 +65,9 @@ enum Command {
         /// Read for real, write nothing: print what the tick would do.
         #[arg(long)]
         dry_run: bool,
+        /// Reconcile workflow pins with this binary before the normal pass.
+        #[arg(long, hide = true)]
+        sync_pins: bool,
         /// The action log (default: the user's state directory).
         #[arg(long, visible_alias = "action-log")]
         log: Option<PathBuf>,
@@ -378,11 +381,13 @@ where
             files,
             instance,
             dry_run,
+            sync_pins,
             log,
         } => tick(
             &files,
             instance.as_deref(),
             dry_run,
+            sync_pins,
             log,
             Reach::process(),
             &mut out,
@@ -598,10 +603,12 @@ fn each_repository<'a>(
     code
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tick(
     files: &[PathBuf],
     instance: Option<&std::path::Path>,
     dry_run: bool,
+    sync_pins: bool,
     log_path: Option<PathBuf>,
     reach: Reach,
     out: &mut dyn Write,
@@ -690,7 +697,18 @@ fn tick(
             Some(p) => ActionLog::at(p),
             None => ActionLog::in_memory(),
         };
-        let report = crate::tick::run(&t, &mut log);
+        let mut report = crate::tick::Report::default();
+        let aligned = !sync_pins || crate::tick::pin_update::reconcile(&t, &mut log, &mut report);
+        if aligned {
+            let normal = crate::tick::run(&t, &mut log);
+            report.actions += normal.actions;
+            report.failures.extend(normal.failures);
+            report.out_of_time |= normal.out_of_time;
+            report.waiting.extend(normal.waiting);
+            report.paused |= normal.paused;
+            report.notes.extend(normal.notes);
+            report.retracting.extend(normal.retracting);
+        }
         let mut step = Step::Done;
         // A waiting note is said by the report's own line below.
         for e in log
@@ -1400,6 +1418,7 @@ fn watch(
                 &[file.to_path_buf()],
                 instance,
                 false,
+                true,
                 None,
                 Reach::process(),
                 out,
@@ -1422,6 +1441,7 @@ fn watch(
                             &[file.to_path_buf()],
                             instance,
                             false,
+                            true,
                             None,
                             Reach::process(),
                             out,
@@ -1619,6 +1639,7 @@ mod tests {
                     instance,
                     dry_run,
                     log,
+                    ..
                 } => ("tick", files, instance, dry_run, log),
                 Command::Sync {
                     files,

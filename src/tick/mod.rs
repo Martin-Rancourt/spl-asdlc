@@ -21,6 +21,7 @@ pub mod merge;
 pub mod merge_back;
 pub mod method_texts;
 pub mod pause;
+pub mod pin_update;
 pub mod post_deploy;
 pub mod release;
 pub mod release_note;
