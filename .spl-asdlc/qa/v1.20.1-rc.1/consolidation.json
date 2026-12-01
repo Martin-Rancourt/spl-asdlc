@@ -1,0 +1,8 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v1.20.1-rc.1",
+  "item": "ASDLC-TAHS",
+  "verdict": "go",
+  "between_angles": "Security is the only configured release angle at the candidate (.spl-asdlc/config.toml at v1.20.1-rc.1 has one [[release.angles]] entry, key security), and its report (ASDLC-5YEF) is the only one under .spl-asdlc/qa/v1.20.1-rc.1/, so no two angles can each assume the other covered something. I compared the full v1.20.0..v1.20.1-rc.1 change set (17 files: #270 release note, #274 ASDLC-JAR3, #275 ASDLC-D5D8, the v1.20.0-rc.1 QA records, the version bump) with the report's checked scope: every changed source file (src/tick/merge.rs, src/config/mod.rs, raw.rs, overlay.rs, src/doctor.rs, src/github/rest.rs, src/tick/contract_check.rs) is named there, and no file under .github/, actions/ or scripts/ changed, so the workflows and release chain stay as reviewed at v1.20.0-rc.1. I read the diff of docs/reference/08-configuration.md, src/config/overlay.rs, src/github/rest.rs and src/tick/contract_check.rs myself: review.coordinator_assignees is an instance-overlay key, so no identity enters the tree; the errors array added to the action log echoes only fields the bridge sent; the contract check now skips closed and merged PRs. The functional behaviour of the independent PR consolidation (rule K8RM) has no functional release angle; it is owned by the PR review of #275 and by its six named tests, green in the release gate run on 9b961a0. The documented deployment order (install a bridge that knows the key before adding it to a live overlay) is an operating note, not a gap. Findings of earlier candidates stay ticketed and untouched by this candidate. No concern was found unowned or between angles.",
+  "findings": []
+}

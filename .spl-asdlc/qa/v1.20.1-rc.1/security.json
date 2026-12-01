@@ -1,0 +1,21 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v1.20.1-rc.1",
+  "angle": "security",
+  "item": "ASDLC-5YEF",
+  "verdict": "go",
+  "checked": [
+    "Tag annotation of v1.20.1-rc.1 at 9b961a0, on release/2026-11-30-21-48-utc: Release-Class routine, base v1.20.0, surfaces none; branch qa/v1.20.1-rc.1/security cut from the tag",
+    "git diff v1.20.0..v1.20.1-rc.1: 17 files (#270 release note, #274 ASDLC-JAR3, #275 ASDLC-D5D8, the v1.20.0-rc.1 QA records); no change under .github/, actions/ or scripts/, so the reusable workflows, the action and the release chain are as reviewed at v1.20.0-rc.1",
+    "Project checklist: cargo test --locked at v1.20.1-rc.1 pass (1208 unit + 238 tests/workflows + integration suites, 0 failed); scripts/check-no-instance-names.sh pass (exit 0, identifier forms only: SPL_ASDLC_FORBIDDEN_WORDS is a CI secret, not set locally); the release gate run on 9b961a0: completed, success",
+    "src/tick/merge.rs counted_coordinators (ASDLC-D5D8): the owner's GitHub login joins the counted approvers only when the PR author is a coordinator and every App coordinator is that author; refused when the owner is the author, is an App ([bot]) or already listed; approvals still come from GitHub reviews at the head, so the tracker assignee grants no approval power",
+    "src/tick/merge.rs consolidation_coordinator and repair_self_consolidations (rule K8RM): participant chosen only from the explicit review.coordinator_assignees map, never derived from an App slug; the author's own participant skipped; an unmapped independent agent stops the round (no owner escalation); repair only reassigns open consolidation items of this PR's round assigned to the author's mapped participant",
+    "src/config/mod.rs, raw.rs, overlay.rs: review.coordinator_assignees validated against review.coordinators (App aliases folded by login_key, duplicates and empty values refused), instance-overlay key only, so no participant name in the tree (BR-ASDLC-001)",
+    "src/doctor.rs independent_coordinators and participants(): a single agent coordinator or an unmapped agent reported Invalid; mapped participants checked against the tracker",
+    "src/github/rest.rs message_of (ASDLC-JAR3): GitHub's `errors` array now reaches the action log, clipped; it echoes fields the bridge itself sent (check run name, output, head_sha), no token or key; src/tick/contract_check.rs publishes no check on a closed or merged PR",
+    "Business rule K8RM: its six named tests ran green in the suite above",
+    "GitHub rulesets re-read via the API: main and release/** (deletion, non_fast_forward, pull_request, required_status_checks) and tag v*.*.* (deletion, update, non_fast_forward, updated 2026-11-29 16:44 UTC) unchanged since v1.20.0-rc.1",
+    "Open findings of earlier candidates accepted non-blocking and ticketed (v1.20.0-rc.1 security-1 workflow binary fetch on SHA256SUMS only, security-2 attestation bound to a tag name; v1.19.0-rc.2 security-1 moving tags outside the ruleset; v1.19.0-rc.1 security-1/2): still present, untouched by this candidate, not re-reported to avoid duplicate tickets"
+  ],
+  "findings": []
+}

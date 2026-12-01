@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.20.1](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.20.0...v1.20.1) (2026-11-30)
+
+EN: When one of the automated reviewers is also the one who wrote a pull request, another reviewer now approves it instead of leaving it to wait for your own approval by hand.
+
+FR : Quand un des réviseurs automatisés est aussi celui qui a écrit une pull request, un autre réviseur l'approuve maintenant, au lieu de la laisser attendre votre approbation manuelle.
+
 ## [1.20.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.19.0...v1.20.0) (2026-11-29)
 
 EN: This release makes the release pipeline steadier under real-world messiness: pull requests and tickets are tracked more carefully, a release recovers better from a bad build or a review that needed changes, and a few integrity checks around updates and shared messages are tightened.
