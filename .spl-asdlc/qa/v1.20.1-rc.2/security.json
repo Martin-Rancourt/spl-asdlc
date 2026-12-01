@@ -1,0 +1,21 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v1.20.1-rc.2",
+  "angle": "security",
+  "item": "ASDLC-HNAQ",
+  "verdict": "go",
+  "checked": [
+    "Tag annotation of v1.20.1-rc.2 at c0328d5, tip of release/2026-11-30-21-48-utc: Release-Class routine, base v1.20.0, surfaces none; branch qa/v1.20.1-rc.2/security cut from the tag",
+    "git diff v1.20.1-rc.1..v1.20.1-rc.2: 10 files (#280 ASDLC-3JJ3, #277 unified release note, the v1.20.1-rc.1 QA records). The six caller workflows (pr-edit, pr, release-cut, release-gate-auto-rerun, release-gate, release-publish) change only their Martin-Rancourt/spl-asdlc refs from @v1.17 to @v1.20 and release-cut's spl-asdlc-version input; no permissions, trigger, secret, with-input or shell step changed; the secrets passed (App id and key to release-cut and the publish close stage, CARGO_REGISTRY_TOKEN to the crate step) are the ones already reviewed",
+    "What @v1.20 resolves to: the remote minor tag v1.20 points at the commit of v1.20.0 (62ea22b), and git diff v1.20.0..v1.20.1-rc.2 over .github/workflows/asdlc-*, actions/ and scripts/ is empty, so the callers now run the reusable workflows and the required-check action as reviewed at v1.20.0-rc.1",
+    "Release branch workflows against main: only asdlc-release-cut.yml differs (a later main change, not embarked); the six caller files are identical to main's, as ASDLC-3JJ3 requires",
+    ".spl-asdlc/process.md: one sentence added (move a review item to In Progress as you start); no privilege or trust change",
+    "CHANGELOG.md: the unified bilingual note of 1.20.1 replaces the generated list; no identifier, link to a private surface or instance data",
+    "PR #280 history: opened by an agent App, returned to draft by the bridge on red CI, marked ready, merged by the bridge with no review; consistent with the declared posture ([review] angles = [] in .spl-asdlc/config.toml: a PR merges on its CI) and with the release/** ruleset (pull_request with 0 approvals, required checks title and required-check); this release review is the compensating read of its diff, done above",
+    "Project checklist: cargo test --locked at v1.20.1-rc.2 pass (1489 tests across unit, tests/workflows and integration suites, 0 failed); scripts/check-no-instance-names.sh pass (exit 0, identifier forms only: SPL_ASDLC_FORBIDDEN_WORDS is a CI secret, not set locally); the release gate run on c0328d5: completed, success",
+    "GitHub rulesets re-read via the API: main, release/** and tag v*.*.* active, none updated since v1.20.1-rc.1 (tag ruleset last updated 2026-11-29 16:44 UTC)",
+    "Source of the bridge (src/) unchanged since v1.20.1-rc.1, whose security review covered ASDLC-JAR3 and ASDLC-D5D8 (rule K8RM); not re-read line by line",
+    "Open findings of earlier candidates accepted non-blocking and ticketed (v1.20.0-rc.1 security-1 binary fetch on SHA256SUMS only, security-2 attestation bound to a tag name; v1.19.0-rc.2 security-1 moving minor tags such as v1.20, which the callers now follow, outside the tag ruleset; v1.19.0-rc.1 security-1/2): still present, untouched by this candidate, not re-reported to avoid duplicate tickets"
+  ],
+  "findings": []
+}
