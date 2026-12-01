@@ -87,6 +87,10 @@ pub struct Report {
     /// What the host should know that is no failure: a pause switch that
     /// could not be read, and so did not pause.
     pub notes: Vec<String>,
+    /// The release tags this tick retracts, or began to: no ticket is
+    /// settled as shipped in one of them, whatever a read made before the
+    /// retraction says (ASDLC-6B6M).
+    pub retracting: std::collections::BTreeSet<String>,
 }
 
 /// What became of a notice ([`Tick::notify`]).

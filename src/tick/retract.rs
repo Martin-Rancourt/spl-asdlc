@@ -105,6 +105,9 @@ pub fn retract(
     why: &str,
     by: &str,
 ) -> bool {
+    // From here on, nothing this tick settles a ticket as shipped in it,
+    // even when a step below fails (ASDLC-6B6M).
+    report.retracting.insert(tag.to_string());
     let marker = marker(tag, sha);
     match tracker_said(t, &item.key, &marker) {
         Ok(true) => {}
@@ -168,6 +171,7 @@ pub fn delete_tag(
     tag: &str,
     sha: &str,
 ) -> bool {
+    report.retracting.insert(tag.to_string());
     match release_tag_commit(t, tag) {
         Ok(None) => true,
         Ok(Some(on)) if on == sha => t
