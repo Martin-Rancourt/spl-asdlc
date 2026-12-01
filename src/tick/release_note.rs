@@ -4,6 +4,8 @@
 //! of them blocks the release item, so the GO, and with it the publication,
 //! waits for it through the release item's own blockers (spec 05 §8).
 
+use std::collections::BTreeSet;
+
 use serde_json::json;
 
 use super::identity;
@@ -42,11 +44,62 @@ pub fn marker(version: &str, step: Step) -> String {
     )
 }
 
+/// The token every note-task marker starts with, whatever its version and
+/// step.
+const NOTE_TOKEN: &str = "spl-asdlc:release-note version=";
+
 /// Whether a description carries the marker of a release's note task, of
-/// any version and step: the closure closes it as a child of its release,
-/// its PR merged on the release branch after the candidate (ASDLC-DJCU).
+/// any version and step, anywhere in it. Text anyone can paste: it only
+/// says where to look; [`bridge_markers`] says whether the item is the
+/// bridge's note task (ASDLC-MTSF).
 pub fn is_note_task(description: &str) -> bool {
-    description.contains("spl-asdlc:release-note version=")
+    description.contains(NOTE_TOKEN)
+}
+
+/// The note-task markers a text carries as lines of their own, hidden or
+/// visible, as tokens: the form the bridge writes them in, which a marker
+/// quoted inside a sentence never takes.
+fn marker_lines(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .map(str::trim)
+        .filter_map(|l| {
+            l.strip_prefix("<!--")
+                .and_then(|l| l.strip_suffix("-->"))
+                .or_else(|| l.strip_prefix('`').and_then(|l| l.strip_suffix('`')))
+                .map(str::trim)
+        })
+        .filter(|tok| tok.starts_with(NOTE_TOKEN))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The note-task markers by which `i` is the bridge's own note task of the
+/// release `release` (ASDLC-MTSF), as tokens; empty when it is not one. The
+/// item must be a child of the release, and its description must carry the
+/// marker as a line of its own, the marker the bridge's identity comment on
+/// it carries too: the bridge posts that comment as it creates the task
+/// (`identity::create`), and nobody else writes as the bridge. A marker
+/// pasted into a person's item, a hand-laid blocker or another child of the
+/// release, makes it no note task: it neither stops holding the GO nor gets
+/// closed with the release. The comments are read only for an item that
+/// carries such a line.
+pub fn bridge_markers(t: &Tick, i: &Item, release: &str) -> Result<BTreeSet<String>, String> {
+    if i.parent.as_deref() != Some(release) {
+        return Ok(BTreeSet::new());
+    }
+    let described = marker_lines(&i.description);
+    if described.is_empty() {
+        return Ok(described);
+    }
+    let said: BTreeSet<String> = t
+        .tracker
+        .comments(&i.key)
+        .map_err(|e| format!("the comments of {}: {e}", i.key))?
+        .iter()
+        .filter(|c| c.by_bridge)
+        .flat_map(|c| marker_lines(&c.body))
+        .collect();
+    Ok(described.intersection(&said).cloned().collect())
 }
 
 /// The paths of the release's note in the repository: the CHANGELOG, and the
