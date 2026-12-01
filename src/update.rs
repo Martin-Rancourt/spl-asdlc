@@ -47,11 +47,52 @@ pub struct RunnerConfig {
     pub files: Vec<PathBuf>,
     #[serde(default = "interval")]
     pub interval_seconds: u64,
+    pub queue_url: Option<String>,
+    pub queue_token: Option<String>,
 }
 fn interval() -> u64 {
     300
 }
 impl RunnerConfig {
+    fn apply_queue(&self, bridge: &mut crate::config::Bridge) {
+        bridge.queue_url = self.queue_url.clone();
+        bridge.queue_token = self
+            .queue_token
+            .as_deref()
+            .and_then(|s| s.strip_prefix("env:"))
+            .filter(|s| !s.is_empty())
+            .map(|s| crate::config::SecretRef::Env(s.into()));
+    }
+
+    pub fn queue_checks(&self) -> Vec<crate::doctor::Check> {
+        use crate::doctor::{Check, Verdict};
+        if self.queue_url.is_none() {
+            return vec![Check {
+                name: "runner webhook queue".into(),
+                verdict: Verdict::Ok,
+                detail: "disabled; periodic polling only".into(),
+                fix: None,
+            }];
+        }
+        self.files
+            .iter()
+            .map(|file| match crate::config::Config::load(file) {
+                Ok(mut project) => {
+                    self.apply_queue(&mut project.bridge);
+                    let mut check = crate::doctor::webhook_queue(&project);
+                    check.name = format!("runner webhook queue ({})", project.product.repository);
+                    check
+                }
+                Err(_) => Check {
+                    name: "runner webhook queue".into(),
+                    verdict: Verdict::Invalid,
+                    detail: "cannot load served configuration".into(),
+                    fix: None,
+                },
+            })
+            .collect()
+    }
+
     pub fn read(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let config: Self = toml::from_str(&text).map_err(|e| e.to_string())?;
@@ -476,11 +517,174 @@ fn passes(config: &RunnerConfig) -> Vec<Vec<std::ffi::OsString>> {
         .collect()
 }
 
+/// Queue workers only produce coalesced wake flags. GitHub work stays on the
+/// supervisor thread; event bodies can never become command arguments.
+fn wait_for_hints(
+    config: &RunnerConfig,
+    exe: &Path,
+    failed: &mut std::collections::HashSet<PathBuf>,
+) {
+    let duration = std::time::Duration::from_secs(config.interval_seconds);
+    if config.queue_url.is_none() {
+        std::thread::sleep(duration);
+        return;
+    }
+    let mut targets = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<PathBuf>> = Default::default();
+    for file in &config.files {
+        if failed.contains(file) {
+            continue;
+        }
+        match crate::config::Config::load(file) {
+            Ok(mut project) => {
+                config.apply_queue(&mut project.bridge);
+                let group = groups
+                    .entry(project.product.repository.to_ascii_lowercase())
+                    .or_default();
+                if group.is_empty() {
+                    targets.push((file.clone(), project));
+                }
+                group.push(file.clone());
+            }
+            Err(_) => {
+                eprintln!(
+                    "runner webhook queue: cannot load served configuration; periodic polling only"
+                );
+                failed.insert(file.clone());
+            }
+        }
+    }
+    wait_on_targets(
+        targets,
+        duration,
+        failed,
+        &|project, wait| {
+            crate::relay::pull(
+                &project.bridge,
+                &project.product.repository,
+                wait,
+                &crate::host::process_env,
+            )
+        },
+        &mut |file| {
+            let one = RunnerConfig {
+                major: config.major,
+                files: groups
+                    .values()
+                    .find(|files| files.first() == Some(&file))
+                    .cloned()
+                    .unwrap_or_else(|| vec![file]),
+                interval_seconds: config.interval_seconds,
+                queue_url: None,
+                queue_token: None,
+            };
+            if let Err(e) = run_passes(exe, &one) {
+                eprintln!("runner pass: {e}");
+            }
+        },
+    );
+}
+
+fn wait_on_targets(
+    targets: Vec<(PathBuf, crate::config::Config)>,
+    duration: std::time::Duration,
+    failed: &mut std::collections::HashSet<PathBuf>,
+    pull: &(impl Fn(&crate::config::Config, std::time::Duration) -> Result<bool, String> + Sync),
+    run: &mut impl FnMut(PathBuf),
+) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + duration;
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut pending = Vec::new();
+        let mut workers = Vec::new();
+        for (file, project) in targets {
+            if failed.contains(&file) {
+                continue;
+            }
+            let flag = Arc::new(AtomicBool::new(false));
+            pending.push((file.clone(), flag.clone()));
+            let tx = tx.clone();
+            workers.push(scope.spawn(move || {
+                while Instant::now() < deadline {
+                    let wait = deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_secs(25));
+                    match pull(&project, wait) {
+                        Ok(true) => {
+                            if !flag.swap(true, Ordering::SeqCst) {
+                                let _ = tx.send((file.clone(), None));
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            let _ = tx.send((file.clone(), Some(e)));
+                            break;
+                        }
+                    }
+                    std::thread::sleep(
+                        Duration::from_millis(100)
+                            .min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                }
+            }));
+        }
+        drop(tx);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok((file, Some(e))) => {
+                    if failed.insert(file) {
+                        eprintln!("runner webhook queue: {e}; periodic polling only");
+                    }
+                }
+                Ok((file, None)) => {
+                    if let Some((_, flag)) = pending.iter().find(|(p, _)| *p == file) {
+                        flag.store(false, Ordering::SeqCst);
+                    }
+                    run(file);
+                }
+                Err(_) => {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    break;
+                }
+            }
+        }
+        for worker in workers {
+            let _ = worker.join();
+        }
+        // A pass may have crossed the deadline while a poll failed. Preserve
+        // that failure too, so the next idle period cannot repeat its report.
+        for (file, error) in rx.try_iter() {
+            if let Some(e) = error {
+                if failed.insert(file) {
+                    eprintln!("runner webhook queue: {e}; periodic polling only");
+                }
+            }
+        }
+    });
+}
+
+fn run_passes(exe: &Path, config: &RunnerConfig) -> Result<(), String> {
+    for args in passes(config) {
+        match Command::new(exe).args(&args).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => eprintln!("{} exited with {status}", args[0].to_string_lossy()),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
 /// Supervise short-lived ticks and syncs, checking updates before each
 /// pass. The supervisor itself remains tiny; all bridge work runs in the
 /// installed image.
 pub fn runner(file: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut failed = std::collections::HashSet::new();
     loop {
         let config = RunnerConfig::read(file)?;
         let result = Command::new(&exe)
@@ -492,22 +696,115 @@ pub fn runner(file: &Path) -> Result<(), String> {
         if !result.success() {
             eprintln!("update failed; keeping installed binary");
         }
-        for args in passes(&config) {
-            let status = Command::new(&exe)
-                .args(&args)
-                .status()
-                .map_err(|e| e.to_string())?;
-            if !status.success() {
-                eprintln!("{} exited with {status}", args[0].to_string_lossy());
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_secs(config.interval_seconds));
+        run_passes(&exe, &config)?;
+        wait_for_hints(&config, &exe, &mut failed);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn relay_wakes_only_its_repository_before_the_periodic_deadline() {
+        let project = crate::config::spec_example::config();
+        let repository = project.product.repository.clone();
+        let other = {
+            let mut p = project.clone();
+            p.product.repository = "other/repo".into();
+            p
+        };
+        let started = Instant::now();
+        let duration = Duration::from_millis(350);
+        let mut wakes = Vec::new();
+        wait_on_targets(
+            vec![("a.toml".into(), project), ("b.toml".into(), other)],
+            duration,
+            &mut Default::default(),
+            &|p, _| Ok(p.product.repository == repository),
+            &mut |file| wakes.push((file, started.elapsed())),
+        );
+        assert!(!wakes.is_empty());
+        assert!(wakes.iter().all(|(file, _)| file == Path::new("a.toml")));
+        assert!(wakes[0].1 < duration);
+        assert!(
+            started.elapsed() >= duration,
+            "wakes do not advance the periodic deadline"
+        );
+    }
+
+    #[test]
+    fn empty_and_dead_queues_preserve_the_periodic_wait() {
+        for dead in [false, true] {
+            let started = Instant::now();
+            let duration = Duration::from_millis(50);
+            let mut failed = Default::default();
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let pull = |_: &crate::config::Config, _| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if dead {
+                    Err("queue unavailable".into())
+                } else {
+                    Ok(false)
+                }
+            };
+            for _ in 0..2 {
+                wait_on_targets(
+                    vec![("a.toml".into(), crate::config::spec_example::config())],
+                    duration,
+                    &mut failed,
+                    &pull,
+                    &mut |_| panic!("no wake"),
+                );
+            }
+            assert!(started.elapsed() >= duration * 2);
+            assert_eq!(failed.contains(Path::new("a.toml")), dead);
+            if dead {
+                assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn hints_coalesce_while_a_repository_pass_is_busy() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let mut runs = 0;
+        wait_on_targets(
+            vec![("a.toml".into(), crate::config::spec_example::config())],
+            Duration::from_millis(350),
+            &mut Default::default(),
+            &|_, _| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(true)
+            },
+            &mut |_| {
+                runs += 1;
+                std::thread::sleep(Duration::from_millis(220));
+            },
+        );
+        assert_eq!(runs, 2);
+        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) > runs);
+    }
+
+    #[test]
+    fn runner_doctor_reports_disabled_without_queue_and_rejects_missing_credentials() {
+        let mut c: RunnerConfig = toml::from_str("major = 1\nfiles = ['missing.toml']").unwrap();
+        assert_eq!(
+            c.queue_checks()[0].detail,
+            "disabled; periodic polling only"
+        );
+        c.queue_url = Some("https://relay.example.org".into());
+        c.queue_token = Some("literal-secret-is-not-a-reference".into());
+        let mut p = crate::config::spec_example::config();
+        c.apply_queue(&mut p.bridge);
+        assert_eq!(
+            crate::relay::pull(&p.bridge, &p.product.repository, Duration::ZERO, &|_| None)
+                .unwrap_err(),
+            "missing queue_token reference"
+        );
+    }
+
     /// An App's bot login.
     fn bot(slug: &str) -> String {
         format!("{slug}[bot]")
