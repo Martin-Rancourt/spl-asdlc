@@ -441,6 +441,7 @@ fn open_runs_the_published_binary_of_its_channel_checked_against_its_sums() {
     let serve = Scratch::new("serve");
     let stubs = Scratch::new("stubs");
     let name = published(&serve.0, "v9.9.9", false);
+    listed(&serve.0, &[release("v9.9.9", false, false)]);
     gh_releases(&stubs.0, &serve.0, "v9.9.9");
     let r = binary(&stubs.0, "latest");
     ok(&r);
@@ -454,9 +455,11 @@ fn open_runs_the_published_binary_of_its_channel_checked_against_its_sums() {
     );
     assert!(r.log.contains("checksum verified"), "{}", r.log);
     let seen = calls(&stubs.0, "gh");
+    // `latest` reads the releases, to take the newest that carries the
+    // binary (ASDLC-789V).
     assert_eq!(
         seen[0],
-        "release view --repo example-org/spl-asdlc --json tagName --jq .tagName"
+        "api --paginate repos/example-org/spl-asdlc/releases?per_page=100"
     );
     assert!(
         seen[1].starts_with(&format!(
@@ -486,9 +489,45 @@ fn open_runs_the_published_binary_of_its_channel_checked_against_its_sums() {
     }
 }
 
-/// One release as the releases API lists it.
-fn release(tag: &str, draft: bool, prerelease: bool) -> String {
-    format!(r#"{{"tag_name":"{tag}","draft":{draft},"prerelease":{prerelease}}}"#)
+/// One release as the releases API lists it, its binaries attached: this
+/// host's archive and SHA256SUMS, both uploaded.
+pub(crate) fn release(tag: &str, draft: bool, prerelease: bool) -> String {
+    let t = target().unwrap_or("no-target");
+    with_assets(
+        tag,
+        draft,
+        prerelease,
+        &[
+            (&format!("spl-asdlc-{tag}-{t}.tar.gz"), "uploaded"),
+            ("SHA256SUMS", "uploaded"),
+        ],
+    )
+}
+
+/// One release with the assets `(name, state)` of `assets` only.
+pub(crate) fn with_assets(
+    tag: &str,
+    draft: bool,
+    prerelease: bool,
+    assets: &[(&str, &str)],
+) -> String {
+    let assets: Vec<String> = assets
+        .iter()
+        .map(|(name, state)| format!(r#"{{"name":"{name}","state":"{state}"}}"#))
+        .collect();
+    format!(
+        r#"{{"tag_name":"{tag}","draft":{draft},"prerelease":{prerelease},"assets":[{}]}}"#,
+        assets.join(",")
+    )
+}
+
+/// `serve/releases.json`, the releases API's one page.
+pub(crate) fn listed(serve: &Path, releases: &[String]) {
+    std::fs::write(
+        serve.join("releases.json"),
+        format!("[{}]\n", releases.join(",")),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -562,6 +601,105 @@ fn a_minor_line_runs_its_newest_published_patch() {
 }
 
 #[test]
+fn a_line_or_latest_skips_a_release_whose_binaries_are_not_attached_yet() {
+    // ASDLC-789V: a release is published before its build attaches the
+    // archives; a caller dispatched in that window takes the newest release
+    // of its line that carries this runner's archive and SHA256SUMS.
+    let Some(t) = target() else {
+        return;
+    };
+    let serve = Scratch::new("serve");
+    let name = published(&serve.0, "v1.20.0", false);
+    let archive = |tag: &str| format!("spl-asdlc-{tag}-{t}.tar.gz");
+    listed(
+        &serve.0,
+        &[
+            // Just published, nothing attached yet.
+            with_assets("v1.21.0", false, false, &[]),
+            // The archive still uploading, SHA256SUMS there.
+            with_assets(
+                "v1.20.3",
+                false,
+                false,
+                &[(&archive("v1.20.3"), "open"), ("SHA256SUMS", "uploaded")],
+            ),
+            // The archive, but no SHA256SUMS yet: nothing unverified runs.
+            with_assets(
+                "v1.20.2",
+                false,
+                false,
+                &[(&archive("v1.20.2"), "uploaded")],
+            ),
+            // Another target's archive only.
+            with_assets(
+                "v1.20.1",
+                false,
+                false,
+                &[
+                    ("spl-asdlc-v1.20.1-other-target.tar.gz", "uploaded"),
+                    ("SHA256SUMS", "uploaded"),
+                ],
+            ),
+            release("v1.20.0", false, false),
+            release("v1.19.9", false, false),
+        ],
+    );
+    let notice = |tag: &str| {
+        format!(
+            "::notice title=spl-asdlc release::Skipped {tag}: its release does not carry {} and SHA256SUMS yet",
+            archive(tag)
+        )
+    };
+    // A minor line: the newest of its releases with the binary, each newer
+    // one named in a notice.
+    let stubs = Scratch::new("stubs");
+    gh_releases(&stubs.0, &serve.0, "v1.21.0");
+    let r = binary(&stubs.0, "v1.20");
+    ok(&r);
+    assert!(r.output("bin").unwrap().contains(&name), "{}", r.log);
+    assert!(r.log.contains("from the release v1.20.0 of"), "{}", r.log);
+    for tag in ["v1.20.3", "v1.20.2", "v1.20.1"] {
+        assert!(r.log.contains(&notice(tag)), "{tag}: {}", r.log);
+    }
+    // Another line is never named.
+    assert!(!r.log.contains("v1.21.0"), "{}", r.log);
+    assert!(!r.log.contains("Skipped v1.19.9"), "{}", r.log);
+    let seen = calls(&stubs.0, "gh");
+    assert_eq!(seen.len(), 2, "one list, one download: {seen:?}");
+    assert!(seen[1].starts_with("release download v1.20.0 "), "{seen:?}");
+    // `latest`: the same, over every line.
+    let stubs = Scratch::new("stubs");
+    gh_releases(&stubs.0, &serve.0, "v1.21.0");
+    let r = binary(&stubs.0, "latest");
+    ok(&r);
+    assert!(r.log.contains("from the release v1.20.0 of"), "{}", r.log);
+    for tag in ["v1.21.0", "v1.20.3", "v1.20.2", "v1.20.1"] {
+        assert!(r.log.contains(&notice(tag)), "{tag}: {}", r.log);
+    }
+    // A line none of whose releases carries the binary yet is refused,
+    // naming each release skipped; nothing is downloaded.
+    listed(
+        &serve.0,
+        &[
+            with_assets("v1.22.1", false, false, &[]),
+            with_assets("v1.22.0", false, false, &[("SHA256SUMS", "uploaded")]),
+            release("v1.21.0", false, false),
+        ],
+    );
+    let stubs = Scratch::new("stubs");
+    gh_releases(&stubs.0, &serve.0, "v1.22.1");
+    let r = binary(&stubs.0, "v1.22");
+    refused(
+        &r,
+        &format!(
+            "No published release of the line v1.22 of example-org/spl-asdlc carries its spl-asdlc-<version>-{t}.tar.gz and SHA256SUMS yet: v1.22.1 v1.22.0."
+        ),
+    );
+    assert!(r.log.contains(&notice("v1.22.1")), "{}", r.log);
+    assert_eq!(calls(&stubs.0, "gh").len(), 1, "nothing is downloaded");
+}
+
+#[test]
 fn a_binary_its_sums_do_not_vouch_for_never_runs() {
     if target().is_none() {
         return;
@@ -569,6 +707,7 @@ fn a_binary_its_sums_do_not_vouch_for_never_runs() {
     let serve = Scratch::new("serve");
     let stubs = Scratch::new("stubs");
     published(&serve.0, "v9.9.9", true);
+    listed(&serve.0, &[release("v9.9.9", false, false)]);
     gh_releases(&stubs.0, &serve.0, "v9.9.9");
     let r = binary(&stubs.0, "latest");
     refused(&r, "does not match its SHA256SUMS line");
@@ -586,13 +725,29 @@ fn a_binary_its_sums_do_not_vouch_for_never_runs() {
             .join("\n"),
     )
     .unwrap();
+    listed(&serve.0, &[release("v9.9.9", false, false)]);
     let stubs = Scratch::new("stubs");
     gh_releases(&stubs.0, &serve.0, "v9.9.9");
     refused(&binary(&stubs.0, "latest"), "lists no");
-    // A release that cannot be downloaded.
+    // A release tag whose archive cannot be downloaded (not attached yet)
+    // is refused, never replaced by another release: the error names the
+    // archive (ASDLC-789V).
     let stubs = Scratch::new("stubs");
     gh_releases(&stubs.0, &Scratch::new("empty").0, "v9.9.9");
-    refused(&binary(&stubs.0, "latest"), "Could not download");
+    let r = binary(&stubs.0, "v9.9.9");
+    refused(
+        &r,
+        &format!(
+            "Could not download spl-asdlc-v9.9.9-{}.tar.gz and SHA256SUMS from the release v9.9.9",
+            target().unwrap()
+        ),
+    );
+    assert!(!r.log.contains("::notice"), "{}", r.log);
+    assert!(
+        calls(&stubs.0, "gh")[0].starts_with("release download v9.9.9 "),
+        "nothing is listed: {:?}",
+        calls(&stubs.0, "gh")
+    );
 }
 
 /// A product with a release cycle and one feature to release: its

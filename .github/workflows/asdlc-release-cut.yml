@@ -22,7 +22,8 @@ name: asdlc-release-cut
 #
 # `open` runs the published `spl-asdlc` binary of the channel the caller
 # names (`spl-asdlc-version`: `latest`, a minor line `v<X.Y>` (its newest
-# published release `v<X.Y.Z>`), a release tag `v<X.Y.Z>`, or `staging`),
+# published release `v<X.Y.Z>`), a release tag `v<X.Y.Z>`, or `staging`;
+# `latest` and a line skip a release whose binaries are not attached yet),
 # downloaded from the releases of `spl-asdlc-repository` with the App's
 # token and checked against the release's SHA256SUMS before it runs. `release prepare` reads the caller's `.spl-asdlc/config.toml` (its
 # release tag pattern, version files and CHANGELOG sections), never an
@@ -94,7 +95,7 @@ on:
         type: string
         required: true
       spl-asdlc-version:
-        description: 'The channel of that binary: `latest` (the latest release), a minor line `v<X.Y>` (the newest published release `v<X.Y.Z>` of that line), a release tag `v<X.Y.Z>`, or `staging` (the method''s sandbox only).'
+        description: 'The channel of that binary: `latest` (the newest published release), a minor line `v<X.Y>` (the newest published release `v<X.Y.Z>` of that line); either skips a release whose binaries are not attached yet; a release tag `v<X.Y.Z>`, or `staging` (the method''s sandbox only).'
         type: string
         default: latest
       config-file:
@@ -674,32 +675,63 @@ jobs:
             Darwin/x86_64) target=x86_64-apple-darwin ;;
             *) refuse "No spl-asdlc binary is published for this runner ($(uname -s)/$(uname -m)): run the cut on a Linux x86_64 runner (runs-on)." ;;
           esac
-          line_re='^v[0-9]+\.[0-9]+$'
-          if [ "$SPL_VERSION" = latest ]; then
-            if ! tag="$(gh release view --repo "$SPL_REPOSITORY" --json tagName --jq .tagName)" || [ -z "$tag" ]; then
-              refuse "Could not read the latest release of $SPL_REPOSITORY. Check that the App's token reads it: gh release view --repo $SPL_REPOSITORY"
-            fi
-          elif [[ "$SPL_VERSION" =~ $line_re ]]; then
-            # A minor line is its newest published release (no draft, no
-            # prerelease) `v<X.Y.Z>`, ranked by Z, never by date: a fix to
-            # an older line may be published after a newer line. A host that
-            # embeds spl-asdlc at `~X.Y` names its line, so the cut never
-            # runs a version outside it.
+          # A minor line `v<X.Y>` ($1), or every release when $1 is empty: the
+          # newest published release `v<X.Y.Z>` of it (no draft, no prerelease),
+          # ranked by version, never by date, that carries both this runner's
+          # archive and SHA256SUMS. A newer release published while its binaries
+          # are still being attached does not carry them yet: it is skipped, with
+          # a notice naming it (ASDLC-789V). Sets `tag`. The same function in
+          # every workflow that installs the binary (tests/workflows/binary.rs).
+          resolve_release() {
+            local line="$1" prefix listed rows release state skipped=''
+            prefix="${line:+$line.}"
+            prefix="${prefix:-v}"
             listed="$(mktemp)"
             if ! gh api --paginate "repos/$SPL_REPOSITORY/releases?per_page=100" > "$listed"; then
-              refuse "Could not list the releases of $SPL_REPOSITORY. Check that the App's token reads them: gh api repos/$SPL_REPOSITORY/releases"
+              refuse "Could not list the releases of $SPL_REPOSITORY. Check that the token reads them: gh api repos/$SPL_REPOSITORY/releases"
             fi
-            if ! patches="$(jq -r --arg line "$SPL_VERSION." '.[]
-                | select((.draft | not) and (.prerelease | not))
-                | .tag_name | select(startswith($line)) | ltrimstr($line)
-                | select(test("^(0|[1-9][0-9]*)$"))' "$listed")"; then
+            if ! rows="$(jq -nr --arg prefix "$prefix" --arg target "$target" '
+                [inputs[]
+                  | select((.draft | not) and (.prerelease | not))
+                  | select(.tag_name | startswith($prefix) and test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))]
+                | sort_by(.tag_name | ltrimstr("v") | split(".") | map(tonumber))
+                | reverse | .[]
+                | .tag_name as $tag
+                | [.assets[]? | select((.state // "uploaded") == "uploaded") | .name] as $names
+                | if ($names | any(. == "spl-asdlc-\($tag)-\($target).tar.gz")) and ($names | any(. == "SHA256SUMS"))
+                  then "\($tag) ready" else "\($tag) missing" end' "$listed")"; then
               refuse "The releases of $SPL_REPOSITORY could not be read as JSON."
             fi
-            patch="$(sort -n <<< "$patches" | tail -n 1)"
-            if [ -z "$patch" ]; then
-              refuse "$SPL_REPOSITORY has no published release of the line $SPL_VERSION (no $SPL_VERSION.<Z> that is neither a draft nor a prerelease)."
+            rm -f "$listed"
+            tag=''
+            while read -r release state; do
+              if [ -z "$release" ]; then
+                continue
+              fi
+              if [ "$state" = ready ]; then
+                tag="$release"
+                break
+              fi
+              skipped="$skipped $release"
+              echo "::notice title=spl-asdlc release::Skipped $release: its release does not carry spl-asdlc-$release-$target.tar.gz and SHA256SUMS yet (its binaries are not attached)."
+            done <<< "$rows"
+            if [ -z "$tag" ] && [ -n "$skipped" ]; then
+              refuse "No published release${line:+ of the line $line} of $SPL_REPOSITORY carries its spl-asdlc-<version>-$target.tar.gz and SHA256SUMS yet:$skipped."
             fi
-            tag="$SPL_VERSION.$patch"
+            if [ -z "$tag" ]; then
+              refuse "$SPL_REPOSITORY has no published release${line:+ of the line $line}."
+            fi
+          }
+          # `latest` is the newest published release that carries the binary.
+          # A minor line is its own newest one: a fix to an older line may be
+          # published after a newer line. A host that embeds spl-asdlc at
+          # `~X.Y` names its line, so the cut never runs a version outside
+          # it. A release tag (or `staging`) is that release, never skipped.
+          line_re='^v[0-9]+\.[0-9]+$'
+          if [ "$SPL_VERSION" = latest ]; then
+            resolve_release ''
+          elif [[ "$SPL_VERSION" =~ $line_re ]]; then
+            resolve_release "$SPL_VERSION"
           else
             tag="$SPL_VERSION"
           fi
