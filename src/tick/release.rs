@@ -3627,7 +3627,7 @@ fn blockers_of(t: &Tick, report: &mut Report, item: &Item, c: &Candidate) -> Opt
     for b in &relations.blocked_by {
         match t.tracker.get(&b.other) {
             Ok(i) if i.state.is_resolved() => {}
-            Ok(i) if note_merged(&i, &version) => {}
+            Ok(i) if note_merged(t, &i, &item.key, &version) => {}
             Ok(i) => match blocker_fix(t, report, item, &label, c, &i, true) {
                 Fix::InCandidate => out.freed.push(i.key),
                 Fix::Gap(gap) => out.fix_gaps.push(gap),
@@ -3662,19 +3662,27 @@ fn blockers_of(t: &Tick, report: &mut Report, item: &Item, c: &Candidate) -> Opt
     Some(out)
 }
 
-/// Whether `i` is a note task of the release of `version` whose PR is
-/// merged (To Deploy or later): the note is on the release branch, where the
-/// GO reads it at the tip, and only the closure, after the publication,
-/// closes the item. Counting it open until Done would never let the release
-/// go (ASDLC-DJCU).
-fn note_merged(i: &Item, version: &str) -> bool {
-    matches!(i.state.status, Some(Status::ToDeploy | Status::PostDeploy))
-        && [
-            super::release_note::Step::Write,
-            super::release_note::Step::Review,
-        ]
-        .iter()
-        .any(|s| texts::has_marker(&i.description, &super::release_note::marker(version, *s)))
+/// Whether `i` is the bridge's note task of the release of `version` whose
+/// PR is merged (To Deploy or later): the note is on the release branch,
+/// where the GO reads it at the tip, and only the closure, after the
+/// publication, closes the item. Counting it open until Done would never let
+/// the release go (ASDLC-DJCU). The bridge's own task only, a child of the
+/// release that its identity comment marks: a person's blocker carrying a
+/// pasted marker still holds the GO, and so does a task whose comments
+/// cannot be read this tick (ASDLC-MTSF).
+fn note_merged(t: &Tick, i: &Item, release: &str, version: &str) -> bool {
+    if !matches!(i.state.status, Some(Status::ToDeploy | Status::PostDeploy)) {
+        return false;
+    }
+    let Ok(markers) = super::release_note::bridge_markers(t, i, release) else {
+        return false;
+    };
+    [
+        super::release_note::Step::Write,
+        super::release_note::Step::Review,
+    ]
+    .iter()
+    .any(|s| markers.contains(texts::token(&super::release_note::marker(version, *s))))
 }
 
 /// Whether the coordinator's verdict is asked on the candidate (spec 05

@@ -7843,6 +7843,60 @@ fn a_note_ticket_in_review_still_holds_the_go() {
     assert!(w.go_writes().is_empty());
 }
 
+/// A note task is the bridge's own, never a marker anyone can paste
+/// (ASDLC-MTSF). A person's blocker of the release, moved To Deploy with the
+/// writing task's marker pasted on a line of its own, still holds the GO;
+/// and a person's child of the release that quotes the marker the same way
+/// is not closed with the release.
+#[test]
+fn a_hand_laid_blocker_carrying_a_pasted_note_marker_still_holds_the_go() {
+    use super::release_note::{Step, marker};
+    let w = World::new();
+    w.tick();
+    let release = w.release_item().key;
+    let pasted = format!(
+        "Hold the release until the migration is checked.\n\n{}\n",
+        marker("1.2.0", Step::Write)
+    );
+    w.tracker.seed(
+        "ABC-90",
+        "Check the migration",
+        &pasted,
+        Status::ToDeploy,
+        &[],
+    );
+    w.tracker
+        .relate("ABC-90", &release, RelationKind::Blocks)
+        .unwrap();
+    w.tracker.seed(
+        "ABC-91",
+        "Follow-up of the release",
+        &pasted,
+        Status::ToDeploy,
+        &[],
+    );
+    w.tracker.state.borrow_mut().set_parent("ABC-91", &release);
+    all_angles_merged(&w);
+    let r = w.tick();
+    assert!(
+        w.go_writes().is_empty(),
+        "a pasted marker does not free a person's blocker: {r:?}"
+    );
+    // A person's child of the release is not a blocker, whatever it quotes:
+    // the person lifts the hold, the GO follows.
+    w.done("ABC-90");
+    let r = w.tick();
+    assert_eq!(w.go_writes(), go_lines("c1"), "{r:?}");
+    publish(&w);
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    assert_ne!(
+        w.tracker.get("ABC-91").unwrap().state.status,
+        Some(Status::Done),
+        "the closure does not close a person's child that quotes the marker"
+    );
+}
+
 #[test]
 fn a_note_reviewer_gets_a_review_task_blocked_by_the_writing_that_blocks_the_release() {
     use super::release_note::Step;
