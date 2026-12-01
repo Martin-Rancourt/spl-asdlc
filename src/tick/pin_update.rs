@@ -1,0 +1,374 @@
+//! Keep a served repository's callers on the bridge's minor line.
+
+use serde_json::json;
+
+use crate::action_log::ActionLog;
+use crate::embed::{VERSION, minor_line};
+use crate::github::PullRequest;
+use crate::method::pin::{self, Pin};
+use crate::method::vocabulary::Status;
+use crate::tracker::{ItemKind, NewItem, Priority};
+
+use super::{Report, Tick};
+
+const LABEL: &str = "spl-asdlc-pin-update";
+const BRANCH: &str = "chore/spl-asdlc-pin-update";
+const PROCESS: &str = include_str!("../../docs/agents/process.md");
+
+#[derive(Debug, Clone)]
+pub struct Lag {
+    pub pin: Pin,
+    pub line: String,
+    pub pull: Option<u64>,
+}
+
+impl Lag {
+    pub fn refusal(&self) -> String {
+        let pending = self
+            .pull
+            .map(|n| format!("; pin-update PR #{n} is open"))
+            .unwrap_or_default();
+        format!(
+            "release cut refused: the workflow callers pin {}, but this bridge runs {}; merge the pin update first{}",
+            self.pin.rev, self.line, pending
+        )
+    }
+}
+
+fn workflows(t: &Tick, rev: &str) -> Result<Vec<(String, String)>, String> {
+    let names = match t.github.dir(&t.repo, pin::WORKFLOWS, rev) {
+        Ok(names) => names,
+        Err(e) if e.is_not_found() => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    names
+        .into_iter()
+        .filter(|name| name.ends_with(".yml") || name.ends_with(".yaml"))
+        .map(|name| {
+            let path = format!("{}/{name}", pin::WORKFLOWS);
+            t.github
+                .file(&t.repo, &path, rev)
+                .map(|text| (path, text))
+                .map_err(|e| e.to_string())
+        })
+        .collect()
+}
+
+fn open_pin_pull(t: &Tick) -> Result<Option<PullRequest>, String> {
+    Ok(t.github
+        .open_pulls(&t.repo, None)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|p| p.head_ref == BRANCH && !p.cross_repository))
+}
+
+pub fn lag(t: &Tick) -> Result<Option<Lag>, String> {
+    let default = t
+        .github
+        .default_branch(&t.repo)
+        .map_err(|e| e.to_string())?;
+    let files = workflows(t, &default)?;
+    let pin = match pin::resolve(&files) {
+        Ok(pin) => pin,
+        Err(pin::PinError::NoCaller) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let line = minor_line(VERSION);
+    // A moving major (`v1`) deliberately chooses compatibility over the
+    // bridge's minor line; only a project already following minor lines is
+    // automatically advanced within its major.
+    let minor = pin.rev.strip_prefix('v').is_some_and(|v| {
+        let mut parts = v.split('.');
+        matches!(
+            (parts.next(), parts.next(), parts.next()),
+            (Some(_), Some(_), None)
+        )
+    });
+    if pin.rev == line || !minor {
+        return Ok(None);
+    }
+    let pull = open_pin_pull(t)?.map(|p| p.number);
+    Ok(Some(Lag { pin, line, pull }))
+}
+
+fn edited(text: &str, pin: &Pin, line: &str) -> String {
+    let caller = regex::Regex::new(&format!(
+        r"({}/\.github/workflows/asdlc-[^\s@]+\.ya?ml)@{}",
+        regex::escape(&pin.repo.to_string()),
+        regex::escape(&pin.rev)
+    ))
+    .expect("escaped pin is a regex");
+    caller.replace_all(text, format!("${{1}}@{line}")).replace(
+        &format!("spl-asdlc-version: {}", pin.rev),
+        &format!("spl-asdlc-version: {line}"),
+    )
+}
+
+/// Reconcile the pin. `false` holds all later passes until the PR is merged.
+pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
+    let lag = match lag(t) {
+        Ok(None) => return true,
+        Ok(Some(lag)) => lag,
+        Err(e) => {
+            t.unreadable(report, "workflow pin", e);
+            return false;
+        }
+    };
+    let open = match open_pin_pull(t) {
+        Ok(pull) => pull,
+        Err(e) => {
+            t.unreadable(report, "workflow pin", e);
+            return false;
+        }
+    };
+    let default = match t.github.default_branch(&t.repo) {
+        Ok(v) => v,
+        Err(e) => {
+            t.unreadable(report, "workflow pin", e);
+            return false;
+        }
+    };
+    let edit_rev = open
+        .as_ref()
+        .map_or(default.as_str(), |p| p.head_ref.as_str());
+    let files = match workflows(t, edit_rev) {
+        Ok(v) => v,
+        Err(e) => {
+            t.unreadable(report, "workflow pin", e);
+            return false;
+        }
+    };
+    // An open pin PR is the one durable change in flight. A newer bridge
+    // refreshes that branch instead of opening a second ticket or PR.
+    if let Some(pull) = open {
+        if !write_files(t, log, report, &lag, files) {
+            return false;
+        }
+        report.notes.push(format!(
+            "workflow pin {} lags {}; refreshed pin-update PR #{}",
+            lag.pin.rev, lag.line, pull.number
+        ));
+        return false;
+    }
+    let marker = format!("spl-asdlc:pin-update line={}", lag.line);
+    match t.tracker.label_exists(LABEL) {
+        Ok(true) => {}
+        Ok(false) => {
+            if t.act(
+                log,
+                report,
+                "workflow pin",
+                "ensure pin-update label",
+                json!({"label": LABEL}),
+                || t.tracker.ensure_label(LABEL).map_err(|e| e.to_string()),
+            )
+            .is_none()
+            {
+                return false;
+            }
+        }
+        Err(e) => {
+            t.unreadable(report, "workflow pin", e);
+            return false;
+        }
+    }
+    let existing = match t.tracker.find_labelled_containing(LABEL, &marker) {
+        Ok(items) => items.into_iter().find(|i| !i.state.is_resolved()),
+        Err(e) => {
+            t.unreadable(report, "workflow pin", e);
+            return false;
+        }
+    };
+    let ticket = match existing {
+        Some(item) => item,
+        None => {
+            let description = format!(
+                "## Goal\nThe repository's SPL-ASDLC callers and process page follow the bridge's {} minor line.\n\n## Acceptance criteria\n- [x] Every SPL-ASDLC caller under `.github/workflows/` pins `{}`.\n- [x] `.spl-asdlc/process.md` is the unchanged page shipped by that line.\n\n## Business rules\nNone.\n\n## Release note\nInternal tooling improvements.\n\n<!-- {} -->",
+                lag.line, lag.line, marker
+            );
+            let item = NewItem {
+                title: format!("Move SPL-ASDLC to {}", lag.line),
+                description,
+                labels: vec![LABEL.into()],
+                status: Status::Ready,
+                priority: Some(Priority::High),
+                assignee: None,
+                parent: None,
+                kind: ItemKind::Ticket,
+            };
+            match t.act(
+                log,
+                report,
+                "workflow pin",
+                "create pin-update ticket",
+                json!({"line": lag.line}),
+                || t.tracker.create_item(&item).map_err(|e| e.to_string()),
+            ) {
+                Some(item) => item,
+                None => return false,
+            }
+        }
+    };
+    let base = match t.github.commit(&t.repo, &default) {
+        Ok(c) => c.sha,
+        Err(e) => {
+            t.unreadable(report, "workflow pin", e);
+            return false;
+        }
+    };
+    let branch_exists = match t.github.branches(&t.repo, BRANCH) {
+        Ok(branches) => branches.iter().any(|b| b.name == BRANCH),
+        Err(e) => {
+            t.unreadable(report, "workflow pin", e);
+            return false;
+        }
+    };
+    if !branch_exists
+        && t.act(
+            log,
+            report,
+            "workflow pin",
+            "create pin-update branch",
+            json!({"branch": BRANCH, "base": base}),
+            || {
+                t.github
+                    .create_branch(&t.repo, BRANCH, &base)
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .is_none()
+    {
+        return false;
+    }
+    if !write_files(t, log, report, &lag, files) {
+        return false;
+    }
+    let title = format!("chore: move SPL-ASDLC to {} ({})", lag.line, ticket.key);
+    let body = format!(
+        "Moves every workflow caller and the process page to the bridge's minor line.\n\n{}\n\nlivela://item/{}",
+        ticket.url, ticket.id
+    );
+    let pull = t.act(
+        log,
+        report,
+        "workflow pin",
+        "open pin-update PR",
+        json!({"branch": BRANCH, "ticket": ticket.key}),
+        || {
+            t.github
+                .create_pull(&t.repo, BRANCH, &default, &title, &body)
+                .map_err(|e| e.to_string())
+        },
+    );
+    if let Some(number) = pull {
+        report.notes.push(format!(
+            "workflow pin {} lags {}; opened pin-update PR #{number}",
+            lag.pin.rev, lag.line
+        ));
+    }
+    false
+}
+
+fn write_files(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    lag: &Lag,
+    files: Vec<(String, String)>,
+) -> bool {
+    for (path, text) in files {
+        let next = edited(&text, &lag.pin, &lag.line);
+        if next != text
+            && t.act(
+                log,
+                report,
+                "workflow pin",
+                "update workflow pin",
+                json!({"path": path, "line": lag.line}),
+                || {
+                    t.github
+                        .put_file(
+                            &t.repo,
+                            BRANCH,
+                            &path,
+                            &next,
+                            &format!("chore: move SPL-ASDLC to {}", lag.line),
+                        )
+                        .map_err(|e| e.to_string())
+                },
+            )
+            .is_none()
+        {
+            return false;
+        }
+    }
+    let process_current = t.github.file(&t.repo, ".spl-asdlc/process.md", BRANCH);
+    if !matches!(process_current, Ok(ref text) if text == PROCESS)
+        && t.act(
+            log,
+            report,
+            "workflow pin",
+            "update process page",
+            json!({"line": lag.line}),
+            || {
+                t.github
+                    .put_file(
+                        &t.repo,
+                        BRANCH,
+                        ".spl-asdlc/process.md",
+                        PROCESS,
+                        &format!("chore: refresh SPL-ASDLC {} process page", lag.line),
+                    )
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .is_none()
+    {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pin(rev: &str) -> Pin {
+        Pin {
+            repo: crate::github::RepoSlug::parse("example-org/spl-asdlc").unwrap(),
+            rev: rev.into(),
+        }
+    }
+
+    #[test]
+    fn a_lagging_method_pin_is_rewritten_and_holds_release_cuts() {
+        let old = pin("v1.19");
+        let workflow = "uses: example-org/spl-asdlc/.github/workflows/asdlc-pr-checks.yml@v1.19\n  spl-asdlc-version: v1.19\n";
+        let changed = edited(workflow, &old, "v1.20");
+        assert!(changed.contains("asdlc-pr-checks.yml@v1.20"));
+        assert!(changed.contains("spl-asdlc-version: v1.20"));
+
+        let lag = Lag {
+            pin: old,
+            line: "v1.20".into(),
+            pull: Some(42),
+        };
+        assert_eq!(
+            lag.refusal(),
+            "release cut refused: the workflow callers pin v1.19, but this bridge runs v1.20; merge the pin update first; pin-update PR #42 is open"
+        );
+    }
+
+    #[test]
+    fn an_up_to_date_pin_needs_no_edit_and_an_open_pr_is_named_once() {
+        let current = pin("v1.20");
+        let workflow = "uses: example-org/spl-asdlc/.github/workflows/asdlc-pr-title.yml@v1.20\n";
+        assert_eq!(edited(workflow, &current, "v1.20"), workflow);
+        let lag = Lag {
+            pin: pin("v1.19"),
+            line: "v1.20".into(),
+            pull: Some(7),
+        };
+        assert_eq!(lag.refusal().matches("PR #7").count(), 1);
+    }
+}

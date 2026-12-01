@@ -464,6 +464,9 @@ fn passes(config: &RunnerConfig) -> Vec<Vec<std::ffi::OsString>> {
         .into_iter()
         .map(|verb| {
             let mut args = vec![verb.into()];
+            if verb == "tick" {
+                args.push("--sync-pins".into());
+            }
             for file in &config.files {
                 args.push("--file".into());
                 args.push(file.into());
@@ -892,7 +895,9 @@ mod tests {
                 .map(str::to_string)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(passes, vec![with("tick"), with("sync")]);
+        let mut tick = with("tick");
+        tick.insert(1, "--sync-pins".into());
+        assert_eq!(passes, vec![tick, with("sync")]);
         // Both are commands of the program, with the files as `tick` takes them.
         for args in &passes {
             let argv = std::iter::once("spl-asdlc").chain(args.iter().map(String::as_str));
