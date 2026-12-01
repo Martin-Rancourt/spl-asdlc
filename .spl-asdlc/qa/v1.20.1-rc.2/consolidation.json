@@ -1,0 +1,8 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v1.20.1-rc.2",
+  "item": "ASDLC-HT95",
+  "verdict": "go",
+  "between_angles": "Security is the only configured release angle (.spl-asdlc/config.toml at v1.20.1-rc.2 has one [[release.angles]] entry, key security), and its report (ASDLC-HNAQ) is the only one under .spl-asdlc/qa/v1.20.1-rc.2/, with no finding, so no two angles can each assume the other covered something. I compared the full v1.20.1-rc.1..v1.20.1-rc.2 change set (10 files) with the report's checked scope: the six caller workflows only move their refs and release-cut's spl-asdlc-version from v1.17 to v1.20, process.md gains one sentence, CHANGELOG.md gets the unified note, plus the rc.1 QA records; I read that diff myself and found nothing else. v1.20 resolves to 62ea22b, the commit of v1.20.0, and the six caller files are identical to main's. The functional side of the move to v1.20 (do the callers' inputs match the v1.20 reusable workflows) has no functional release angle; it is covered by real runs: release-cut and release-gate both ran green on c0328d5 at @v1.20, and the PR checks of #280 ran at its head. release-publish@v1.20 is the one caller not yet exercised in a real publish on this repository (main moved to v1.20 today in #276, no tag since); it runs at the GO and its build deploys nothing, a red one retracting the release by itself, so it is an operating watch point, not a gap to hold the candidate for. Findings of earlier candidates stay ticketed and untouched by this candidate. No concern was found unowned or between angles.",
+  "findings": []
+}
