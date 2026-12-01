@@ -303,8 +303,8 @@ fn write_files(
         }
     }
     let process_current = t.github.file(&t.repo, ".spl-asdlc/process.md", BRANCH);
-    if !matches!(process_current, Ok(ref text) if text == PROCESS)
-        && t.act(
+    if !matches!(process_current, Ok(ref text) if text == PROCESS) {
+        let update = t.act(
             log,
             report,
             "workflow pin",
@@ -321,10 +321,10 @@ fn write_files(
                     )
                     .map_err(|e| e.to_string())
             },
-        )
-        .is_none()
-    {
-        return false;
+        );
+        if update.is_none() {
+            return false;
+        }
     }
     true
 }
