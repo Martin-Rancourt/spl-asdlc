@@ -253,7 +253,7 @@ jobs:
       - name: Temporary files in the runner's temp
         shell: bash
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: Martin-Rancourt/spl-asdlc/actions/required-check@v1.20
+      - uses: Martin-Rancourt/spl-asdlc/actions/required-check@v1.21
         with:
           needs: ${{ toJSON(needs) }}
           may-skip: fmt,clippy,test,portable-test
