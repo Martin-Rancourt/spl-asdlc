@@ -468,7 +468,7 @@ mod tests {
         pull.base_ref = "main".into();
         pull.head_sha = "bridge-edit".into();
         pull.author = Some(Actor {
-            login: "example-app[bot]".into(),
+            login: format!("{}[bot]", "example-app"),
             is_bot: true,
         });
         {
