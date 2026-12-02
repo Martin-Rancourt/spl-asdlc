@@ -1,6 +1,7 @@
 //! Keep a served repository's callers on the bridge's minor line.
 
 use serde_json::json;
+use std::collections::BTreeSet;
 
 use crate::action_log::ActionLog;
 use crate::embed::{VERSION, minor_line};
@@ -120,6 +121,40 @@ fn edited(text: &str, pin: &Pin, line: &str) -> String {
     )
 }
 
+fn open_pull_is_current(
+    t: &Tick,
+    pull: &PullRequest,
+    lag: &Lag,
+    files: &[(String, String)],
+) -> bool {
+    let mut expected = BTreeSet::new();
+    for (path, text) in files {
+        let next = edited(text, &lag.pin, &lag.line);
+        if next != *text {
+            expected.insert(path.clone());
+            if !matches!(t.github.file(&t.repo, path, BRANCH), Ok(current) if current == next) {
+                return false;
+            }
+        }
+    }
+
+    let default_process = t
+        .github
+        .file(&t.repo, ".spl-asdlc/process.md", &pull.base_ref);
+    if !matches!(default_process, Ok(ref text) if text == PROCESS) {
+        expected.insert(".spl-asdlc/process.md".to_string());
+    }
+    if !matches!(t.github.file(&t.repo, ".spl-asdlc/process.md", BRANCH), Ok(text) if text == PROCESS)
+    {
+        return false;
+    }
+
+    match t.github.pull_files(&t.repo, pull.number) {
+        Ok(paths) => paths.into_iter().collect::<BTreeSet<_>>() == expected,
+        Err(_) => false,
+    }
+}
+
 /// Reconcile the pin. `false` holds all later passes until the PR is merged.
 pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
     let lag = match lag(t) {
@@ -158,10 +193,18 @@ pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
             return false;
         }
     };
-    // An open pin PR is the one durable change in flight. A newer bridge
-    // refreshes that branch instead of opening a second ticket or PR. Reset
-    // it first: another writer can push commits after the bridge opens it.
+    // An open pin PR is the one durable change in flight. Leave the bridge's
+    // completed edit alone so its own push cannot start an endless refresh
+    // loop. A changed or extra file means another writer touched the branch;
+    // reset that branch before rebuilding the deterministic edit.
     if let Some(pull) = open {
+        if open_pull_is_current(t, &pull, &lag, &files) {
+            report.notes.push(format!(
+                "workflow pin {} lags {}; pin-update PR #{} is current",
+                lag.pin.rev, lag.line, pull.number
+            ));
+            return false;
+        }
         if t.act(
             log,
             report,
@@ -411,6 +454,88 @@ mod tests {
             pull: Some(7),
         };
         assert_eq!(lag.refusal().matches("PR #7").count(), 1);
+    }
+
+    #[test]
+    fn an_open_bridge_pin_pr_already_up_to_date_is_not_rewritten_on_the_next_pass() {
+        let repo = RepoSlug::parse("example-org/acme").unwrap();
+        let github = FakeGitHub::new();
+        github.pin_caller(&repo, "example-org/spl-asdlc", "v1.20");
+        let workflow_path = ".github/workflows/pr-title.yml";
+        let updated_workflow = "on: pull_request\njobs:\n  title:\n    uses: example-org/spl-asdlc/.github/workflows/asdlc-pr-title.yml@v1.21\n";
+        let mut pull = pull_request(42);
+        pull.head_ref = BRANCH.into();
+        pull.base_ref = "main".into();
+        pull.head_sha = "bridge-edit".into();
+        pull.author = Some(Actor {
+            login: "example-app[bot]".into(),
+            is_bot: true,
+        });
+        {
+            let mut state = github.state.borrow_mut();
+            state.identity = Some(Identity::App {
+                slug: "example-app".into(),
+                app_id: "1".into(),
+            });
+            state.default_branch.insert(repo.clone(), "main".into());
+            state.commits.insert(
+                (repo.clone(), "main".into()),
+                Ok(Commit {
+                    sha: "trusted-base".into(),
+                    message: "base".into(),
+                    committer_date: None,
+                    parents: Vec::new(),
+                }),
+            );
+            state.open_pulls.insert(repo.clone(), Ok(vec![pull]));
+            state.files.insert(
+                (repo.clone(), BRANCH.into(), workflow_path.into()),
+                Ok(updated_workflow.into()),
+            );
+            state.files.insert(
+                (repo.clone(), BRANCH.into(), ".spl-asdlc/process.md".into()),
+                Ok(PROCESS.into()),
+            );
+            state.pull_files.insert(
+                (repo.clone(), 42),
+                Ok(vec![workflow_path.into(), ".spl-asdlc/process.md".into()]),
+            );
+        }
+        let config = crate::config::spec_example::config();
+        let tracker = FakeTracker::new("ABC");
+        let signal = Recorder::default();
+        let tick = Tick {
+            config: &config,
+            repo: repo.clone(),
+            github: &github,
+            tracker: &tracker,
+            signal: &signal,
+            github_login: "example-app".into(),
+            now: Timestamp::parse("2026-12-01T12:00:00Z").unwrap(),
+            deadline: None,
+            dry_run: false,
+            method_texts: Default::default(),
+            low_quota: false,
+        };
+        let mut log = ActionLog::in_memory();
+        let mut report = Report::default();
+
+        assert!(!reconcile(&tick, &mut log, &mut report));
+        assert!(github.writes().is_empty());
+
+        github
+            .state
+            .borrow_mut()
+            .pull_files
+            .get_mut(&(repo, 42))
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .push("foreign.txt".into());
+        assert!(!reconcile(&tick, &mut log, &mut report));
+        assert!(github.writes().iter().any(|write| write.starts_with(
+            "reset-branch example-org/acme chore/spl-asdlc-pin-update at trusted-base"
+        )));
     }
 
     #[test]
