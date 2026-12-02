@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.21.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.20.1...v1.21.0) (2026-12-02)
+
+
+### Features
+
+* **bridge:** keep workflow pins aligned (ASDLC-Z4RH) ([#290](https://github.com/Martin-Rancourt/spl-asdlc/issues/290)) ([cdd4f0d](https://github.com/Martin-Rancourt/spl-asdlc/commit/cdd4f0d7dd7dd488de62712ef3604cd898338951))
+* **runner:** wake repository passes from relay hints (ASDLC-NXDS) ([#291](https://github.com/Martin-Rancourt/spl-asdlc/issues/291)) ([a007279](https://github.com/Martin-Rancourt/spl-asdlc/commit/a007279368ae5ff88850b664060fae2b62829fd6))
+
+
+### Bug Fixes
+
+* **release:** cut the next candidate on the tick its last fix merges (ASDLC-P4KZ) ([#287](https://github.com/Martin-Rancourt/spl-asdlc/issues/287)) ([1493943](https://github.com/Martin-Rancourt/spl-asdlc/commit/1493943c990a5d866d4625881e0ec8281dc8058b))
+* **release:** keep an abandoned cycle's leftover candidates quiet (ASDLC-A576) ([#284](https://github.com/Martin-Rancourt/spl-asdlc/issues/284)) ([23b57b1](https://github.com/Martin-Rancourt/spl-asdlc/commit/23b57b12cd06e68e8cdff303ea0d0963139ef295))
+* **release:** recognize a note task by the bridge's identity comment, not a pasted marker (ASDLC-MTSF) ([#288](https://github.com/Martin-Rancourt/spl-asdlc/issues/288)) ([8d7987c](https://github.com/Martin-Rancourt/spl-asdlc/commit/8d7987ceaf2c5143d7c5fb30f56e02ed9143d66d))
+* **release:** settle no ticket in a release the same pass retracts (ASDLC-6B6M) ([#286](https://github.com/Martin-Rancourt/spl-asdlc/issues/286)) ([53c2d41](https://github.com/Martin-Rancourt/spl-asdlc/commit/53c2d410651db11a8c0b51eca0f87c246bbaab7c))
+* **sync:** stop polling settled pull requests ([#292](https://github.com/Martin-Rancourt/spl-asdlc/issues/292)) ([a7dc305](https://github.com/Martin-Rancourt/spl-asdlc/commit/a7dc305a9b89a884de8698e56049479456600899))
+* **workflows:** skip a release whose binaries are not attached yet (ASDLC-789V) ([#285](https://github.com/Martin-Rancourt/spl-asdlc/issues/285)) ([fdc6c9a](https://github.com/Martin-Rancourt/spl-asdlc/commit/fdc6c9a0f1b9a9e6ec96bce4d64951f042a14923))
+
+
+### Chores
+
+* move SPL-ASDLC to v1.20 (ASDLC-45QG) ([#276](https://github.com/Martin-Rancourt/spl-asdlc/issues/276)) ([e522b28](https://github.com/Martin-Rancourt/spl-asdlc/commit/e522b28e0c5109fd9cdba051e1e91e42fce0a4e4))
+* **qa:** security report for v1.20.1-rc.2 (ASDLC-HNAQ) ([c40c0fc](https://github.com/Martin-Rancourt/spl-asdlc/commit/c40c0fcf2d5495e225ed9fa46fb4519818ba2701))
+
 ## [1.20.1](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.20.0...v1.20.1) (2026-11-30)
 
 EN: When one of the automated reviewers is also the one who wrote a pull request, another reviewer now approves it instead of leaving it to wait for your own approval by hand.
