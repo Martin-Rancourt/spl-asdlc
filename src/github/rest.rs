@@ -1846,6 +1846,18 @@ impl GitHub for RestGitHub {
         .map(|_| ())
     }
 
+    fn reset_branch(&self, repo: &RepoSlug, branch: &str, sha: &str) -> Write<()> {
+        self.write(
+            repo,
+            &format!("reset of branch {branch}"),
+            "PATCH",
+            &format!("/repos/{repo}/git/refs/heads/{}", encode(branch, true)),
+            Some(json!({"sha": sha, "force": true})),
+            &[200],
+        )
+        .map(|_| ())
+    }
+
     fn delete_branch(&self, repo: &RepoSlug, branch: &str) -> Write<()> {
         self.write(
             repo,

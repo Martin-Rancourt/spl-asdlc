@@ -189,6 +189,11 @@ impl GitHub for DryGitHub<'_> {
         ));
         Ok(())
     }
+    fn reset_branch(&self, repo: &RepoSlug, branch: &str, sha: &str) -> Write<()> {
+        self.intents
+            .push(format!("github {repo}: reset branch {branch} to {sha}"));
+        Ok(())
+    }
     fn delete_branch(&self, repo: &RepoSlug, branch: &str) -> Write<()> {
         self.intents
             .push(format!("github {repo}: delete branch {branch}"));
