@@ -768,23 +768,34 @@ mod tests {
 
     #[test]
     fn hints_coalesce_while_a_repository_pass_is_busy() {
-        let calls = std::sync::atomic::AtomicUsize::new(0);
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let calls = AtomicUsize::new(0);
+        let busy = AtomicBool::new(false);
         let mut runs = 0;
         wait_on_targets(
             vec![("a.toml".into(), crate::config::spec_example::config())],
-            Duration::from_millis(350),
+            Duration::from_millis(250),
             &mut Default::default(),
             &|_, _| {
-                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(true)
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                if call == 1 {
+                    while !busy.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                }
+                Ok(call < 2)
             },
             &mut |_| {
                 runs += 1;
-                std::thread::sleep(Duration::from_millis(220));
+                busy.store(true, Ordering::SeqCst);
+                while calls.load(Ordering::SeqCst) < 2 {
+                    std::thread::yield_now();
+                }
             },
         );
         assert_eq!(runs, 2);
-        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) > runs);
+        assert!(calls.load(Ordering::SeqCst) > runs);
     }
 
     #[test]
