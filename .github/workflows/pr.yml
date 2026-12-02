@@ -64,7 +64,7 @@ jobs:
     if: github.event.pull_request.draft == false
     permissions:
       contents: read
-    uses: Martin-Rancourt/spl-asdlc/.github/workflows/asdlc-pr-checks.yml@v1.20
+    uses: Martin-Rancourt/spl-asdlc/.github/workflows/asdlc-pr-checks.yml@v1.21
     with:
       title: ${{ github.event.pull_request.title }}
       base-sha: ${{ github.event.pull_request.base.sha }}
