@@ -775,21 +775,21 @@ mod tests {
         let mut runs = 0;
         wait_on_targets(
             vec![("a.toml".into(), crate::config::spec_example::config())],
-            Duration::from_millis(250),
+            Duration::from_secs(1),
             &mut Default::default(),
             &|_, _| {
                 let call = calls.fetch_add(1, Ordering::SeqCst);
-                if call == 1 {
+                if call == 1 || call == 2 {
                     while !busy.load(Ordering::SeqCst) {
                         std::thread::yield_now();
                     }
                 }
-                Ok(call < 2)
+                Ok(call < 3)
             },
             &mut |_| {
                 runs += 1;
                 busy.store(true, Ordering::SeqCst);
-                while calls.load(Ordering::SeqCst) < 2 {
+                while calls.load(Ordering::SeqCst) < 3 {
                     std::thread::yield_now();
                 }
             },
