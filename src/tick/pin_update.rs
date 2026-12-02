@@ -428,7 +428,7 @@ mod tests {
         {
             let mut state = github.state.borrow_mut();
             state.identity = Some(Identity::App {
-                slug: "bridge".into(),
+                slug: "example-app".into(),
                 app_id: "1".into(),
             });
             state.default_branch.insert(repo.clone(), "main".into());
@@ -451,7 +451,7 @@ mod tests {
             github: &github,
             tracker: &tracker,
             signal: &signal,
-            github_login: "bridge[bot]".into(),
+            github_login: "example-app".into(),
             now: Timestamp::parse("2026-12-01T12:00:00Z").unwrap(),
             deadline: None,
             dry_run: false,
@@ -479,7 +479,7 @@ mod tests {
         {
             let mut state = github.state.borrow_mut();
             state.identity = Some(Identity::App {
-                slug: "bridge".into(),
+                slug: "example-app".into(),
                 app_id: "1".into(),
             });
             state.default_branch.insert(repo.clone(), "main".into());
@@ -511,7 +511,7 @@ mod tests {
             github: &github,
             tracker: &tracker,
             signal: &signal,
-            github_login: "bridge[bot]".into(),
+            github_login: "example-app".into(),
             now: Timestamp::parse("2026-12-01T12:00:00Z").unwrap(),
             deadline: None,
             dry_run: false,
