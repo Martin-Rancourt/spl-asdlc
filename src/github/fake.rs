@@ -782,6 +782,20 @@ impl GitHub for FakeGitHub {
         self.record(format!("update-branch {repo}#{number} at {head_sha}"))
     }
 
+    fn reset_branch(&self, repo: &RepoSlug, branch: &str, sha: &str) -> Write<()> {
+        self.record(format!("reset-branch {repo} {branch} at {sha}"))?;
+        if let Some(reference) = self
+            .state
+            .borrow_mut()
+            .branches
+            .get_mut(repo)
+            .and_then(|branches| branches.iter_mut().find(|r| r.name == branch))
+        {
+            reference.sha = sha.to_string();
+        }
+        Ok(())
+    }
+
     fn delete_branch(&self, repo: &RepoSlug, branch: &str) -> Write<()> {
         self.record(format!("delete-branch {repo} {branch}"))?;
         if let Some(list) = self.state.borrow_mut().branches.get_mut(repo) {

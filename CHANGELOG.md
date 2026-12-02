@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.21.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.20.1...v1.21.0) (2026-12-02)
+
+EN: This release makes the automated release pipeline steadier and quieter, along with internal tooling improvements.
+
+FR : Cette release rend le pipeline de release automatisé plus solide et plus silencieux, avec aussi des améliorations d'outillage interne.
+
+- EN: The next release candidate is now cut as soon as a fix merges, instead of waiting for an extra pass.
+  FR : Le candidat de release suivant est maintenant coupé dès qu'un correctif est fusionné, au lieu d'attendre un passage de plus.
+
+- EN: A release that gets pulled back no longer marks its tickets as shipped.
+  FR : Une release qui est retirée ne marque plus ses tickets comme livrés.
+
+- EN: After a release cycle is abandoned, its leftover candidates no longer trigger repeated failure reports.
+  FR : Après l'abandon d'un cycle de release, ses candidats restants ne déclenchent plus de rapports d'échec répétés.
+
+- EN: Workflows that install this tool no longer fail when they run while a new release is still being published.
+  FR : Les workflows qui installent cet outil n'échouent plus lorsqu'ils tournent pendant qu'une nouvelle release est encore en train d'être publiée.
+
+- EN: Various internal tooling improvements.
+  FR : Diverses améliorations d'outillage interne.
+
 ## [1.20.1](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.20.0...v1.20.1) (2026-11-30)
 
 EN: When one of the automated reviewers is also the one who wrote a pull request, another reviewer now approves it instead of leaving it to wait for your own approval by hand.

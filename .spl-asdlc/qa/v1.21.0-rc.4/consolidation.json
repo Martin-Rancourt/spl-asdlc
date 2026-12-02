@@ -1,0 +1,16 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v1.21.0-rc.4",
+  "item": "ASDLC-KSP3",
+  "verdict": "go",
+  "between_angles": "Security is the only configured release angle (.spl-asdlc/config.toml contains one [[release.angles]] entry, key security), so there is no second angle report whose assumptions can conflict. I compared the complete v1.20.1..v1.21.0-rc.4 change set, the rc.3 blocker and consolidation, and the rc.4 pin-update fix with the report's checked scope, then checked the boundaries around open-PR ownership and base targeting, reset-and-rewrite convergence, webhook wake-up and availability, pull-request merge progress, workflow churn and release gating. Security-1 covers the only residual found at those boundaries: a writer can retarget the bridge-authored pin PR away from the default branch and make reconciliation non-convergent. Release CI and packaging remain the gate's responsibility. No additional concern was found unowned or between angles.",
+  "findings": [
+    {
+      "angle": "security",
+      "id": "security-1",
+      "decision": "accepted",
+      "blocking": false,
+      "reason": "Accepted as non-blocking. The report faithfully identifies the missing base-ref check, the resulting mismatch between the expected file set and the PR diff, and the reset-and-rewrite loop reproduced on repeated passes; its summary, anchor, evidence and proposed regression test are sufficient for the follow-up ticket. Unlike the rc.3 blocker, normal rollout does not enter this path: a repository writer must deliberately or accidentally retarget the bridge-authored PR away from the default branch. That same permission already allows direct repository and pull-request changes, and the effect is confined to the repository whose PR was retargeted. The availability, Actions-cost and wrong-target risks are real and should be fixed, but they do not justify holding the release for a writer-triggered edge case that does not affect an untouched pin-update PR."
+    }
+  ]
+}

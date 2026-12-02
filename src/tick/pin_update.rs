@@ -1,10 +1,11 @@
 //! Keep a served repository's callers on the bridge's minor line.
 
 use serde_json::json;
+use std::collections::BTreeSet;
 
 use crate::action_log::ActionLog;
 use crate::embed::{VERSION, minor_line};
-use crate::github::PullRequest;
+use crate::github::{PullRequest, same_login};
 use crate::method::pin::{self, Pin};
 use crate::method::vocabulary::Status;
 use crate::tracker::{ItemKind, NewItem, Priority};
@@ -55,11 +56,27 @@ fn workflows(t: &Tick, rev: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 fn open_pin_pull(t: &Tick) -> Result<Option<PullRequest>, String> {
-    Ok(t.github
+    let pull = t
+        .github
         .open_pulls(&t.repo, None)
         .map_err(|e| e.to_string())?
         .into_iter()
-        .find(|p| p.head_ref == BRANCH && !p.cross_repository))
+        .find(|p| p.head_ref == BRANCH && !p.cross_repository);
+    let Some(pull) = pull else {
+        return Ok(None);
+    };
+    let identity = t.github.identity().map_err(|e| e.to_string())?;
+    let authored_by_bridge = pull
+        .author
+        .as_ref()
+        .is_some_and(|author| same_login(&identity.login(), &author.login));
+    if !authored_by_bridge {
+        return Err(format!(
+            "pin-update branch is used by PR #{} not authored by the bridge",
+            pull.number
+        ));
+    }
+    Ok(Some(pull))
 }
 
 pub fn lag(t: &Tick) -> Result<Option<Lag>, String> {
@@ -104,6 +121,40 @@ fn edited(text: &str, pin: &Pin, line: &str) -> String {
     )
 }
 
+fn open_pull_is_current(
+    t: &Tick,
+    pull: &PullRequest,
+    lag: &Lag,
+    files: &[(String, String)],
+) -> bool {
+    let mut expected = BTreeSet::new();
+    for (path, text) in files {
+        let next = edited(text, &lag.pin, &lag.line);
+        if next != *text {
+            expected.insert(path.clone());
+            if !matches!(t.github.file(&t.repo, path, BRANCH), Ok(current) if current == next) {
+                return false;
+            }
+        }
+    }
+
+    let default_process = t
+        .github
+        .file(&t.repo, ".spl-asdlc/process.md", &pull.base_ref);
+    if !matches!(default_process, Ok(ref text) if text == PROCESS) {
+        expected.insert(".spl-asdlc/process.md".to_string());
+    }
+    if !matches!(t.github.file(&t.repo, ".spl-asdlc/process.md", BRANCH), Ok(text) if text == PROCESS)
+    {
+        return false;
+    }
+
+    match t.github.pull_files(&t.repo, pull.number) {
+        Ok(paths) => paths.into_iter().collect::<BTreeSet<_>>() == expected,
+        Err(_) => false,
+    }
+}
+
 /// Reconcile the pin. `false` holds all later passes until the PR is merged.
 pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
     let lag = match lag(t) {
@@ -128,19 +179,48 @@ pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
             return false;
         }
     };
-    let edit_rev = open
-        .as_ref()
-        .map_or(default.as_str(), |p| p.head_ref.as_str());
-    let files = match workflows(t, edit_rev) {
+    let files = match workflows(t, &default) {
         Ok(v) => v,
         Err(e) => {
             t.unreadable(report, "workflow pin", e);
             return false;
         }
     };
-    // An open pin PR is the one durable change in flight. A newer bridge
-    // refreshes that branch instead of opening a second ticket or PR.
+    let base = match t.github.commit(&t.repo, &default) {
+        Ok(c) => c.sha,
+        Err(e) => {
+            t.unreadable(report, "workflow pin", e);
+            return false;
+        }
+    };
+    // An open pin PR is the one durable change in flight. Leave the bridge's
+    // completed edit alone so its own push cannot start an endless refresh
+    // loop. A changed or extra file means another writer touched the branch;
+    // reset that branch before rebuilding the deterministic edit.
     if let Some(pull) = open {
+        if open_pull_is_current(t, &pull, &lag, &files) {
+            report.notes.push(format!(
+                "workflow pin {} lags {}; pin-update PR #{} is current",
+                lag.pin.rev, lag.line, pull.number
+            ));
+            return false;
+        }
+        if t.act(
+            log,
+            report,
+            "workflow pin",
+            "reset pin-update branch",
+            json!({"branch": BRANCH, "base": base}),
+            || {
+                t.github
+                    .reset_branch(&t.repo, BRANCH, &base)
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .is_none()
+        {
+            return false;
+        }
         if !write_files(t, log, report, &lag, files) {
             return false;
         }
@@ -209,13 +289,6 @@ pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
             }
         }
     };
-    let base = match t.github.commit(&t.repo, &default) {
-        Ok(c) => c.sha,
-        Err(e) => {
-            t.unreadable(report, "workflow pin", e);
-            return false;
-        }
-    };
     let branch_exists = match t.github.branches(&t.repo, BRANCH) {
         Ok(branches) => branches.iter().any(|b| b.name == BRANCH),
         Err(e) => {
@@ -223,20 +296,27 @@ pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
             return false;
         }
     };
-    if !branch_exists
-        && t.act(
-            log,
-            report,
-            "workflow pin",
-            "create pin-update branch",
-            json!({"branch": BRANCH, "base": base}),
-            || {
-                t.github
-                    .create_branch(&t.repo, BRANCH, &base)
-                    .map_err(|e| e.to_string())
-            },
-        )
-        .is_none()
+    let branch_action = if branch_exists {
+        "reset pin-update branch"
+    } else {
+        "create pin-update branch"
+    };
+    if t.act(
+        log,
+        report,
+        "workflow pin",
+        branch_action,
+        json!({"branch": BRANCH, "base": base}),
+        || {
+            if branch_exists {
+                t.github.reset_branch(&t.repo, BRANCH, &base)
+            } else {
+                t.github.create_branch(&t.repo, BRANCH, &base)
+            }
+            .map_err(|e| e.to_string())
+        },
+    )
+    .is_none()
     {
         return false;
     }
@@ -332,6 +412,10 @@ fn write_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::github::fake::{FakeGitHub, pull_request};
+    use crate::github::{Actor, Commit, GitRef, Identity, ObjectType, RepoSlug, Timestamp};
+    use crate::notify::Recorder;
+    use crate::tracker::fake::FakeTracker;
 
     fn pin(rev: &str) -> Pin {
         Pin {
@@ -370,5 +454,212 @@ mod tests {
             pull: Some(7),
         };
         assert_eq!(lag.refusal().matches("PR #7").count(), 1);
+    }
+
+    #[test]
+    fn an_open_bridge_pin_pr_already_up_to_date_is_not_rewritten_on_the_next_pass() {
+        let repo = RepoSlug::parse("example-org/acme").unwrap();
+        let github = FakeGitHub::new();
+        github.pin_caller(&repo, "example-org/spl-asdlc", "v1.20");
+        let workflow_path = ".github/workflows/pr-title.yml";
+        let updated_workflow = "on: pull_request\njobs:\n  title:\n    uses: example-org/spl-asdlc/.github/workflows/asdlc-pr-title.yml@v1.21\n";
+        let mut pull = pull_request(42);
+        pull.head_ref = BRANCH.into();
+        pull.base_ref = "main".into();
+        pull.head_sha = "bridge-edit".into();
+        pull.author = Some(Actor {
+            login: format!("{}[bot]", "example-app"),
+            is_bot: true,
+        });
+        {
+            let mut state = github.state.borrow_mut();
+            state.identity = Some(Identity::App {
+                slug: "example-app".into(),
+                app_id: "1".into(),
+            });
+            state.default_branch.insert(repo.clone(), "main".into());
+            state.commits.insert(
+                (repo.clone(), "main".into()),
+                Ok(Commit {
+                    sha: "trusted-base".into(),
+                    message: "base".into(),
+                    committer_date: None,
+                    parents: Vec::new(),
+                }),
+            );
+            state.open_pulls.insert(repo.clone(), Ok(vec![pull]));
+            state.files.insert(
+                (repo.clone(), BRANCH.into(), workflow_path.into()),
+                Ok(updated_workflow.into()),
+            );
+            state.files.insert(
+                (repo.clone(), BRANCH.into(), ".spl-asdlc/process.md".into()),
+                Ok(PROCESS.into()),
+            );
+            state.pull_files.insert(
+                (repo.clone(), 42),
+                Ok(vec![workflow_path.into(), ".spl-asdlc/process.md".into()]),
+            );
+        }
+        let config = crate::config::spec_example::config();
+        let tracker = FakeTracker::new("ABC");
+        let signal = Recorder::default();
+        let tick = Tick {
+            config: &config,
+            repo: repo.clone(),
+            github: &github,
+            tracker: &tracker,
+            signal: &signal,
+            github_login: "example-app".into(),
+            now: Timestamp::parse("2026-12-01T12:00:00Z").unwrap(),
+            deadline: None,
+            dry_run: false,
+            method_texts: Default::default(),
+            low_quota: false,
+        };
+        let mut log = ActionLog::in_memory();
+        let mut report = Report::default();
+
+        assert!(!reconcile(&tick, &mut log, &mut report));
+        assert!(github.writes().is_empty());
+
+        github
+            .state
+            .borrow_mut()
+            .pull_files
+            .get_mut(&(repo, 42))
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .push("foreign.txt".into());
+        assert!(!reconcile(&tick, &mut log, &mut report));
+        assert!(github.writes().iter().any(|write| write.starts_with(
+            "reset-branch example-org/acme chore/spl-asdlc-pin-update at trusted-base"
+        )));
+    }
+
+    #[test]
+    fn a_preexisting_pin_update_branch_with_foreign_commits_is_reset_or_refused() {
+        let repo = RepoSlug::parse("example-org/acme").unwrap();
+        let github = FakeGitHub::new();
+        github.pin_caller(&repo, "example-org/spl-asdlc", "v1.20");
+        let mut foreign = pull_request(42);
+        foreign.head_ref = BRANCH.into();
+        foreign.head_sha = "foreign-commit".into();
+        foreign.author = Some(Actor {
+            login: "collaborator".into(),
+            is_bot: false,
+        });
+        {
+            let mut state = github.state.borrow_mut();
+            state.identity = Some(Identity::App {
+                slug: "example-app".into(),
+                app_id: "1".into(),
+            });
+            state.default_branch.insert(repo.clone(), "main".into());
+            state.open_pulls.insert(repo.clone(), Ok(vec![foreign]));
+            state.branches.insert(
+                repo.clone(),
+                vec![GitRef {
+                    name: BRANCH.into(),
+                    sha: "foreign-commit".into(),
+                    object_type: ObjectType::Commit,
+                }],
+            );
+        }
+        let config = crate::config::spec_example::config();
+        let tracker = FakeTracker::new("ABC");
+        let signal = Recorder::default();
+        let tick = Tick {
+            config: &config,
+            repo,
+            github: &github,
+            tracker: &tracker,
+            signal: &signal,
+            github_login: "example-app".into(),
+            now: Timestamp::parse("2026-12-01T12:00:00Z").unwrap(),
+            deadline: None,
+            dry_run: false,
+            method_texts: Default::default(),
+            low_quota: false,
+        };
+        let mut log = ActionLog::in_memory();
+        let mut report = Report::default();
+
+        assert!(!reconcile(&tick, &mut log, &mut report));
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| { failure.contains("PR #42 not authored by the bridge") })
+        );
+        assert!(github.writes().is_empty());
+    }
+
+    #[test]
+    fn a_preexisting_unclaimed_pin_branch_is_reset_before_the_bridge_writes_it() {
+        let repo = RepoSlug::parse("example-org/acme").unwrap();
+        let github = FakeGitHub::new();
+        github.pin_caller(&repo, "example-org/spl-asdlc", "v1.20");
+        {
+            let mut state = github.state.borrow_mut();
+            state.identity = Some(Identity::App {
+                slug: "example-app".into(),
+                app_id: "1".into(),
+            });
+            state.default_branch.insert(repo.clone(), "main".into());
+            state.open_pulls.insert(repo.clone(), Ok(Vec::new()));
+            state.commits.insert(
+                (repo.clone(), "main".into()),
+                Ok(Commit {
+                    sha: "trusted-base".into(),
+                    message: "base".into(),
+                    committer_date: None,
+                    parents: Vec::new(),
+                }),
+            );
+            state.branches.insert(
+                repo.clone(),
+                vec![GitRef {
+                    name: BRANCH.into(),
+                    sha: "foreign-commit".into(),
+                    object_type: ObjectType::Commit,
+                }],
+            );
+        }
+        let config = crate::config::spec_example::config();
+        let tracker = FakeTracker::new("ABC");
+        let signal = Recorder::default();
+        let tick = Tick {
+            config: &config,
+            repo,
+            github: &github,
+            tracker: &tracker,
+            signal: &signal,
+            github_login: "example-app".into(),
+            now: Timestamp::parse("2026-12-01T12:00:00Z").unwrap(),
+            deadline: None,
+            dry_run: false,
+            method_texts: Default::default(),
+            low_quota: false,
+        };
+        let mut log = ActionLog::in_memory();
+        let mut report = Report::default();
+
+        assert!(!reconcile(&tick, &mut log, &mut report));
+        let writes = github.writes();
+        let reset = writes
+            .iter()
+            .position(|write| {
+                write == "reset-branch example-org/acme chore/spl-asdlc-pin-update at trusted-base"
+            })
+            .expect("the pre-existing branch is reset");
+        let first_file = writes
+            .iter()
+            .position(|write| {
+                write.starts_with("put-file example-org/acme chore/spl-asdlc-pin-update")
+            })
+            .expect("the bridge writes the pin update");
+        assert!(reset < first_file);
     }
 }
