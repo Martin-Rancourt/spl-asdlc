@@ -167,6 +167,9 @@ pub trait GitHub {
     /// Exact unmerged paths from a read-only merge preview.
     fn conflict_files(&self, repo: &RepoSlug, pr: &PullRequest) -> Read<Vec<String>>;
     fn update_branch(&self, repo: &RepoSlug, number: u64, head_sha: &str) -> Write<()>;
+    /// Force `branch` to `sha`, discarding commits that are not reachable
+    /// from that commit. Only deterministic bridge-owned branches use this.
+    fn reset_branch(&self, repo: &RepoSlug, branch: &str, sha: &str) -> Write<()>;
     fn delete_branch(&self, repo: &RepoSlug, branch: &str) -> Write<()>;
     fn create_branch(&self, repo: &RepoSlug, branch: &str, sha: &str) -> Write<()>;
     /// Create the annotated tag `tag` on the commit `sha`, under the
