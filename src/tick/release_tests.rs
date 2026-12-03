@@ -1025,6 +1025,23 @@ fn a_candidates_texts_that_cannot_be_read_open_no_item_and_are_said_once_on_the_
     assert_eq!(notices.len(), 1, "{notices:?}");
 }
 
+#[test]
+fn a_releases_angles_and_consolidation_stay_urgent() {
+    let w = World::new();
+    let report = w.tick();
+    assert!(report.ok(), "{report:?}");
+    let round = w.round(CAND);
+    assert_eq!(round.len(), 3, "two angles and one consolidation");
+    for item in round {
+        assert_eq!(
+            w.tracker.priority(&item.key),
+            Some(crate::tracker::Priority::Urgent),
+            "{}",
+            item.title
+        );
+    }
+}
+
 // ---- BR-ASDLC-015: an item carries its protocol, frozen at creation ----
 
 #[test]

@@ -233,6 +233,50 @@ fn a_green_pr_with_a_complete_contract_opens_a_review_round_then_nothing_more() 
 }
 
 #[test]
+fn an_ordinary_pr_creates_every_angle_and_its_consolidation_urgent() {
+    let mut w = World::new();
+    let mut second = w.config.review.angles[0].clone();
+    second.key = "security".into();
+    second.notes = None;
+    w.config.review.angles.push(second);
+    w.tracker.seed_angle_labels(&w.config);
+    let pr = green(pull_request(7));
+    w.ticket("ABC-1", Status::InProgress, &pr);
+    w.open(pr.clone());
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    let children = children_of(&w, "ABC-1");
+    assert_eq!(children.len(), 3, "two angles and one consolidation");
+    let kinds: Vec<_> = children
+        .iter()
+        .filter_map(|c| texts::bridge_item(&c.description, c.parent.as_deref()))
+        .collect();
+    let scope = texts::round_scope(&pr.url, &pr.head_sha);
+    for angle in ["maintainability", "security"] {
+        assert!(kinds.contains(&BridgeItem::Angle {
+            scope: scope.clone(),
+            angle: angle.into(),
+        }));
+    }
+    assert!(kinds.contains(&BridgeItem::Consolidation {
+        scope: scope.clone()
+    }));
+    for child in &children {
+        assert!(matches!(
+            texts::bridge_item(&child.description, child.parent.as_deref()),
+            Some(BridgeItem::Angle { scope: s, .. } | BridgeItem::Consolidation { scope: s }) if s == scope
+        ));
+        assert_eq!(
+            w.tracker.priority(&child.key),
+            Some(crate::tracker::Priority::Urgent),
+            "{} must pass the token guard",
+            child.title
+        );
+    }
+    quiet(&w);
+}
+
+#[test]
 fn a_new_round_supersedes_open_items_and_retries_cancellation_before_angles() {
     for interrupted in [false, true] {
         use crate::tracker::Tracker;

@@ -30,7 +30,7 @@ use crate::method::review::{self, Approval, BranchState, ReviewFacts};
 use crate::method::texts::{self, BridgeItem, protocol};
 use crate::method::ticket_state::{self, Facts, OpenPr};
 use crate::method::vocabulary::{Status, TICKETLESS_LABEL, angle_label};
-use crate::tracker::{Comment, Item, ItemKind, NewItem, RelationKind};
+use crate::tracker::{Comment, Item, ItemKind, NewItem, Priority, RelationKind};
 
 use super::identity;
 use super::link::{self, Linked};
@@ -2259,7 +2259,7 @@ fn create(
             description: for_tracker(t, body),
             labels: Vec::new(),
             status: Status::Ready,
-            priority: None,
+            priority: Some(Priority::Urgent),
             assignee,
             parent: Some(parent.to_string()),
             // A step of the PR's review, not a piece of the product: no

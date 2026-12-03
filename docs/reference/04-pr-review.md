@@ -1,6 +1,6 @@
 # 04 — PR review
 
-Fast, on the diff, with several angles and one coordinator. The volume is tens of PRs a day: nothing here may drown the PR or the tracker. The review is the project's choice: a project may configure no PR reviewer, and its PRs then merge on their CI (§11).
+Fast, on the diff, with several angles and one coordinator. The volume is tens of PRs a day: nothing here may drown the PR or the tracker. The review is the project's choice: a project may configure no PR reviewer, and its PRs then merge on their CI (§11). Every angle item and its consolidation are created urgent, inside a release or not, so a host's token guard can serve them when budgets are tight (Q8MV).
 
 ## Ready contract gate
 
