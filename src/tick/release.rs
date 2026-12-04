@@ -3073,6 +3073,8 @@ fn file_verdict(
                     .find(|f| f.id == j.id)
                     .map(|f| Finding {
                         blocking: j.blocking,
+                        class: f.class.clone().or_else(|| j.class.clone()),
+                        variants: f.variants.iter().chain(&j.variants).cloned().collect(),
                         ..f.clone()
                     })
             })

@@ -133,6 +133,8 @@ pub fn request_json(candidate: &str, item: &str, findings: &[(String, Finding)])
                 "evidence": f.evidence,
                 "testable": f.testable,
                 "proposed_test": f.proposed_test,
+                "class": f.class,
+                "variants": f.variants,
             })
         })
         .collect();
@@ -504,6 +506,8 @@ mod tests {
             anchor: "src/a.rs:1".into(),
             evidence: "e".into(),
             testable: true,
+            class: Some("Invariant".into()),
+            variants: vec!["other path at src/b.rs:2".into()],
             proposed_test: Some("t".into()),
         }
     }
@@ -528,6 +532,8 @@ mod tests {
         assert_eq!(list[0]["angle"], "security");
         assert_eq!(list[0]["summary"], finding("x").summary);
         assert_eq!(list[1]["proposed_test"], "t");
+        assert_eq!(list[0]["class"], "Invariant");
+        assert_eq!(list[0]["variants"], json!(["other path at src/b.rs:2"]));
         for key in [
             "angle",
             "id",

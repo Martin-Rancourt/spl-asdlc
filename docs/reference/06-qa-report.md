@@ -6,7 +6,7 @@ Every angle of a release QA commits one report in its branch, in `.spl-asdlc/qa/
 
 ```json
 {
-  "schema": "spl-asdlc/qa-report/2",
+  "schema": "spl-asdlc/qa-report/3",
   "candidate": "<rc tag>",
   "angle": "<angle key>",
   "item": "<the key of the angle sub-item this report answers, e.g. ABC-123>",
@@ -16,6 +16,8 @@ Every angle of a release QA commits one report in its branch, in `.spl-asdlc/qa/
     {
       "id": "<angle>-<n>",
       "blocking": true,
+      "class": "<the invariant broken, one sentence>",
+      "variants": ["<another input, field or path breaking it, with its anchor>"],
       "summary": "<what was observed, one line>",
       "anchor": "<where: path:line, route, screen or scenario>",
       "evidence": "<in what context: how it was met, what it looks like, output or a screenshot path in the evidence pack>",
@@ -28,7 +30,7 @@ Every angle of a release QA commits one report in its branch, in `.spl-asdlc/qa/
 
 `item` names the angle sub-item, never the reviewer: a report is committed to the repository, which carries no instance data (BR-ASDLC-001), and the tracker already knows who holds the sub-item. The bridge reads the reviewer from the tracker when it needs one, never from the report. A report merged before `item` existed carries a `reviewer` field instead; the bridge still accepts it and ignores the field.
 
-A report merged before findings were blocking or not (`spl-asdlc/qa-report/1`: a `severity` of `blocker`, `should-fix` or `nit`, a `fixed_in_branch`, a `go-with-note` verdict) is still read from the merged history: a `blocker` as blocking, a `should-fix` or a `nit` as non-blocking, `go-with-note` as `go`, and a finding it marked `fixed_in_branch` is not filed. An open angle PR must carry the current schema.
+A report merged before findings were blocking or not (`spl-asdlc/qa-report/1`: a `severity` of `blocker`, `should-fix` or `nit`, a `fixed_in_branch`, a `go-with-note` verdict) is still read from the merged history: a `blocker` as blocking, a `should-fix` or a `nit` as non-blocking, `go-with-note` as `go`, and a finding it marked `fixed_in_branch` is not filed. Schema `spl-asdlc/qa-report/2` stays valid without class metadata, including for an open PR begun before the upgrade. New reports use schema 3. In either version, `class` and `variants` are optional on non-blocking findings and validated when present: a non-empty string, and an array of non-empty strings respectively (an empty array is valid). In schema 3 both fields are required on a blocking finding.
 
 ## Rules
 
@@ -37,6 +39,7 @@ A report merged before findings were blocking or not (`spl-asdlc/qa-report/1`: a
 3. A finding the merged verdict accepts as blocking becomes an **urgent fix ticket**: in Ready, assigned to `release.fix_assignee` (unassigned, taken by role, when the key is unset or unknown to the tracker), labelled with the release label, carrying the blocker marker, and `blocks` the release issue, so that while it is open there is no GO; its fix merged to the release branch makes the next candidate. Whether a finding is blocking is the verdict's, which may change the report's, with a reason. A rejected finding files nothing. The bridge writes nothing back into the report or the verdict: the finding marker on the ticket (candidate, angle, finding id) carries the mapping.
 4. A finding the merged verdict accepts as non-blocking becomes an ordinary ticket **logged for later**: in Triage, labelled `qa-finding` and with the release label, normal priority, unassigned, related to the release issue. Every finding's ticket is created by the bridge, once, idempotently (keyed by candidate, angle, finding id, whatever became of the ticket), with a full contract (BR-ASDLC-012): a goal, non-goals, the finding under `## Acceptance criteria` as the report gives it, and `No new rule.` under `## Business rules`. There is no nits ticket.
 5. A finding is documented, not solved (BR-ASDLC-013): `summary` says what was observed, `anchor` where, `evidence` in what context (how it was met, what it looks like), as faithfully as possible, since whoever takes its ticket up has those words alone. `evidence` may end with a fix that is already obvious; nobody hunts for one. The bridge copies the three into the ticket's criterion, each collapsed to one line.
+   Every blocking finding names its `class`, the invariant broken in one sentence, and the `variants` seen in the current state: other inputs, fields or paths breaking the same invariant, each with its anchor (empty when none seen). No exhaustive search is required. When a candidate fixes an earlier finding, check the fix against that class, not only the original example. Its fix ticket asks for the invariant to hold on every path, including the listed variants; its non-goal is "Anything outside the finding's class". Each variant becomes a "no longer reproduces" acceptance criterion, along with "The PR states the invariant it enforces and where it is enforced".
 6. Every `testable: true` finding names a `proposed_test`; the ticket that fixes it carries that test as an acceptance criterion.
 7. A red CI suite is not a finding: it is the gate's job.
 
@@ -52,7 +55,7 @@ Once every angle report of a candidate is merged, its coordinator commits the **
   "verdict": "go | hold",
   "between_angles": "<what was checked across the reports: a concern no angle owned, two angles that each assumed the other covered it>",
   "findings": [
-    { "angle": "<angle key>", "id": "<finding id>", "decision": "accepted", "blocking": true, "reason": "<optional for an accepted finding>" },
+    { "angle": "<angle key>", "id": "<finding id>", "decision": "accepted", "blocking": true, "variants": ["<additional variant with its anchor>"], "reason": "<optional for an accepted finding>" },
     { "angle": "<angle key>", "id": "<finding id>", "decision": "rejected", "reason": "<why: required>" }
   ]
 }
@@ -60,6 +63,7 @@ Once every angle report of a candidate is merged, its coordinator commits the **
 
 1. Every finding of every merged report of the candidate is judged exactly once, by its `angle` and `id`; a finding no merged report has is refused. `findings` is empty only when no report found anything.
 2. An accepted finding says whether it is `blocking`, which may differ from its report's; a rejected finding always carries its `reason` and is never blocking.
+   An accepted blocking judgment may add `variants` (an array of non-empty strings, each including an anchor); the bridge appends these to the report's variants in its fix ticket. An optional non-empty `class` supplies the invariant if the report did not name one (for example, a finding promoted to blocking); do not narrow an existing class. These fields are validated when present, and older verdicts remain valid.
 3. `between_angles` is never empty, as a report's `checked`.
 4. The verdict is `hold` when it accepts a blocking finding; a `go` with an accepted blocking finding is invalid. A `hold` with none is valid: the coordinator holds the candidate for a reason it gives in `between_angles`.
 5. `item` names the consolidation item, never a person or an agent (BR-ASDLC-001): the verdict's commit and the tracker say who.
@@ -78,7 +82,7 @@ A person who coordinates the release may give the verdict from the tracker inste
   "candidate": "<rc tag>",
   "item": "<the key of the coordination item>",
   "findings": [
-    { "angle": "<angle key>", "id": "<finding id>", "blocking": true, "summary": "...", "anchor": "...", "evidence": "...", "testable": true, "proposed_test": "<name or null>" }
+    { "angle": "<angle key>", "id": "<finding id>", "blocking": true, "class": "...", "variants": [], "summary": "...", "anchor": "...", "evidence": "...", "testable": true, "proposed_test": "<name or null>" }
   ]
 }
 ```
