@@ -14,7 +14,8 @@ use serde_json::Value;
 
 use crate::method::vocabulary::Verdict;
 
-pub const SCHEMA: &str = "spl-asdlc/qa-report/2";
+pub const SCHEMA: &str = "spl-asdlc/qa-report/3";
+pub const PREVIOUS_SCHEMA: &str = "spl-asdlc/qa-report/2";
 
 /// The schema of a report merged before findings were blocking or not.
 pub const LEGACY_SCHEMA: &str = "spl-asdlc/qa-report/1";
@@ -25,6 +26,8 @@ pub struct Finding {
     /// Must not ship: an urgent fix ticket that holds the GO. Otherwise a
     /// ticket logged for later.
     pub blocking: bool,
+    pub class: Option<String>,
+    pub variants: Vec<String>,
     pub summary: String,
     pub anchor: String,
     pub evidence: String,
@@ -69,7 +72,7 @@ fn text(v: &Value, key: &str) -> Option<String> {
 }
 
 /// Parse and validate the report of an open angle PR for `(candidate,
-/// angle)`: the current schema only. Every violation is listed; the first is
+/// angle)`: the current schema or its compatible predecessor. Every violation is listed; the first is
 /// the one the bridge names on the sub-item.
 pub fn validate(text_of_file: &str, candidate: &str, angle: &str) -> Result<Report, Vec<String>> {
     parse(text_of_file, candidate, angle, false)
@@ -98,7 +101,7 @@ fn parse(
     }
     let mut errors = Vec::new();
     let legacy = match v.get("schema").and_then(Value::as_str) {
-        Some(SCHEMA) => false,
+        Some(SCHEMA | PREVIOUS_SCHEMA) => false,
         Some(LEGACY_SCHEMA) if accept_legacy => true,
         other => {
             errors.push(format!(
@@ -169,6 +172,10 @@ fn parse(
                 } else {
                     (grade(f, &at, &mut errors), false)
                 };
+                let required = v.get("schema").and_then(Value::as_str) == Some(SCHEMA)
+                    && blocking == Some(true);
+                let class = optional_class(f, &at, required, &mut errors);
+                let variants = optional_variants(f, &at, required, &mut errors);
                 let summary = text(f, "summary");
                 if summary.is_none() {
                     errors.push(format!("{at}.summary is missing"));
@@ -200,6 +207,8 @@ fn parse(
                     findings.push(Finding {
                         id,
                         blocking,
+                        class,
+                        variants,
                         summary,
                         anchor,
                         evidence,
@@ -234,6 +243,53 @@ fn parse(
             findings,
         }),
         _ => Err(errors),
+    }
+}
+
+/// Optional class metadata is strict when present, including in older reports.
+pub(super) fn optional_class(
+    f: &Value,
+    at: &str,
+    required: bool,
+    errors: &mut Vec<String>,
+) -> Option<String> {
+    let class = text(f, "class");
+    if (required || f.get("class").is_some()) && class.is_none() {
+        errors.push(format!(
+            "{at}.class must be a non-empty string naming the invariant"
+        ));
+    }
+    class
+}
+
+pub(super) fn optional_variants(
+    f: &Value,
+    at: &str,
+    required: bool,
+    errors: &mut Vec<String>,
+) -> Vec<String> {
+    match f.get("variants") {
+        None if !required => Vec::new(),
+        Some(Value::Array(list)) => list
+            .iter()
+            .filter_map(
+                |v| match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(s) => Some(s.to_string()),
+                    None => {
+                        errors.push(format!(
+                            "{at}.variants entries must be non-empty strings with anchors"
+                        ));
+                        None
+                    }
+                },
+            )
+            .collect(),
+        _ => {
+            errors.push(format!(
+                "{at}.variants must be an array of strings (empty when none seen)"
+            ));
+            Vec::new()
+        }
     }
 }
 
@@ -280,14 +336,14 @@ mod tests {
 
     fn report(verdict: &str, findings: &str) -> String {
         format!(
-            r#"{{"schema":"spl-asdlc/qa-report/2","candidate":"acme-v1.2.3-rc.1","angle":"security","item":"ABC-123",
+            r#"{{"schema":"spl-asdlc/qa-report/3","candidate":"acme-v1.2.3-rc.1","angle":"security","item":"ABC-123",
                "verdict":"{verdict}","checked":["auth routes: grep require_auth, 14/14"],"findings":[{findings}]}}"#
         )
     }
 
     fn finding(id: &str, blocking: bool, testable: bool, test: &str) -> String {
         format!(
-            r#"{{"id":"{id}","blocking":{blocking},"summary":"s","anchor":"src/a.rs:1","evidence":"e","testable":{testable},"proposed_test":"{test}"}}"#
+            r#"{{"id":"{id}","blocking":{blocking},"class":"Secrets never reach logs","variants":[],"summary":"s","anchor":"src/a.rs:1","evidence":"e","testable":{testable},"proposed_test":"{test}"}}"#
         )
     }
 
@@ -307,6 +363,53 @@ mod tests {
         format!(
             r#"{{"id":"{id}","severity":"{severity}","summary":"s","anchor":"src/a.rs:1","evidence":"{evidence}","fixed_in_branch":{fixed},"testable":false,"proposed_test":"","ticket":null}}"#
         )
+    }
+
+    #[test]
+    fn blocking_class_metadata_is_versioned_and_strict() {
+        use serde_json::json;
+        let mut v: Value =
+            serde_json::from_str(&report("hold", &finding("security-1", true, false, ""))).unwrap();
+        v["findings"][0].as_object_mut().unwrap().remove("class");
+        v["findings"][0].as_object_mut().unwrap().remove("variants");
+        let errors = check(&v.to_string()).unwrap_err();
+        assert!(errors.iter().any(|e| e.contains(".class")));
+        assert!(errors.iter().any(|e| e.contains(".variants")));
+        v["schema"] = json!(PREVIOUS_SCHEMA);
+        assert!(check(&v.to_string()).is_ok());
+        assert!(read_merged(&v.to_string(), "acme-v1.2.3-rc.1", "security").is_ok());
+        v["schema"] = json!(SCHEMA);
+        v["findings"][0]["class"] = json!(" Authorization binds the exact target ");
+        v["findings"][0]["variants"] = json!(["alternate field at src/b.rs:4"]);
+        let parsed = check(&v.to_string()).unwrap();
+        assert_eq!(
+            parsed.findings[0].class.as_deref(),
+            Some("Authorization binds the exact target")
+        );
+        assert_eq!(
+            parsed.findings[0].variants,
+            ["alternate field at src/b.rs:4"]
+        );
+        for schema in [SCHEMA, PREVIOUS_SCHEMA] {
+            v["schema"] = json!(schema);
+            for invalid in [json!(null), json!(42), json!(" ")] {
+                v["findings"][0]["class"] = invalid;
+                assert!(check(&v.to_string()).is_err());
+            }
+            v["findings"][0]["class"] = json!("Invariant");
+            for invalid in [json!(null), json!("variant"), json!([42]), json!([" "])] {
+                v["findings"][0]["variants"] = invalid;
+                assert!(check(&v.to_string()).is_err());
+            }
+            v["findings"][0]["variants"] = json!([]);
+            assert!(check(&v.to_string()).is_ok());
+        }
+        v["schema"] = json!(SCHEMA);
+        v["verdict"] = json!("go");
+        v["findings"][0]["blocking"] = json!(false);
+        v["findings"][0].as_object_mut().unwrap().remove("class");
+        v["findings"][0].as_object_mut().unwrap().remove("variants");
+        assert!(check(&v.to_string()).is_ok());
     }
 
     #[test]
@@ -398,7 +501,7 @@ mod tests {
         // The older schema is history: never accepted from an open angle PR.
         let old = legacy("hold", &legacy_finding("security-1", "blocker", false, "e"));
         let errs = check(&old).unwrap_err();
-        assert!(errs[0].contains("qa-report/2"), "{errs:?}");
+        assert!(errs[0].contains("qa-report/3"), "{errs:?}");
     }
 
     #[test]
@@ -480,7 +583,7 @@ mod tests {
     #[test]
     fn an_unknown_verdict_or_schema_is_refused() {
         assert!(check(&report("lgtm", "")).is_err());
-        assert!(check(&report("go", "").replace("qa-report/2", "qa-report/3")).is_err());
+        assert!(check(&report("go", "").replace("qa-report/3", "qa-report/99")).is_err());
         assert!(check("not json").is_err());
     }
 

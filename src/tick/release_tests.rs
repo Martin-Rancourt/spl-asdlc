@@ -131,14 +131,14 @@ fn report_json(angle: &str, findings: &str) -> String {
         "go"
     };
     format!(
-        r#"{{"schema":"spl-asdlc/qa-report/2","candidate":"{CAND}","angle":"{angle}","item":"ABC-123",
+        r#"{{"schema":"spl-asdlc/qa-report/3","candidate":"{CAND}","angle":"{angle}","item":"ABC-123",
            "verdict":"{verdict}","checked":["the whole project"],"findings":[{findings}]}}"#
     )
 }
 
 fn finding(id: &str, blocking: bool) -> String {
     format!(
-        r#"{{"id":"{id}","blocking":{blocking},"summary":"Finding {id}","anchor":"src/a.rs:1","evidence":"e","testable":true,"proposed_test":"test_{id}"}}"#
+        r#"{{"id":"{id}","blocking":{blocking},"class":"Secrets never reach logs","variants":[],"summary":"Finding {id}","anchor":"src/a.rs:1","evidence":"e","testable":true,"proposed_test":"test_{id}"}}"#
     )
 }
 
@@ -968,7 +968,7 @@ fn a_candidates_items_carry_the_texts_of_the_version_its_callers_pin_at_its_tag(
             "{d}"
         );
         assert!(
-            d.contains("\"schema\": \"spl-asdlc/qa-report/2\""),
+            d.contains("\"schema\": \"spl-asdlc/qa-report/3\""),
             "the bridge's own schema: {d}"
         );
     }
@@ -1058,7 +1058,7 @@ fn a_release_rounds_items_carry_their_protocol_and_keep_it_while_open() {
                     texts::protocol::VERSION
                 ))
                 && i.description
-                    .contains("\"schema\": \"spl-asdlc/qa-report/2\""),
+                    .contains("\"schema\": \"spl-asdlc/qa-report/3\""),
             "{}",
             i.description
         );
@@ -8006,3 +8006,37 @@ fn a_note_writer_configured_after_the_first_candidate_waits_for_the_next_release
 // ---- the next candidate cut by the bridge (rule C8WN) ----
 
 mod auto_candidate;
+
+#[test]
+fn coordinator_variants_reach_the_blocking_fix_ticket() {
+    let w = World::new();
+    w.tick();
+    let mut f: serde_json::Value = serde_json::from_str(&finding("security-1", true)).unwrap();
+    f["variants"] = serde_json::json!(["report path at src/a.rs:1"]);
+    let j = serde_json::json!({"angle":"security", "id":"security-1", "decision":"accepted", "blocking":true,
+        "class":"A narrower replacement must not override the report", "variants":["coordinator path at src/b.rs:2"]});
+    w.merged_with_verdict(
+        &[(30, "security", &report_json("security", &f.to_string()))],
+        Some(verdict_json("hold", &j.to_string())),
+    );
+    w.tick();
+    let tickets = w.tracker.list_by_label(LABEL).unwrap();
+    let ticket = tickets
+        .iter()
+        .find(|i| i.title.starts_with("Finding security-1"))
+        .unwrap();
+    let body = &ticket.description;
+    assert!(
+        body.contains("Fix the whole finding's class: Secrets never reach logs"),
+        "{body}"
+    );
+    assert!(!body.contains("A narrower replacement"), "{body}");
+    assert!(
+        body.contains("- [ ] The variant no longer reproduces: report path at src/a.rs:1"),
+        "{body}"
+    );
+    assert!(
+        body.contains("- [ ] The variant no longer reproduces: coordinator path at src/b.rs:2"),
+        "{body}"
+    );
+}
