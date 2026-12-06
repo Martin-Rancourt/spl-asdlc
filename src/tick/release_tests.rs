@@ -43,6 +43,9 @@ mod patch_cycle;
 /// (ASDLC-DF2Q).
 mod lighter_pass_verdict;
 
+/// Whole release stories, from a candidate cut to the release tag.
+mod release_scenarios;
+
 pub(crate) const BRANCH: &str = "release/2026-10-05-14-03-utc";
 pub(crate) const CAND: &str = "acme-v1.2.0-rc.1";
 const LABEL: &str = "release/acme-v1.2.0";
