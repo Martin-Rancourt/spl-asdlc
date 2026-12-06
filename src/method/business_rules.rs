@@ -80,6 +80,27 @@ pub fn is_random_id(id: &str) -> bool {
         && id.bytes().any(|b| b.is_ascii_uppercase())
 }
 
+/// Why `id` is not accepted as a random rule id ([`is_random_id`]),
+/// written for a person to fix: `None` when `id` is not even shaped like
+/// an attempted one (its length or alphabet rule it out at a glance, so
+/// nothing suggests it was meant as one), or when it is in fact valid.
+/// ASDLC-K2H4: a mistyped id (`ORWJ`, no digit) is named with its cause as
+/// soon as it is written, instead of reading later as "no rule file".
+pub fn invalid_random_id_cause(id: &str) -> Option<String> {
+    if id.len() != 4 || !id.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'9')) {
+        return None;
+    }
+    if is_random_id(id) {
+        return None;
+    }
+    let why = if id.bytes().any(|b| b.is_ascii_digit()) {
+        "needs at least one letter"
+    } else {
+        "needs at least one digit"
+    };
+    Some(format!("`{id}` is not a rule id ({why}, alphabet A-Z 2-9)"))
+}
+
 /// Every rule id in a text: `BR-<2-6 capitals>-<2-4 digits>`, or a random
 /// id ([`is_random_id`]) that does not follow a hyphen, which is the end of
 /// a ticket id such as `ABC-K7QF`.
@@ -167,6 +188,51 @@ pub fn new_rule_statement(description: &str) -> Option<String> {
     None
 }
 
+/// "rule" or "rules", the French "règle" or "règles", word-bounded.
+static RULE_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:rules?|r[eè]gles?)\b").unwrap());
+
+/// The token right after `statement`'s first "rule"/"règle", when it is
+/// exactly four characters long: the shape an attempted random id has,
+/// right where one is expected (`new rule ORWJ`, `nouvelle règle ORWJ`).
+fn token_after_rule_word(statement: &str) -> Option<&str> {
+    let m = RULE_WORD.find(statement)?;
+    let rest = statement[m.end()..]
+        .trim_start_matches([' ', '\t', ':', '-', '—', '–', '*', '_', '`', ',']);
+    let end = rest
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(rest.len());
+    let candidate = &rest[..end];
+    (candidate.len() == 4).then_some(candidate)
+}
+
+/// A statement of the Business rules section(s) that names, right after
+/// "rule" or "règle", a token shaped like an attempted random id that
+/// [`is_random_id`] rejects: the statement and the cause
+/// ([`invalid_random_id_cause`]). ASDLC-K2H4: caught where the id is
+/// written, instead of reading later, at the merge, as "no rule file"
+/// (misleading when the file is there, only misnamed).
+pub fn attempted_invalid_id(description: &str) -> Option<(String, String)> {
+    for body in rules_bodies(description) {
+        for item in section_items(&body) {
+            let stripped = LIST_MARKER.replace(&item, "");
+            let stripped = CHECKBOX_MARK.replace(&stripped, "").trim().to_string();
+            if stripped.is_empty() || NOISE.is_match(&stripped) || NOISE.is_match(&item) {
+                continue;
+            }
+            if declares_absence(&stripped) {
+                continue;
+            }
+            if let Some(token) = token_after_rule_word(&stripped) {
+                if let Some(cause) = invalid_random_id_cause(token) {
+                    return Some((stripped, cause));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The id a rule file's name declares: `K7QF-green-prs-first.md` ->
 /// `K7QF` (a random id needs its slug), or the legacy `BR-ACME-001.md` ->
 /// `BR-ACME-001` (or a path ending in either); any other name declares none.
@@ -178,6 +244,24 @@ pub fn rule_file_id(name: &str) -> Option<&str> {
         return None;
     }
     Some(id)
+}
+
+/// Why a file's name is not accepted as a rule file's ([`rule_file_id`]
+/// returned `None`): the specific cause ([`invalid_random_id_cause`]) when
+/// its leading id candidate is shaped like an attempted random id that
+/// fails it, else the generic reason (the name does not even resemble
+/// `<ID>-<slug>.md` nor the legacy `BR-<PRODUCT>-<NNN>.md`). ASDLC-K2H4:
+/// `ORWJ-late-occurrence-….md` is named with its cause, not just refused.
+pub fn rule_file_name_cause(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if let Some(c) = RULE_FILE_NAME.captures(base) {
+        let candidate = c[1].to_string();
+        if let Some(cause) = invalid_random_id_cause(&candidate) {
+            return cause;
+        }
+    }
+    "the file name is not `<ID>-<slug>.md` (`K7QF-short-slug.md`) nor the legacy `BR-<PRODUCT>-<NNN>.md`"
+        .to_string()
 }
 
 /// The legacy id a random rule keeps as its alias, carried by its file name
@@ -201,6 +285,20 @@ pub fn is_rule_file(path: &str) -> bool {
     path.strip_prefix(REGISTRY_DIR)
         .and_then(|rest| rest.strip_prefix('/'))
         .is_some_and(|name| !name.contains('/') && rule_file_id(name).is_some())
+}
+
+/// A path's bare name, when it sits directly in `REGISTRY_DIR` and is not
+/// its index: a file the PR may have meant as a rule file, valid or not
+/// ([`is_rule_file`] judges validity; this names the candidate either
+/// way, for [`evaluate`] to report which file a PR added that declares no
+/// valid id).
+fn registry_entry_name(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let name = path.strip_prefix(REGISTRY_DIR)?.strip_prefix('/')?;
+    if name.contains('/') || name == INDEX || name.starts_with('.') {
+        return None;
+    }
+    Some(name.to_string())
 }
 
 /// The ids a registry declares: the names of its rule files, as the
@@ -248,11 +346,7 @@ fn field_heading(field: &str, heading: &str) -> bool {
 /// Read one rule file: `name` is its file name (or path), `text` its
 /// content. The error says what is wrong, for a person to fix.
 pub fn parse_rule_file(name: &str, text: &str) -> Result<RuleFile, String> {
-    let id = rule_file_id(name)
-        .ok_or_else(|| {
-            "the file name is not `<ID>-<slug>.md` (`K7QF-short-slug.md`) nor the legacy `BR-<PRODUCT>-<NNN>.md`"
-                .to_string()
-        })?;
+    let id = rule_file_id(name).ok_or_else(|| rule_file_name_cause(name))?;
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let title = TITLE
         .captures(first.trim_end())
@@ -366,6 +460,11 @@ pub struct RuleGate {
     pub unpromoted: bool,
     /// The statement read as a new rule, quoted only when unpromoted.
     pub statement: Option<String>,
+    /// Set only when unpromoted: the name of a file the PR adds or changes
+    /// directly in the registry directory whose name declares no valid
+    /// rule id (ASDLC-K2H4) — the file is there, only misnamed, which
+    /// reads differently from adding no rule file at all.
+    pub invalid_rule_file: Option<String>,
     /// Why the registry could not be read, when it could not.
     pub unreadable: Option<String>,
     pub registry_present: bool,
@@ -421,6 +520,13 @@ pub fn evaluate(
             if !paths.iter().any(|p| is_rule_file(p)) {
                 gate.unpromoted = true;
                 gate.statement = Some(statement);
+                // Not a valid rule file, but still a file the PR added or
+                // changed directly in the registry directory: name it, so
+                // the refusal says it is there, only misnamed.
+                gate.invalid_rule_file = paths.iter().find_map(|p| {
+                    let name = registry_entry_name(p)?;
+                    rule_file_id(&name).is_none().then_some(name)
+                });
             }
         }
     }
@@ -466,9 +572,13 @@ pub fn refusal(gate: &RuleGate, ticket: &str) -> String {
         if let Some(s) = &gate.statement {
             out.push_str(&format!("\n> {s}\n"));
         }
+        let added = match &gate.invalid_rule_file {
+            Some(name) => format!("this PR adds `{name}`, whose name declares no valid rule id"),
+            None => format!("this PR adds no rule file to `{REGISTRY_DIR}/`"),
+        };
         out.push_str(&format!(
             "\n**New rule not promoted**: the sentence above, in the ticket's `Business rules` section, \
-             states a rule that cites no `BR-XX-NNN`, and this PR adds no rule file to `{REGISTRY_DIR}/`. \
+             states a rule that cites no `BR-XX-NNN`, and {added}. \
              A rule born in a ticket outlives the ticket: its file `<ID>.md` is added **in the same PR** \
              as the change that introduces it, with a stable id, its evidence and its named tests — like \
              a red/green test. If the line is not a rule but a scope boundary, it belongs in `Non-goals`.\n\n\
