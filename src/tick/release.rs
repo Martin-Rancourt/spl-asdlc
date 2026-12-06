@@ -1970,6 +1970,38 @@ fn end_consolidations(
     }
 }
 
+/// The QA steps of an abandoned cycle: no candidate of it is reviewed any
+/// more, so every angle and consolidation item still open goes Canceled,
+/// but an angle item whose report is merged (To Deploy), which goes Done
+/// (`release abandon`, spec 05 §9).
+pub(crate) fn end_abandoned_steps(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    children: &[Item],
+) {
+    for ch in children {
+        let angle = match texts::bridge_item(&ch.description, ch.parent.as_deref()) {
+            Some(BridgeItem::Consolidation { .. }) => false,
+            Some(BridgeItem::Angle { .. }) => true,
+            _ => continue,
+        };
+        if ch.state.is_resolved() {
+            continue;
+        }
+        let (status, why) = if angle && angle_merged(ch) {
+            (Status::Done, "status Done (its report is merged)")
+        } else {
+            (Status::Canceled, "status Canceled (cycle abandoned)")
+        };
+        t.act(log, report, &ch.key, why, json!({}), || {
+            t.tracker
+                .set_status(&ch.key, status, None)
+                .map_err(|e| e.to_string())
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn create_child(
     t: &Tick,

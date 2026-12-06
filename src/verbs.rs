@@ -788,6 +788,8 @@ pub fn abandon_on(
             );
         }
     }
+    let children = release::release_children(t, &cy.item).map_err(|e| e.to_string())?;
+    release::end_abandoned_steps(t, log, &mut report, &children);
     let body = for_tracker(
         t,
         &format!(
