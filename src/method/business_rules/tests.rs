@@ -803,3 +803,145 @@ fn a_renamed_rule_keeps_its_legacy_id_as_an_alias_in_its_file_name() {
     );
     assert_eq!(gate.unknown_ids, vec!["BR-ACME-099"]);
 }
+
+// ---- ASDLC-K2H4: an invalid rule id is reported where it is written ----
+
+#[test]
+fn an_id_missing_its_digit_or_its_letter_says_so() {
+    assert_eq!(invalid_random_id_cause("K7QF"), None, "a valid random id");
+    assert_eq!(invalid_random_id_cause("BR-AF-001"), None, "not 4 chars");
+    assert_eq!(
+        invalid_random_id_cause("K1QF"),
+        None,
+        "1 is not in the alphabet, not a candidate"
+    );
+    assert_eq!(
+        invalid_random_id_cause("ORWJ"),
+        Some("`ORWJ` is not a rule id (needs at least one digit, alphabet A-Z 2-9)".to_string())
+    );
+    assert_eq!(
+        invalid_random_id_cause("2345"),
+        Some("`2345` is not a rule id (needs at least one letter, alphabet A-Z 2-9)".to_string())
+    );
+}
+
+#[test]
+fn a_rule_file_named_with_no_digit_names_itself_and_the_cause() {
+    // The real-world case (LVL-6N3H): the file is there, only misnamed.
+    let err = parse_rule_file(
+        "ORWJ-late-occurrence.md",
+        "# ORWJ — A rule.\n\nStatus: Proposed\n\n## Rule\nIt holds.\n\n## Evidence\nWhy.\n\n## Test\n`a_case`\n",
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "`ORWJ` is not a rule id (needs at least one digit, alphabet A-Z 2-9)"
+    );
+    // A valid random id and the legacy format still parse.
+    assert!(parse_rule_file(
+        "2THC-late-occurrence.md",
+        "# 2THC — A rule.\n\nStatus: Proposed\n\n## Rule\nIt holds.\n\n## Evidence\nWhy.\n\n## Test\n`a_case`\n",
+    )
+    .is_ok());
+    assert!(parse_rule_file(
+        "BR-AF-050.md",
+        "# BR-AF-050 — A rule.\n\nStatus: Proposed\n\n## Rule\nIt holds.\n\n## Evidence\nWhy.\n\n## Test\n`a_case`\n",
+    )
+    .is_ok());
+    // A name that does not even resemble the format keeps the generic reason.
+    assert_eq!(
+        parse_rule_file("notes.md", "anything").unwrap_err(),
+        "the file name is not `<ID>-<slug>.md` (`K7QF-short-slug.md`) nor the legacy `BR-<PRODUCT>-<NNN>.md`"
+    );
+}
+
+#[test]
+fn the_registry_check_names_an_invalid_file_and_its_cause() {
+    use super::check::check;
+    let files = vec![(
+        format!("{REGISTRY_DIR}/ORWJ-late-occurrence.md"),
+        "# ORWJ — A rule.\n\nStatus: Proposed\n\n## Rule\nIt holds.\n\n## Evidence\nWhy.\n\n## Test\n`a_case`\n".to_string(),
+    )];
+    let report = check(&files, "head", |_path: &str| Ok(None)).unwrap();
+    assert_eq!(
+        report.errors,
+        [format!(
+            "{REGISTRY_DIR}/ORWJ-late-occurrence.md: `ORWJ` is not a rule id (needs at least one digit, alphabet A-Z 2-9)"
+        )]
+    );
+}
+
+#[test]
+fn a_ticket_names_an_attempted_id_that_is_not_one() {
+    assert_eq!(
+        attempted_invalid_id(&ticket("Nouvelle règle ORWJ : les retards sont signalés.")),
+        Some((
+            "Nouvelle règle ORWJ : les retards sont signalés.".to_string(),
+            "`ORWJ` is not a rule id (needs at least one digit, alphabet A-Z 2-9)".to_string()
+        ))
+    );
+    assert_eq!(
+        attempted_invalid_id(&ticket("New rule ORWJ: late occurrences are reported.")),
+        Some((
+            "New rule ORWJ: late occurrences are reported.".to_string(),
+            "`ORWJ` is not a rule id (needs at least one digit, alphabet A-Z 2-9)".to_string()
+        ))
+    );
+    // A valid id, the legacy format, and an absence declaration name nothing.
+    assert_eq!(
+        attempted_invalid_id(&ticket("- New rule 2THC: it holds.")),
+        None
+    );
+    assert_eq!(
+        attempted_invalid_id(&ticket("- New rule BR-AF-050: it holds.")),
+        None
+    );
+    assert_eq!(attempted_invalid_id(&ticket("None.")), None);
+    assert_eq!(
+        attempted_invalid_id(&ticket("- Every export is signed.")),
+        None
+    );
+}
+
+#[test]
+fn ticket_check_reports_the_attempted_id_and_its_cause() {
+    let text = ticket("Nouvelle règle ORWJ : les retards sont signalés.");
+    let missing = super::super::contract::missing_from_contract(&text);
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(missing[0].contains("ORWJ` is not a rule id"), "{missing:?}");
+    assert!(
+        missing[0].contains("needs at least one digit"),
+        "{missing:?}"
+    );
+    // A valid id still gives a complete contract.
+    assert!(
+        super::super::contract::missing_from_contract(&ticket("- New rule 2THC: it holds."))
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_merge_block_names_the_misnamed_file_instead_of_saying_no_rule_file() {
+    let gate = judge(
+        "- Late occurrences are reported.",
+        &[".spl-asdlc/business-rules/ORWJ-late-occurrence.md"],
+    );
+    assert!(gate.unpromoted);
+    assert_eq!(
+        gate.invalid_rule_file.as_deref(),
+        Some("ORWJ-late-occurrence.md")
+    );
+    let text = refusal(&gate, "ABC-1");
+    assert!(
+        text.contains(
+            "this PR adds `ORWJ-late-occurrence.md`, whose name declares no valid rule id"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("this PR adds no rule file"), "{text}");
+    // Adding nothing to the registry directory still reads as before.
+    let none_added = judge("- Late occurrences are reported.", &["src/a.rs"]);
+    assert_eq!(none_added.invalid_rule_file, None);
+    let text = refusal(&none_added, "ABC-1");
+    assert!(text.contains("this PR adds no rule file"), "{text}");
+}
