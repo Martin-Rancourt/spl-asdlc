@@ -1,5 +1,7 @@
 # Consolidate
 
+For tracker-native release QA, write the verdict in the consolidation step's result field and give the step back. No verdict branch, commit or PR exists; the bridge validates and takes the result at its next pass. The historical PR flow below applies only to trackers that do not offer release steps.
+
 **Input**: the consolidation item of a PR (review) or of a release candidate (QA), served once every angle has reported. At a PR review the item is blocked by every angle sub-item of its round until each is closed, and an approval you give while one is still open does not count (BR-ASDLC-018). At a release candidate the item is served once every angle report of the candidate is merged: with a tracker that holds implementation blocks it is **Ready** and blocked by each angle sub-item until that one is **To Deploy**; otherwise it waits in **Backlog** and the bridge moves it to **Ready** once every angle report is merged (BR-ASDLC-020). **Output**: at a PR review, every finding answered, retained fixes applied, an approving review, or changes requested; at a release candidate, the verdict, committed in a PR.
 
 Move your consolidation item to **In Progress** as you start it, so the tracker shows the consolidation under way; the bridge never moves it back to Ready while it is open.

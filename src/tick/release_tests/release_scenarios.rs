@@ -6,7 +6,6 @@ use super::*;
 
 struct Scenario {
     world: World,
-    next_pr: u64,
 }
 
 impl Scenario {
@@ -16,9 +15,10 @@ impl Scenario {
         world.tracker.decisions = true;
         world.tracker.implementation_blocks = true;
         world.tracker.implementation_in_blocked_by = true;
+        world.tracker.release_steps = true;
         world.note_people(false);
         world.owner_known();
-        Self { world, next_pr: 30 }
+        Self { world }
     }
 
     fn tick(&self, step: &str) {
@@ -35,9 +35,9 @@ impl Scenario {
                 .contains(&format!("`{candidate}`"))
         );
         assert_eq!(
-            self.world.round(candidate).len(),
-            3,
-            "two angles and verdict"
+            self.steps(candidate).len(),
+            4,
+            "two angles, verdict and release note"
         );
         assert_eq!(self.world.briefs(candidate).len(), 1, "release brief");
         assert!(self.world.go_writes().is_empty());
@@ -60,94 +60,49 @@ impl Scenario {
         )
     }
 
-    fn step_item(&self, candidate: &str, angle: Option<&str>) -> crate::tracker::Item {
+    fn steps(&self, candidate: &str) -> Vec<crate::tracker::steps::ReleaseStep> {
         self.world
-            .round(candidate)
+            .tracker
+            .release_steps(&self.world.release_item().key)
+            .unwrap()
             .into_iter()
-            .find(|item| {
-                match (
-                    texts::bridge_item(&item.description, item.parent.as_deref()),
-                    angle,
-                ) {
-                    (Some(BridgeItem::Angle { angle: found, .. }), Some(want)) => found == want,
-                    (Some(BridgeItem::Consolidation { .. }), None) => true,
-                    _ => false,
-                }
-            })
+            .filter(|s| s.spec.candidate == candidate)
+            .collect()
+    }
+
+    fn step_item(&self, spec: crate::tracker::steps::StepSpec) -> crate::tracker::Item {
+        self.steps(&spec.candidate)
+            .into_iter()
+            .find(|step| step.spec == spec)
+            .map(|step| step.item)
             .expect("release step item")
     }
 
-    fn give_angle_report(&mut self, candidate: &str, angle: &str, findings: &str) {
-        let number = self.next_pr;
-        self.next_pr += 1;
-        let item = self.step_item(candidate, Some(angle));
-        let path = format!(".spl-asdlc/qa/{candidate}/{angle}.json");
-        let mut pr = green(pull_request(number));
-        pr.base_ref = BRANCH.into();
-        pr.head_ref = format!("qa/{candidate}/{angle}");
-        pr.body = format!("Angle {angle}, sub-item {}", item.key);
-        pr.state = PrState::Merged;
-        pr.merge_commit_sha = Some(format!("merge-of-{number}"));
-        pr.merged_by = Some(Actor {
-            login: bot("spl-asdlc"),
-            is_bot: true,
-        });
-        let mut state = self.world.github.state.borrow_mut();
-        state.compares.insert(
-            (repo(), BRANCH.into(), pr.head_sha.clone()),
-            cmp(CompareStatus::Ahead, &["report"], &[&path]),
-        );
-        state.files.insert(
-            (repo(), format!("merge-of-{number}"), path),
-            Ok(Self::report_json(candidate, angle, findings)),
-        );
-        state
-            .merged_pulls
-            .entry(repo())
-            .or_insert_with(|| Ok(Vec::new()))
-            .as_mut()
-            .unwrap()
-            .push(pr);
-        drop(state);
-        self.tick(&format!("accept {angle} report"));
-        assert_eq!(
-            self.world.tracker.item(&item.key).state.status,
-            Some(Status::ToDeploy)
+    fn give_result(&self, item: &crate::tracker::Item, json: &str) {
+        let release = self.world.release_item();
+        let author = item
+            .assignee
+            .as_ref()
+            .or(release.assignee.as_ref())
+            .expect("release owner or assigned release step");
+        self.world.tracker.give_step_result(
+            &item.key,
+            author,
+            Some(crate::tracker::steps::AuthorKind::Human),
+            serde_json::from_str(json).unwrap(),
         );
     }
 
+    fn give_angle_report(&mut self, candidate: &str, angle: &str, findings: &str) {
+        let item = self.step_item(crate::tracker::steps::StepSpec::angle(angle, candidate));
+        self.give_result(&item, &Self::report_json(candidate, angle, findings));
+        self.tick(&format!("accept {angle} report"));
+    }
+
     fn give_verdict(&mut self, candidate: &str, call: &str, judgments: &str) {
-        let number = self.next_pr;
-        self.next_pr += 1;
-        let item = self.step_item(candidate, None);
-        let path = format!(".spl-asdlc/qa/{candidate}/consolidation.json");
+        let item = self.step_item(crate::tracker::steps::StepSpec::consolidation(candidate));
         let verdict = Self::verdict_json(candidate, call, judgments).replace("ABC-9", &item.key);
-        let mut pr = green(pull_request(number));
-        pr.base_ref = BRANCH.into();
-        pr.head_ref = format!("qa/{candidate}/consolidation");
-        pr.body = format!("Verdict, coordination item {}", item.key);
-        pr.author = Some(Actor {
-            login: "coordinator-login".into(),
-            is_bot: false,
-        });
-        pr.state = PrState::Merged;
-        pr.merge_commit_sha = Some(format!("merge-of-{number}"));
-        let mut state = self.world.github.state.borrow_mut();
-        state.compares.insert(
-            (repo(), BRANCH.into(), pr.head_sha.clone()),
-            cmp(CompareStatus::Ahead, &["verdict"], &[&path]),
-        );
-        state
-            .files
-            .insert((repo(), format!("merge-of-{number}"), path), Ok(verdict));
-        state
-            .merged_pulls
-            .entry(repo())
-            .or_insert_with(|| Ok(Vec::new()))
-            .as_mut()
-            .unwrap()
-            .push(pr);
-        drop(state);
+        self.give_result(&item, &verdict);
         self.tick("accept verdict");
         assert_eq!(
             self.world.tracker.item(&item.key).state.status,
@@ -161,29 +116,11 @@ impl Scenario {
         }
     }
 
-    fn approve_note(&self, candidate: &str, sha: &str) {
-        let cut = if candidate == CAND2 { "c2" } else { "c1" };
-        use crate::tick::release_note::Step;
-        let note = self
-            .world
-            .note_task(Step::Write)
-            .expect("release-note step");
-        let unified = "# Changelog\n\n## [1.2.0](x) (2026-10-05)\n\n* You can now ship.\n";
-        let mut state = self.world.github.state.borrow_mut();
-        state.compares.insert(
-            (repo(), cut.into(), BRANCH.into()),
-            cmp(CompareStatus::Ahead, &[sha], &["CHANGELOG.md"]),
-        );
-        state.branches.insert(repo(), vec![tag(BRANCH, sha)]);
-        state.files.insert(
-            (repo(), sha.into(), "CHANGELOG.md".into()),
-            Ok(unified.into()),
-        );
-        drop(state);
-        self.world.done(&note.key);
-        assert_eq!(
-            self.world.tracker.item(&note.key).state.status,
-            Some(Status::Done)
+    fn approve_note(&self, candidate: &str, _sha: &str) {
+        let note = self.step_item(crate::tracker::steps::StepSpec::release_note(candidate));
+        self.give_result(
+            &note,
+            r#"{"en":"You can now ship.","fr":"Vous pouvez maintenant livrer."}"#,
         );
     }
 
@@ -260,7 +197,7 @@ fn candidate_passing_first_time_reaches_note_commit_and_tag() {
     assert!(s.world.go_writes().is_empty());
     s.approve_note(CAND, "note1");
     s.tick("tag release after note");
-    s.assert_tagged("note1");
+    s.assert_tagged("c1");
 }
 
 #[test]
@@ -279,7 +216,7 @@ fn non_blocking_findings_reach_note_and_tag() {
     );
     s.approve_note(CAND, "note1");
     s.tick("tag despite non-blocking finding");
-    s.assert_tagged("note1");
+    s.assert_tagged("c1");
 }
 
 #[test]
@@ -298,15 +235,19 @@ fn blocking_finding_holds_then_fixed_next_candidate_reaches_tag() {
     assert!(s.world.go_writes().is_empty());
     s.fix_blocker_and_cut_next_candidate(&blocker);
     s.tick("observe fixed rc.2");
-    assert_eq!(s.world.round(CAND2).len(), 3);
-    for step in s.world.round(CAND) {
-        assert!(step.state.is_resolved(), "rc.1 step {} is open", step.key);
+    assert_eq!(s.steps(CAND2).len(), 4);
+    for step in s.steps(CAND) {
+        assert!(
+            step.item.state.is_resolved(),
+            "rc.1 step {} is open",
+            step.item.key
+        );
     }
     s.give_clean_reports(CAND2);
     s.give_verdict(CAND2, "go", "");
     s.approve_note(CAND2, "note2");
     s.tick("tag fixed rc.2");
-    s.assert_tagged("note2");
+    s.assert_tagged("c2");
 }
 
 #[test]
@@ -345,5 +286,5 @@ fn note_and_verdict_given_after_cut_reach_the_tag() {
     s.tick("note alone cannot tag");
     assert!(s.world.go_writes().is_empty());
     s.give_verdict(CAND, "go", "");
-    s.assert_tagged("note1");
+    s.assert_tagged("c1");
 }

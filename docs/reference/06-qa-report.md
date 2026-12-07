@@ -1,5 +1,7 @@
 # 06 — The angle report
 
+On a tracker that offers release steps, every angle writes this report in its step's result field and the coordinator writes the verdict in the consolidation step's result field. The bridge reads them at every pass. No branch, commit, report file or PR exists for a step.
+
 Every angle of a release QA commits one report in its branch, in `.spl-asdlc/qa/<candidate>/<angle>.json` by default (the directory is `release.record`, `08-configuration.md`). The report is mandatory: an angle that found nothing still commits it with an empty findings list and a `go` verdict. The angle's PR carries this file and nothing else: an angle documents, it fixes nothing (BR-ASDLC-022). The coordinator judges every finding of the merged reports in its verdict (below); the bridge files tickets from the findings the merged verdict accepts and computes the GO from it. The reports and the verdict together are the record of the cycle.
 
 ## Schema
