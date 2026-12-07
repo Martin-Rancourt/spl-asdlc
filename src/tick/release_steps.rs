@@ -361,6 +361,9 @@ pub struct Read {
     pub taken: Option<verdict::Verdict>,
     /// Every configured release-note step has a counted, non-null result.
     pub notes_ready: bool,
+    /// The note the writing step's counted result carries, once it is a
+    /// valid note: what the GO commits (ASDLC-7RBK).
+    pub note: Option<super::release_note::Approved>,
 }
 
 /// Reads the candidate's angle steps and its consolidation step. An angle
@@ -415,6 +418,7 @@ pub fn read(
         verdict: VerdictState::NotNeeded,
         taken: None,
         notes_ready: true,
+        note: None,
     };
     let release = section(t);
     let note_specs = [
@@ -428,12 +432,24 @@ pub fn read(
         ),
     ];
     for (required, spec) in note_specs {
-        if required
-            && find(steps, &spec)
-                .and_then(|step| counted(t, log, report, step, &owners))
-                .is_none()
-        {
+        if !required {
+            continue;
+        }
+        let Some((step, w)) = find(steps, &spec)
+            .and_then(|step| counted(t, log, report, step, &owners).map(|w| (step, w)))
+        else {
             out.notes_ready = false;
+            continue;
+        };
+        if spec.kind != StepKind::ReleaseNote {
+            continue;
+        }
+        match super::release_note::Approved::parse(&w.value) {
+            Ok(note) => out.note = Some(note),
+            Err(e) => {
+                say_invalid(t, log, report, step, w, &[e]);
+                out.notes_ready = false;
+            }
         }
     }
     if !verdict_asked {
