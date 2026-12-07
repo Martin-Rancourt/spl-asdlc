@@ -345,7 +345,8 @@ fn cycle_pass(
     // The unified release note's tasks, from the first candidate on: each
     // blocks the release item, so the GO waits for them; tasks not in place
     // with their relations hold the GO this tick, fail-closed.
-    let notes_ready = release.note_writer.is_none()
+    let notes_ready = super::release_steps::held(t)
+        || release.note_writer.is_none()
         || match release_children(t, &item) {
             Ok(children) => {
                 super::release_note::ensure(t, log, report, &item, &children, &candidate, &branch)
@@ -407,6 +408,23 @@ fn cycle_pass(
         gate,
         without_angles,
     );
+    if super::release_steps::held(t) {
+        return step_round(
+            t,
+            log,
+            report,
+            shape,
+            &item,
+            &candidate,
+            &branch,
+            &label,
+            &offered,
+            verdict_asked,
+            verdict_round,
+            without_angles,
+            round,
+        );
+    }
     let children = match round {
         Round::Wait => match release_children(t, &item) {
             Ok(c) => c,
@@ -600,6 +618,148 @@ fn cycle_pass(
         &candidate,
         &branch,
         &label,
+        &decision,
+        &merged_pulls,
+    );
+    false
+}
+
+/// Run one candidate from tracker-native release steps. No QA branch, PR,
+/// merge or committed verdict participates in this path (ASDLC-RM8S).
+#[allow(clippy::too_many_arguments)]
+fn step_round(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    shape: &Shape,
+    item: &Item,
+    candidate: &Candidate,
+    branch: &str,
+    label: &str,
+    offered: &[String],
+    verdict_asked: bool,
+    verdict_round: bool,
+    without_angles: bool,
+    round: Round,
+) -> bool {
+    let steps = match round {
+        Round::Wait => match t.tracker.release_steps(&item.key) {
+            Ok(s) => s,
+            Err(e) => {
+                t.unreadable(report, &item.key, format!("release steps: {e}"));
+                return false;
+            }
+        },
+        Round::Open => match super::release_steps::open(
+            t,
+            log,
+            report,
+            item,
+            candidate,
+            label,
+            offered,
+            verdict_round,
+        ) {
+            Some(s) => s,
+            None => return false,
+        },
+        Round::Brief(brief) => match super::release_steps::open(
+            t,
+            log,
+            report,
+            item,
+            candidate,
+            label,
+            offered,
+            verdict_round,
+        ) {
+            Some(s) => {
+                post_brief(t, log, report, item, candidate, &brief);
+                note_into_item(t, log, report, shape, item, candidate);
+                s
+            }
+            None => return false,
+        },
+    };
+    let read = super::release_steps::read(
+        t,
+        log,
+        report,
+        item,
+        candidate,
+        &steps,
+        offered,
+        verdict_asked,
+    );
+    if let (Some(v), Some(reports)) = (&read.taken, read.reports.as_deref()) {
+        file_verdict(t, log, report, item, candidate, label, v, reports);
+        super::release_steps::verdict_taken(t, log, report, candidate, &steps, v.call.name());
+    }
+    let Some(decision) = decide(
+        t,
+        report,
+        item,
+        candidate,
+        branch,
+        &read.states,
+        without_angles,
+        read.verdict,
+    ) else {
+        return false;
+    };
+    if decision.go && read.notes_ready {
+        match super::release_steps::check_before_tag(candidate, offered, &read, verdict_asked) {
+            Ok(()) => on_go(t, log, report, shape, item, candidate, branch),
+            Err(why) => {
+                let marker = texts::marker("step-go-refused", &[("candidate", &candidate.tag)]);
+                if !tracker_said(t, &item.key, &marker).unwrap_or(false) {
+                    let body = for_tracker(
+                        t,
+                        &format!(
+                            "{marker}\nThe bridge does not tag {}: {why}.",
+                            candidate.tag
+                        ),
+                    );
+                    t.act(
+                        log,
+                        report,
+                        &item.key,
+                        "comment step GO refused",
+                        json!({"candidate": candidate.tag, "reason": why}),
+                        || {
+                            t.tracker
+                                .comment(&item.key, &body)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
+                        },
+                    );
+                }
+            }
+        }
+        return false;
+    }
+    hold(t, log, report, item, candidate, &decision);
+    escalate(t, log, report, item, candidate, &decision, branch);
+    stagnation(t, log, report, item, candidate, &decision);
+    let merged_pulls = match t.github.merged_pulls(&t.repo, Some(branch), None, 500) {
+        Ok(p) => p,
+        Err(e) => {
+            t.unreadable(
+                report,
+                &item.key,
+                format!("the merged PRs of {branch}: {e}"),
+            );
+            return false;
+        }
+    };
+    super::auto_candidate::cut(
+        t,
+        log,
+        report,
+        item,
+        candidate,
+        branch,
+        label,
         &decision,
         &merged_pulls,
     );
@@ -2785,6 +2945,7 @@ fn angle_assignee(t: &Tick, angle: &str) -> Option<crate::tracker::User> {
 }
 
 /// A merged angle report of the candidate, read from the merge.
+#[derive(Debug)]
 pub struct MergedReport {
     pub angle: String,
     pub pr_url: String,

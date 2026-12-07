@@ -378,7 +378,7 @@ fn the_qa_inputs_reach_the_script_through_its_environment() {
 }
 
 #[test]
-fn the_latest_candidates_own_qa_reports_and_verdict_may_follow_it() {
+fn no_qa_report_or_verdict_file_may_follow_the_candidate() {
     let repo = cycle();
     release(
         &repo,
@@ -391,14 +391,9 @@ fn the_latest_candidates_own_qa_reports_and_verdict_may_follow_it() {
         ],
     );
     let r = candidate(&repo, &[("QA_ANGLES", ANGLES)]);
-    assert_eq!(r.code, 0, "{}", r.log);
-    assert_eq!(r.output("rc-tag").as_deref(), Some("acme-v1.2.0-rc.10"));
-    assert!(
-        r.log
-            .contains("acme-v1.2.0 is acme-v1.2.0-rc.10 with its own QA reports."),
-        "{}",
-        r.log
-    );
+    assert_eq!(r.code, 1, "{}", r.log);
+    assert_eq!(r.output("rc-tag"), None);
+    assert!(r.log.contains("consolidation.json"), "{}", r.log);
     // The record directory as spec 08 renders it, with or without its slash.
     let r = candidate(
         &repo,
@@ -407,7 +402,7 @@ fn the_latest_candidates_own_qa_reports_and_verdict_may_follow_it() {
             ("QA_RECORD", ".spl-asdlc/qa/{candidate}"),
         ],
     );
-    assert_eq!(r.code, 0, "{}", r.log);
+    assert_eq!(r.code, 1, "{}", r.log);
     // Without the angles, the reports are a delta like any other.
     let r = candidate(&repo, &[]);
     assert_eq!(r.code, 1, "{}", r.log);
@@ -427,7 +422,7 @@ fn the_latest_candidates_own_qa_reports_and_verdict_may_follow_it() {
         r.log
     );
     assert!(
-        !r.log
+        r.log
             .contains("  .spl-asdlc/qa/acme-v1.2.0-rc.10/security.json"),
         "{}",
         r.log
@@ -484,7 +479,7 @@ fn a_code_change_beside_the_qa_reports_is_refused() {
     assert_eq!(r.code, 1, "{}", r.log);
     assert!(r.log.contains("  src/lib.rs"), "{}", r.log);
     assert!(
-        !r.log
+        r.log
             .contains("  .spl-asdlc/qa/acme-v1.2.0-rc.10/security.json"),
         "{}",
         r.log
@@ -552,7 +547,7 @@ fn a_resume_deploys_the_newest_candidate_on_its_exact_commit() {
     release(
         &repo,
         "acme-v1.2.0",
-        &[(".spl-asdlc/qa/acme-v1.2.0-rc.10/security.json", "{}\n")],
+        &[("CHANGELOG.md", "# Changelog\n\nUnified note.\n")],
     );
     // HEAD is the release: not the commit behind the RC.
     let r = candidate(&repo, &[("RESUME_FROM", "acme-v1.2.0-rc.10")]);

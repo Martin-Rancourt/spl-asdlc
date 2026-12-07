@@ -1,5 +1,7 @@
 # Review a release candidate from one angle
 
+Release QA now uses tracker-native release steps: write the report schema in the step's result field and give the step back. No branch, commit or PR exists for this work; the bridge validates the result at every pass. The historical branch flow below applies only to trackers that do not offer release steps.
+
 **Input**: an angle sub-item of a release issue, the brief, the evidence pack, the candidate tag. **Output**: a PR from `qa/<candidate>/<angle>` to the release branch that carries your report file and nothing else: you fix nothing.
 
 Move your sub-item to **In Progress** as you start, so the tracker shows the QA under way; the bridge never moves it back to Ready.

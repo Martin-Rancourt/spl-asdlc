@@ -1,0 +1,546 @@
+//! A candidate's QA as release steps (ASDLC-RM8S): where the tracker holds
+//! them ([`crate::tracker::Tracker::holds_release_steps`]), each offered
+//! angle and the consolidation of a candidate is a release-step child item
+//! of the release item, and its result is read from that item's field at
+//! every pass. No branch, PR, CI run nor merge exists for a step.
+//!
+//! The GO's rules (`method/release/go.rs`) are unchanged: this module only
+//! gives them the angles' states and the verdict from the steps, in place of
+//! the angle PRs and the verdict PR.
+//!
+//! Who may give a result (rule 2W8R): the step's assignee (the agent the
+//! step was given to, or the person who took it), or a person (the tracker
+//! says its author is human) who is the consolidation step's assignee, the
+//! release item's assignee or the configured owner. Any other write is
+//! ignored and its author told once, on the step, why.
+
+use serde_json::json;
+
+use crate::action_log::ActionLog;
+use crate::method::release::go::{AngleState, VerdictState};
+use crate::method::release::report::{self, Finding};
+use crate::method::release::verdict;
+use crate::method::texts::{self, AngleLine};
+use crate::method::vocabulary::Status;
+use crate::tracker::steps::{AuthorKind, NewStep, ReleaseStep, StepKind, StepSpec, StepWrite};
+use crate::tracker::{Item, User};
+
+use super::merge::{for_tracker, tracker_said};
+use super::release::{Candidate, MergedReport, section};
+use super::{Report, Tick, method_texts};
+use crate::method::texts::protocol;
+
+/// Whether this pass runs the candidate's QA as release steps.
+pub fn held(t: &Tick) -> bool {
+    t.tracker.holds_release_steps()
+}
+
+/// The steps of the release item judging `candidate`.
+pub fn of_candidate<'a>(steps: &'a [ReleaseStep], candidate: &str) -> Vec<&'a ReleaseStep> {
+    steps
+        .iter()
+        .filter(|s| s.spec.candidate == candidate)
+        .collect()
+}
+
+fn find<'a>(steps: &'a [ReleaseStep], spec: &StepSpec) -> Option<&'a ReleaseStep> {
+    steps.iter().find(|s| &s.spec == spec)
+}
+
+/// The people who may give any result beside a step's own assignee: the
+/// consolidation step's assignee, the release item's and the configured
+/// owner (2W8R).
+pub fn owners(t: &Tick, release: &Item, consolidation: Option<&ReleaseStep>) -> Vec<User> {
+    let mut owners: Vec<User> = consolidation
+        .and_then(|c| c.item.assignee.clone())
+        .into_iter()
+        .chain(release.assignee.clone())
+        .collect();
+    if let Ok(owner) = t.tracker.user(&t.config.owner.tracker_user) {
+        owners.push(owner);
+    }
+    owners
+}
+
+/// Why a write of a step's result does not count; `None` when it does.
+pub fn refusal(step: &ReleaseStep, w: &StepWrite, owners: &[User]) -> Option<String> {
+    if step
+        .item
+        .assignee
+        .as_ref()
+        .is_some_and(|a| a.id == w.author.id)
+    {
+        return None;
+    }
+    if owners.iter().any(|o| o.id == w.author.id) {
+        if w.author_kind == Some(AuthorKind::Human) {
+            return None;
+        }
+        return Some(format!(
+            "the tracker does not say {} is a person: beside this step's assignee, only a person who owns the release gives a result here",
+            w.author.name
+        ));
+    }
+    Some(format!(
+        "{} is neither this step's assignee, nor the coordinator, nor the release's owner",
+        w.author.name
+    ))
+}
+
+/// The result of a step that counts, each ignored write told once on the
+/// step.
+fn counted<'a>(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    step: &'a ReleaseStep,
+    owners: &[User],
+) -> Option<&'a StepWrite> {
+    let (taken, ignored) = step.counted(|w| refusal(step, w, owners).is_none());
+    for w in ignored {
+        let Some(why) = refusal(step, w, owners) else {
+            continue;
+        };
+        let marker = texts::marker(
+            "step-result-ignored",
+            &[("step", &step.item.key), ("at", &w.at.to_string())],
+        );
+        match tracker_said(t, &step.item.key, &marker) {
+            Ok(true) => {}
+            Ok(false) => {
+                let body = for_tracker(
+                    t,
+                    &format!(
+                        "{marker}\nThe bridge ignores the result {} wrote on this step: {why}.",
+                        w.author.name
+                    ),
+                );
+                t.act(
+                    log,
+                    report,
+                    &step.item.key,
+                    "comment step result ignored",
+                    json!({"author": w.author.name, "at": w.at}),
+                    || {
+                        t.tracker
+                            .comment(&step.item.key, &body)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    },
+                );
+            }
+            Err(e) => t.unreadable(report, &step.item.key, format!("comments: {e}")),
+        }
+    }
+    taken
+}
+
+/// Says once on a step why its counted result is invalid.
+fn say_invalid(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    step: &ReleaseStep,
+    w: &StepWrite,
+    errors: &[String],
+) {
+    let marker = texts::marker(
+        "step-result-invalid",
+        &[("step", &step.item.key), ("at", &w.at.to_string())],
+    );
+    match tracker_said(t, &step.item.key, &marker) {
+        Ok(true) => {}
+        Ok(false) => {
+            let body = for_tracker(
+                t,
+                &format!(
+                    "{marker}\nThe result written on this step is not valid, so it does not count: {}",
+                    errors.join("; ")
+                ),
+            );
+            t.act(
+                log,
+                report,
+                &step.item.key,
+                "comment step result invalid",
+                json!({"errors": errors}),
+                || {
+                    t.tracker
+                        .comment(&step.item.key, &body)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                },
+            );
+        }
+        Err(e) => t.unreadable(report, &step.item.key, format!("comments: {e}")),
+    }
+}
+
+fn create(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    step: NewStep,
+) -> Option<ReleaseStep> {
+    let spec = step.spec.clone();
+    t.act(
+        log,
+        report,
+        &item.key,
+        &format!("create step \"{}\"", step.title),
+        json!({"kind": spec.kind.as_str(), "angle": spec.angle, "candidate": spec.candidate}),
+        || {
+            t.tracker
+                .create_release_step(&item.key, &step)
+                .map_err(|e| e.to_string())
+        },
+    )
+    .map(|created| ReleaseStep {
+        item: created,
+        spec,
+        writes: Vec::new(),
+    })
+}
+
+/// The candidate's steps, created when missing: one per offered angle and
+/// the consolidation (with `verdict_round`, the consolidation alone, as for
+/// a later pass under the lighter policy that frees a blocking finding).
+/// Never a branch nor a PR. `None` when the steps could not be read.
+#[allow(clippy::too_many_arguments)]
+pub fn open(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    c: &Candidate,
+    label: &str,
+    offered: &[String],
+    verdict_round: bool,
+) -> Option<Vec<ReleaseStep>> {
+    let release = section(t);
+    let mut steps = match t.tracker.release_steps(&item.key) {
+        Ok(s) => s,
+        Err(e) => {
+            t.unreadable(report, &item.key, format!("release steps: {e}"));
+            return None;
+        }
+    };
+    for old in steps
+        .iter()
+        .filter(|s| s.spec.candidate != c.tag && !s.item.state.is_resolved())
+    {
+        t.act(
+            log,
+            report,
+            &old.item.key,
+            "status Done (newer candidate)",
+            json!({"candidate": c.tag}),
+            || {
+                t.tracker
+                    .set_status(&old.item.key, Status::Done, None)
+                    .map_err(|e| e.to_string())
+            },
+        );
+    }
+    let product = &t.config.product.name;
+    let v = c.version.to_string();
+    for angle in &release.angles {
+        if !offered.contains(&angle.key) {
+            continue;
+        }
+        let spec = StepSpec::angle(&angle.key, &c.tag);
+        if find(&steps, &spec).is_some() {
+            continue;
+        }
+        let pinned =
+            match method_texts::texts(t, &c.tag, protocol::Job::ReleaseAngle, Some(&angle.key)) {
+                Ok(p) => p,
+                Err(e) => {
+                    let what = format!("the QA steps of {}", c.tag);
+                    method_texts::unreadable(t, log, report, &item.key, &c.tag, &what, &e);
+                    return None;
+                }
+            };
+        let line = AngleLine {
+            key: angle.key.clone(),
+            title: angle.title.clone(),
+            assignee: angle.assignee.clone(),
+        };
+        let new = NewStep {
+            spec,
+            title: texts::release_angle_title(product, &v, c.rc, &line),
+            description: for_tracker(
+                t,
+                &texts::release_angle_step(&c.tag, &line, label, angle.notes.as_deref(), &pinned),
+            ),
+            assignee: angle.assignee.as_ref().and_then(|a| t.tracker.user(a).ok()),
+        };
+        if let Some(s) = create(t, log, report, item, new) {
+            steps.push(s);
+        }
+    }
+    let spec = StepSpec::consolidation(&c.tag);
+    if (!offered.is_empty() || verdict_round) && find(&steps, &spec).is_none() {
+        let job = texts::Consolidating::Candidate.job();
+        let pinned = match method_texts::texts(t, &c.tag, job, None) {
+            Ok(p) => p,
+            Err(e) => {
+                let what = format!("the QA steps of {}", c.tag);
+                method_texts::unreadable(t, log, report, &item.key, &c.tag, &what, &e);
+                return None;
+            }
+        };
+        let title_of = format!("{product} {v} (rc.{})", c.rc);
+        let new = NewStep {
+            spec,
+            title: texts::consolidation_title(&title_of),
+            description: for_tracker(t, &texts::consolidation_step(&c.tag, &pinned)),
+            assignee: release
+                .coordinator_assignee
+                .as_ref()
+                .and_then(|a| t.tracker.user(a).ok()),
+        };
+        if let Some(s) = create(t, log, report, item, new) {
+            steps.push(s);
+        }
+    }
+    if let Some(writer) = &release.note_writer {
+        let spec = StepSpec::release_note(&c.tag);
+        if find(&steps, &spec).is_none() {
+            let new = NewStep {
+                spec,
+                title: format!("Write the release note of {}", c.tag),
+                description: for_tracker(
+                    t,
+                    &format!(
+                        "## Goal\nWrite the user-facing release note for `{}`.\n\n## Acceptance criteria\n- [ ] The English and French release note is written in this step's result field.\n\nNo branch, commit or PR belongs to this step.",
+                        c.tag
+                    ),
+                ),
+                assignee: t.tracker.user(writer).ok(),
+            };
+            if let Some(s) = create(t, log, report, item, new) {
+                steps.push(s);
+            }
+        }
+    }
+    if let Some(reviewer) = &release.note_reviewer {
+        let spec = StepSpec::review("release_note", &c.tag);
+        if find(&steps, &spec).is_none() {
+            let new = NewStep {
+                spec,
+                title: format!("Review the release note of {}", c.tag),
+                description: for_tracker(
+                    t,
+                    &format!(
+                        "## Goal\nReview the user-facing release note for `{}`.\n\n## Acceptance criteria\n- [ ] The review result is written in this step's result field.\n\nNo branch, commit or PR belongs to this step.",
+                        c.tag
+                    ),
+                ),
+                assignee: t.tracker.user(reviewer).ok(),
+            };
+            if let Some(s) = create(t, log, report, item, new) {
+                steps.push(s);
+            }
+        }
+    }
+    Some(steps)
+}
+
+/// What the candidate's steps say, for the GO.
+#[derive(Debug, Default)]
+pub struct Read {
+    /// Each offered angle's state, in the order offered.
+    pub states: Vec<(String, AngleState)>,
+    /// The valid reports that count; `None` while one that counts could not
+    /// be read whole (the verdict then waits).
+    pub reports: Option<Vec<MergedReport>>,
+    pub verdict: VerdictState,
+    /// The verdict taken, for its findings to be filed.
+    pub taken: Option<verdict::Verdict>,
+    /// Every configured release-note step has a counted, non-null result.
+    pub notes_ready: bool,
+}
+
+/// Reads the candidate's angle steps and its consolidation step. An angle
+/// with a valid report that counts is `Merged` (its report is in, as a
+/// merged angle PR's was), an invalid one `FailedReview`, one with no result
+/// that counts `Offered`, one with no step `NotOffered`. The verdict is read
+/// only once every offered angle's report is in, and only when
+/// `verdict_asked`.
+#[allow(clippy::too_many_arguments)]
+pub fn read(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    c: &Candidate,
+    steps: &[ReleaseStep],
+    offered: &[String],
+    verdict_asked: bool,
+) -> Read {
+    let consolidation = find(steps, &StepSpec::consolidation(&c.tag));
+    let owners = owners(t, item, consolidation);
+    let mut states = Vec::new();
+    let mut reports = Vec::new();
+    for angle in offered {
+        let Some(step) = find(steps, &StepSpec::angle(angle, &c.tag)) else {
+            states.push((angle.clone(), AngleState::NotOffered));
+            continue;
+        };
+        let Some(w) = counted(t, log, report, step, &owners) else {
+            states.push((angle.clone(), AngleState::Offered));
+            continue;
+        };
+        match report::validate(&w.value.to_string(), &c.tag, angle) {
+            Ok(r) => {
+                states.push((angle.clone(), AngleState::Merged));
+                reports.push(MergedReport {
+                    angle: angle.clone(),
+                    pr_url: step.item.url.clone(),
+                    path: step.item.key.clone(),
+                    report: r,
+                });
+            }
+            Err(errors) => {
+                say_invalid(t, log, report, step, w, &errors);
+                states.push((angle.clone(), AngleState::FailedReview));
+            }
+        }
+    }
+    let mut out = Read {
+        states,
+        reports: Some(reports),
+        verdict: VerdictState::NotNeeded,
+        taken: None,
+        notes_ready: true,
+    };
+    let release = section(t);
+    let note_specs = [
+        (
+            release.note_writer.is_some(),
+            StepSpec::release_note(&c.tag),
+        ),
+        (
+            release.note_reviewer.is_some(),
+            StepSpec::review("release_note", &c.tag),
+        ),
+    ];
+    for (required, spec) in note_specs {
+        if required
+            && find(steps, &spec)
+                .and_then(|step| counted(t, log, report, step, &owners))
+                .is_none()
+        {
+            out.notes_ready = false;
+        }
+    }
+    if !verdict_asked {
+        return out;
+    }
+    out.verdict = VerdictState::Missing;
+    let every_in = out.states.iter().all(|(_, s)| *s == AngleState::Merged);
+    let (Some(cons), true) = (consolidation, every_in) else {
+        return out;
+    };
+    let Some(w) = counted(t, log, report, cons, &owners) else {
+        return out;
+    };
+    let findings: Vec<(String, Finding)> = out
+        .reports
+        .iter()
+        .flatten()
+        .flat_map(|r| {
+            r.report
+                .findings
+                .iter()
+                .map(|f| (r.angle.clone(), f.clone()))
+        })
+        .collect();
+    match verdict::validate(&w.value.to_string(), &c.tag, &findings) {
+        Ok(v) => {
+            out.verdict = match v.call {
+                verdict::Call::Go => VerdictState::Go,
+                verdict::Call::Hold => VerdictState::Hold,
+            };
+            out.taken = Some(v);
+        }
+        Err(errors) => say_invalid(t, log, report, cons, w, &errors),
+    }
+    out
+}
+
+/// The consolidation step Done once its verdict was taken.
+pub fn verdict_taken(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    c: &Candidate,
+    steps: &[ReleaseStep],
+    call: &str,
+) {
+    let Some(cons) = find(steps, &StepSpec::consolidation(&c.tag)) else {
+        return;
+    };
+    if cons.item.state.is_resolved() {
+        return;
+    }
+    t.act(
+        log,
+        report,
+        &cons.item.key,
+        "status Done (verdict taken)",
+        json!({"verdict": call}),
+        || {
+            t.tracker
+                .set_status(&cons.item.key, Status::Done, None)
+                .map_err(|e| e.to_string())
+        },
+    );
+}
+
+/// Before the tag (the bridge alone checks it): the verdict taken names
+/// exactly this candidate and says `go`, and every required angle passed.
+/// `Err` says why nothing is tagged.
+pub fn check_before_tag(
+    c: &Candidate,
+    offered: &[String],
+    read: &Read,
+    verdict_asked: bool,
+) -> Result<(), String> {
+    for angle in offered {
+        match read.states.iter().find(|(a, _)| a == angle) {
+            Some((_, AngleState::Merged)) => {}
+            Some((_, s)) => {
+                return Err(format!(
+                    "the angle `{angle}` of {} has not passed ({})",
+                    c.tag,
+                    s.name()
+                ));
+            }
+            None => return Err(format!("the angle `{angle}` of {} has no step", c.tag)),
+        }
+    }
+    if !verdict_asked {
+        return Ok(());
+    }
+    match &read.taken {
+        Some(v) if v.candidate != c.tag => Err(format!(
+            "the verdict taken names {}, not {}",
+            v.candidate, c.tag
+        )),
+        Some(v) if v.call == verdict::Call::Go => Ok(()),
+        Some(_) => Err(format!("the verdict on {} is not a go", c.tag)),
+        None => Err(format!("no verdict on {} counts yet", c.tag)),
+    }
+}
+
+/// The kinds of step the bridge creates today; the review and the release
+/// note follow (ASDLC-RM8S, next lot).
+pub const CREATED: [StepKind; 4] = [
+    StepKind::Angle,
+    StepKind::Review,
+    StepKind::Consolidation,
+    StepKind::ReleaseNote,
+];

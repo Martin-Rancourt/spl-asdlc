@@ -25,6 +25,7 @@ pub mod pin_update;
 pub mod post_deploy;
 pub mod release;
 pub mod release_note;
+pub mod release_steps;
 pub mod retract;
 pub mod several_tickets;
 pub mod sweep;

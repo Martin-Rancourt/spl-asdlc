@@ -1506,3 +1506,55 @@ pub fn review_round_comment(
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// The description of a release angle's step (ASDLC-RM8S): the report is
+/// written in the step's result field, never on a branch nor in a PR.
+pub fn release_angle_step(
+    candidate: &str,
+    angle: &AngleLine,
+    label: &str,
+    notes: Option<&str>,
+    texts: &protocol::Texts,
+) -> String {
+    format!(
+        "## Goal\nRender the {key} review of the whole project at candidate `{candidate}`, as the \
+         protocol below describes it (`## Protocol`: the release angle's protocol and the angle's notes).\n\n\
+         ## Non-goals\n- Another angle's review: the angles run in parallel.\n- A branch, a commit or a PR: \
+         this step has none.\n\n\
+         ## Acceptance criteria\n\
+         - [ ] Every finding is documented in the report, blocking or not, and nothing is fixed.\n\
+         - [ ] The report (`{schema}`) is written in this step's result field (mandatory, even when nothing was found).\n\n\
+         ## Business rules\n{absence}\n\n\
+         ## What closes this item\nThe bridge reads this step's result at each pass. Only the result written by this \
+         step's assignee, the release's owner or the coordinator counts; any other author is told once why it is \
+         ignored. An invalid report is said in a comment here and counts as a failed review until a valid one is \
+         written. The step goes Done when the release is published or a newer candidate is tagged. The coordinator \
+         judges your findings afterwards, in the candidate's consolidation step.\n\n\
+         ## Context\n- Candidate: `{candidate}`\n- Release label: `{label}`\n- Project notes: {notes}\n- The brief is on the release item.\n\n\
+         {protocol}",
+        key = angle.key,
+        schema = crate::method::release::report::SCHEMA,
+        absence = crate::method::business_rules::ABSENCE_DECLARATION,
+        notes = project_notes(notes),
+        protocol = protocol::section(protocol::Job::ReleaseAngle, Some(&angle.key), texts),
+    )
+}
+
+/// The description of a candidate's consolidation step (ASDLC-RM8S, rule
+/// 2W8R): the verdict is written in the step's result field.
+pub fn consolidation_step(candidate: &str, texts: &protocol::Texts) -> String {
+    format!(
+        "## Goal\nGive the verdict on candidate `{candidate}` as the protocol below describes it: judge every finding \
+         of every angle step of the candidate, then `go` or `hold`.\n\n\
+         ## Acceptance criteria\n\
+         - [ ] Every finding of every angle step's report is accepted or rejected exactly once.\n\
+         - [ ] The verdict (`{schema}`) is written in this step's result field.\n\n\
+         ## What closes this item\nThe bridge reads this step's result at each pass, once every angle step of the \
+         candidate has a valid report. Only the result written by this step's assignee or the release's owner \
+         counts; any other author is told once why it is ignored. A `go` for exactly `{candidate}` with every \
+         required angle passed lets the bridge tag the release; the step goes Done once the bridge took the verdict.\n\n\
+         {protocol}",
+        schema = crate::method::release::verdict::SCHEMA,
+        protocol = protocol::section(Consolidating::Candidate.job(), None, texts),
+    )
+}
