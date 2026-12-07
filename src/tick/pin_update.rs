@@ -20,6 +20,21 @@ const LABEL: &str = "spl-asdlc-pin-update";
 const BRANCH: &str = "chore/spl-asdlc-pin-update";
 const PROCESS: &str = include_str!("../../docs/agents/process.md");
 
+#[cfg(test)]
+thread_local! {
+    /// The bridge's line a test runs under, in place of the embedded one.
+    static LINE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The minor line of the bridge (`vX.Y`), the one the callers must name.
+fn bridge_line() -> String {
+    #[cfg(test)]
+    if let Some(line) = LINE.with(|l| l.borrow().clone()) {
+        return line;
+    }
+    minor_line(VERSION)
+}
+
 #[derive(Debug, Clone)]
 pub struct Lag {
     pub pin: Pin,
@@ -110,7 +125,7 @@ pub fn lag(t: &Tick) -> Result<Option<Lag>, String> {
         Err(pin::PinError::NoCaller) => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
-    let line = minor_line(VERSION);
+    let line = bridge_line();
     if let (Some(pinned), Some(ours)) = (major_of(&pin.rev), major_of(&line))
         && pinned < ours
     {
@@ -222,7 +237,7 @@ pub fn cut_refusal(t: &Tick) -> Result<Option<String>, String> {
     }
     Ok(Some(format!(
         "release cut refused: the repository is only partly migrated to the release process of {}: {}; finish or abandon that cycle, then cut",
-        minor_line(VERSION),
+        bridge_line(),
         left.join("; ")
     )))
 }
@@ -608,6 +623,7 @@ mod tests {
 
     #[test]
     fn an_open_bridge_pin_pr_already_up_to_date_is_not_rewritten_on_the_next_pass() {
+        LINE.with(|l| *l.borrow_mut() = Some("v1.21".into()));
         let repo = RepoSlug::parse("example-org/acme").unwrap();
         let github = FakeGitHub::new();
         github.pin_caller(&repo, "example-org/spl-asdlc", "v1.20");
@@ -690,6 +706,7 @@ mod tests {
 
     #[test]
     fn a_preexisting_pin_update_branch_with_foreign_commits_is_reset_or_refused() {
+        LINE.with(|l| *l.borrow_mut() = Some("v1.21".into()));
         let repo = RepoSlug::parse("example-org/acme").unwrap();
         let github = FakeGitHub::new();
         github.pin_caller(&repo, "example-org/spl-asdlc", "v1.20");
@@ -748,6 +765,7 @@ mod tests {
 
     #[test]
     fn a_preexisting_unclaimed_pin_branch_is_reset_before_the_bridge_writes_it() {
+        LINE.with(|l| *l.borrow_mut() = Some("v1.21".into()));
         let repo = RepoSlug::parse("example-org/acme").unwrap();
         let github = FakeGitHub::new();
         github.pin_caller(&repo, "example-org/spl-asdlc", "v1.20");

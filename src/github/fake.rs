@@ -107,10 +107,11 @@ fn not_scripted<T>(what: String) -> Read<T> {
 
 /// The method's repository the fixtures pin a project on.
 pub const METHOD_REPO: &str = "example-org/spl-asdlc";
-/// The ref the fixtures pin a project on.
-pub const METHOD_REF: &str = "v1";
+/// The ref the fixtures pin a project on: the crate's own moving major
+/// (`v1`, `v2`), so that no fixture is a repository of an older major.
+pub const METHOD_REF: &str = concat!("v", env!("CARGO_PKG_VERSION_MAJOR"));
 /// Where the fixtures' method texts are read, `<METHOD_REPO>@<METHOD_REF>`.
-pub const METHOD_AT: &str = "example-org/spl-asdlc@v1";
+pub const METHOD_AT: &str = concat!("example-org/spl-asdlc@v", env!("CARGO_PKG_VERSION_MAJOR"));
 
 impl FakeGitHub {
     pub fn new() -> FakeGitHub {
