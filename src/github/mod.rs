@@ -204,6 +204,19 @@ pub trait GitHub {
         content: &str,
         message: &str,
     ) -> Write<String>;
+    /// One commit on `branch` whose only parent is `parent`, creating or
+    /// replacing each of `files` (`(path, content)`), as the bridge's App:
+    /// Git data API blobs, tree and commit, then the branch moved without
+    /// force, so that a branch that moved since `parent` refuses it. Returns
+    /// the commit. Every file lands in the same commit (ASDLC-7RBK).
+    fn commit_files(
+        &self,
+        repo: &RepoSlug,
+        branch: &str,
+        parent: &str,
+        files: &[(String, String)],
+        message: &str,
+    ) -> Write<String>;
     /// Open a PR; returns its number.
     fn create_pull(
         &self,
