@@ -4,9 +4,13 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 use crate::action_log::ActionLog;
+use crate::config::Config;
 use crate::embed::{VERSION, minor_line};
-use crate::github::{PullRequest, same_login};
+use crate::github::{GitHub, PullRequest, RepoSlug, same_login};
 use crate::method::pin::{self, Pin};
+use crate::method::release::prs::parse_angle_branch;
+use crate::method::release::shape::Shape;
+use crate::method::release::verdict;
 use crate::method::vocabulary::Status;
 use crate::tracker::{ItemKind, NewItem, Priority};
 
@@ -21,10 +25,26 @@ pub struct Lag {
     pub pin: Pin,
     pub line: String,
     pub pull: Option<u64>,
+    /// The callers name an older major than the bridge's (`v1`, `v1.21`
+    /// under a 2.x bridge): the repository is not migrated, and no pin
+    /// update PR moves it there by itself (ASDLC-7RBK).
+    pub older_major: bool,
+}
+
+/// The major of a ref the callers name (`v2`, `v2.0`, `v2.0.1`); `None` for
+/// any other ref (a branch, a SHA).
+pub fn major_of(rev: &str) -> Option<u64> {
+    rev.strip_prefix('v')?.split('.').next()?.parse().ok()
 }
 
 impl Lag {
     pub fn refusal(&self) -> String {
+        if self.older_major {
+            return format!(
+                "release cut refused: the workflow callers pin {}, an older major than this bridge's {}; a repository moves to a new major all at once: follow the migration section of the changelog, then cut",
+                self.pin.rev, self.line
+            );
+        }
         let pending = self
             .pull
             .map(|n| format!("; pin-update PR #{n} is open"))
@@ -91,6 +111,16 @@ pub fn lag(t: &Tick) -> Result<Option<Lag>, String> {
         Err(e) => return Err(e.to_string()),
     };
     let line = minor_line(VERSION);
+    if let (Some(pinned), Some(ours)) = (major_of(&pin.rev), major_of(&line))
+        && pinned < ours
+    {
+        return Ok(Some(Lag {
+            pin,
+            line,
+            pull: None,
+            older_major: true,
+        }));
+    }
     // A moving major (`v1`) deliberately chooses compatibility over the
     // bridge's minor line; only a project already following minor lines is
     // automatically advanced within its major.
@@ -105,7 +135,96 @@ pub fn lag(t: &Tick) -> Result<Option<Lag>, String> {
         return Ok(None);
     }
     let pull = open_pin_pull(t)?.map(|p| p.number);
-    Ok(Some(Lag { pin, line, pull }))
+    Ok(Some(Lag {
+        pin,
+        line,
+        pull,
+        older_major: false,
+    }))
+}
+
+/// What a running cycle of the previous major left in the repository
+/// (ASDLC-7RBK): open step PRs (`qa/<candidate>/<angle>`) and verdict files
+/// committed on a release branch in flight. Each is one line; none, the
+/// repository holds nothing of the old release process.
+pub fn leftovers(t: &Tick) -> Result<Vec<String>, String> {
+    leftovers_of(t.config, t.github, &t.repo, super::release_steps::held(t))
+}
+
+/// [`leftovers`], for the doctor too. A tracker that holds no release steps
+/// (`holds_steps` false) runs the file-based QA, whose PRs and verdict
+/// files are its process, not leftovers: nothing then.
+pub fn leftovers_of(
+    config: &Config,
+    github: &dyn GitHub,
+    repo: &RepoSlug,
+    holds_steps: bool,
+) -> Result<Vec<String>, String> {
+    if !holds_steps {
+        return Ok(Vec::new());
+    }
+    let release = &config.release;
+    let mut out = Vec::new();
+    for pull in github
+        .open_pulls(repo, None)
+        .map_err(|e| format!("the open PRs: {e}"))?
+    {
+        if let Some((candidate, angle)) = parse_angle_branch(&pull.head_ref) {
+            out.push(format!(
+                "the step PR #{} ({angle} of {candidate}) is open",
+                pull.number
+            ));
+        }
+    }
+    let shape = Shape::of(&config.product.name, release);
+    let root = release
+        .record
+        .split("{candidate}")
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .to_string();
+    let branches = github
+        .branches(repo, &release.branch_prefix)
+        .map_err(|e| format!("the release branches: {e}"))?;
+    for branch in branches.iter().filter(|b| shape.is_release_branch(&b.name)) {
+        let candidates = match github.dir(repo, &root, &branch.name) {
+            Ok(c) => c,
+            Err(e) if e.is_not_found() => continue,
+            Err(e) => return Err(format!("{root} on {}: {e}", branch.name)),
+        };
+        for candidate in candidates {
+            let path = verdict::path(&release.record, &candidate);
+            match github.file(repo, &path, &branch.name) {
+                Ok(_) => out.push(format!(
+                    "the verdict file {path} is committed on {}",
+                    branch.name
+                )),
+                Err(e) if e.is_not_found() => {}
+                Err(e) => return Err(format!("{path} on {}: {e}", branch.name)),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Why the bridge refuses to cut a cycle in this repository, if it does:
+/// its callers lag the bridge's line or name an older major, or a running
+/// cycle of the old process left step PRs or verdict files in it. The one
+/// refusal of a cut (ASDLC-Z4RH, ASDLC-7RBK).
+pub fn cut_refusal(t: &Tick) -> Result<Option<String>, String> {
+    if let Some(lag) = lag(t)? {
+        return Ok(Some(lag.refusal()));
+    }
+    let left = leftovers(t)?;
+    if left.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "release cut refused: the repository is only partly migrated to the release process of {}: {}; finish or abandon that cycle, then cut",
+        minor_line(VERSION),
+        left.join("; ")
+    )))
 }
 
 fn edited(text: &str, pin: &Pin, line: &str) -> String {
@@ -159,6 +278,12 @@ fn open_pull_is_current(
 pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
     let lag = match lag(t) {
         Ok(None) => return true,
+        // A new major is a migration, never an automatic pin update: the
+        // cut is refused until the repository has moved (ASDLC-7RBK).
+        Ok(Some(lag)) if lag.older_major => {
+            report.notes.push(lag.refusal());
+            return true;
+        }
         Ok(Some(lag)) => lag,
         Err(e) => {
             t.unreadable(report, "workflow pin", e);
@@ -436,11 +561,35 @@ mod tests {
             pin: old,
             line: "v1.20".into(),
             pull: Some(42),
+            older_major: false,
         };
         assert_eq!(
             lag.refusal(),
             "release cut refused: the workflow callers pin v1.19, but this bridge runs v1.20; merge the pin update first; pin-update PR #42 is open"
         );
+    }
+
+    /// A pin of an older major is a migration, refused with its reason
+    /// (ASDLC-7RBK); a ref that names no version has no major.
+    #[test]
+    fn an_older_major_pin_refuses_the_cut_and_says_to_migrate() {
+        assert_eq!(major_of("v1"), Some(1));
+        assert_eq!(major_of("v1.21"), Some(1));
+        assert_eq!(major_of("v2.0.3"), Some(2));
+        assert_eq!(major_of("main"), None);
+        assert_eq!(major_of("0123abcd"), None);
+        let lag = Lag {
+            pin: pin("v1"),
+            line: "v2.0".into(),
+            pull: None,
+            older_major: true,
+        };
+        let why = lag.refusal();
+        assert!(
+            why.contains("pin v1, an older major than this bridge's v2.0"),
+            "{why}"
+        );
+        assert!(why.contains("all at once"), "{why}");
     }
 
     #[test]
@@ -452,6 +601,7 @@ mod tests {
             pin: pin("v1.19"),
             line: "v1.20".into(),
             pull: Some(7),
+            older_major: false,
         };
         assert_eq!(lag.refusal().matches("PR #7").count(), 1);
     }

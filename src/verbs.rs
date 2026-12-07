@@ -254,8 +254,8 @@ pub fn cut_on(
     branch: Option<&str>,
     who: &str,
 ) -> Result<String, String> {
-    if let Some(lag) = crate::tick::pin_update::lag(t)? {
-        return Err(lag.refusal());
+    if let Some(why) = crate::tick::pin_update::cut_refusal(t)? {
+        return Err(why);
     }
     let cfg = release_cycle(t);
     let shape = Shape::of(&t.config.product.name, cfg);

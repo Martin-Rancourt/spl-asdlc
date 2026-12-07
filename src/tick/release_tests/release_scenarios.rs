@@ -378,3 +378,74 @@ fn a_branch_moved_since_the_candidate_gets_no_note_commit_nor_tag() {
         "{writes:#?}"
     );
 }
+
+/// A repository only partly migrated to the tracker-native release process
+/// (a step PR of the old process still open, or a verdict file committed on
+/// the release branch) is refused a cut, with the reason (ASDLC-7RBK, rule SF4X).
+#[test]
+fn a_partly_migrated_repository_is_refused_a_cut() {
+    let s = Scenario::new();
+    s.cut_is_observed(CAND);
+    let cut = |s: &Scenario| {
+        let tick = s.world.tick_ctx();
+        let mut log = ActionLog::in_memory();
+        crate::verbs::cut_on(&tick, &mut log, false, Some(BRANCH), "owner")
+    };
+    let mut step_pr = pull_request(81);
+    step_pr.head_ref = format!("qa/{CAND}/security");
+    step_pr.base_ref = BRANCH.into();
+    s.world
+        .github
+        .state
+        .borrow_mut()
+        .open_pulls
+        .insert(repo(), Ok(vec![step_pr]));
+    let why = cut(&s).unwrap_err();
+    assert!(why.contains("only partly migrated"), "{why}");
+    assert!(why.contains("step PR #81"), "{why}");
+
+    s.world
+        .github
+        .state
+        .borrow_mut()
+        .open_pulls
+        .insert(repo(), Ok(Vec::new()));
+    let record = s.world.tick_ctx().config.release.record.clone();
+    let root = record
+        .split("{candidate}")
+        .next()
+        .unwrap()
+        .trim_end_matches('/')
+        .to_string();
+    let verdict = crate::method::release::verdict::path(&record, CAND);
+    {
+        let mut state = s.world.github.state.borrow_mut();
+        state
+            .dirs
+            .insert((repo(), BRANCH.into(), root), Ok(vec![CAND.into()]));
+        state
+            .files
+            .insert((repo(), BRANCH.into(), verdict.clone()), Ok("{}".into()));
+    }
+    let why = cut(&s).unwrap_err();
+    assert!(
+        why.contains(&format!("the verdict file {verdict}")),
+        "{why}"
+    );
+    assert!(
+        !s.world
+            .github
+            .writes()
+            .iter()
+            .any(|l| l.starts_with("dispatch")),
+        "nothing dispatched"
+    );
+    s.world
+        .github
+        .state
+        .borrow_mut()
+        .files
+        .remove(&(repo(), BRANCH.into(), verdict));
+    let line = cut(&s).expect("a migrated repository is cut");
+    assert!(line.contains("action candidate"), "{line}");
+}

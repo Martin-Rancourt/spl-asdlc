@@ -163,6 +163,7 @@ fn checks(
     out.extend(files(config, instance, github, &repo, &default));
     out.push(method_checks(github, &repo, &default));
     out.extend(method_version(config, github, &repo, &default, embedded));
+    out.push(migration_check(config, github, tracker, &repo));
     out.push(branches_and_prs(config, github, &repo, &default));
     let rulesets = github.rulesets(&repo);
     let mut lines = ruleset_checks(config, &default, &rulesets);
@@ -1094,6 +1095,36 @@ fn method_version(
 }
 
 const EMBEDDED: &str = "embedded version";
+const MIGRATION: &str = "release migration";
+
+/// Whether a running cycle left anything of the previous release process
+/// in the repository (ASDLC-7RBK): an open step PR or a committed verdict
+/// file. A repository moves to a new major all at once; until then the
+/// bridge refuses to cut a cycle in it.
+fn migration_check(
+    config: &Config,
+    github: &dyn GitHub,
+    tracker: &dyn Tracker,
+    repo: &RepoSlug,
+) -> Check {
+    match crate::tick::pin_update::leftovers_of(config, github, repo, tracker.holds_release_steps())
+    {
+        Ok(left) if left.is_empty() => check(
+            MIGRATION,
+            Verdict::Ok,
+            "no step PR nor committed verdict of the previous release process",
+        ),
+        Ok(left) => check(
+            MIGRATION,
+            Verdict::Invalid,
+            format!(
+                "not migrated: {}; the bridge refuses to cut a cycle here until the repository has moved all at once",
+                left.join("; ")
+            ),
+        ),
+        Err(e) => check(MIGRATION, Verdict::Missing, e),
+    }
+}
 
 /// Whether the ref the callers name is the minor line of the version the
 /// host embeds: `vX.Y`, or an exact `vX.Y.Z` of that line.
@@ -1115,6 +1146,18 @@ fn embedded_check(pin: &Pin, version: &str) -> Check {
             Verdict::Ok,
             format!(
                 "the callers name {rev}, of {line}, the minor line of the embedded spl-asdlc {version}; {line} would bring the line's fixes"
+            ),
+        )
+    } else if let (Some(pinned), Some(ours)) = (
+        crate::tick::pin_update::major_of(rev),
+        crate::tick::pin_update::major_of(&line),
+    ) && pinned < ours
+    {
+        check(
+            EMBEDDED,
+            Verdict::Invalid,
+            format!(
+                "not migrated: the callers name {pin}, an older major than the embedded spl-asdlc {version}; the bridge refuses to cut a cycle here until the repository has moved to {line} all at once"
             ),
         )
     } else {
@@ -1588,6 +1631,10 @@ fn fix_of(name: &str, config: &Config) -> Fix {
             "Pin a ref the method's repository has, or include that repository in the App's installation while it is private.",
             APP,
         ),
+        MIGRATION => (
+            "Finish or abandon the cycle of the previous release process (merge or close its step PRs), then move every workflow caller to the bridge's major at once; see the migration section of the changelog.",
+            "docs/setup/migrating-to-2.md",
+        ),
         EMBEDDED => (
             "Move every workflow caller of the method to the minor line the host embeds (@vX.Y), in a PR of the project.",
             REPOSITORY,
@@ -1726,6 +1773,38 @@ mod tests {
 
     fn config() -> Config {
         crate::config::spec_example::config()
+    }
+
+    /// A repository on an older major, or holding a step PR of the previous
+    /// release process, is reported as not migrated (ASDLC-7RBK).
+    #[test]
+    fn a_partly_migrated_repository_is_reported_not_migrated() {
+        let pin = Pin {
+            repo: RepoSlug::parse("example-org/spl-asdlc").unwrap(),
+            rev: "v1".into(),
+        };
+        let c = embedded_check(&pin, "2.0.0");
+        assert_eq!(c.verdict, Verdict::Invalid);
+        assert!(c.detail.starts_with("not migrated:"), "{}", c.detail);
+
+        let config = config();
+        let repo = RepoSlug::parse("example-org/acme").unwrap();
+        let g = FakeGitHub::new();
+        let mut pr = crate::github::fake::pull_request(9);
+        pr.head_ref = "qa/acme-v1.2.0-rc.1/security".into();
+        {
+            let mut s = g.state.borrow_mut();
+            s.open_pulls.insert(repo.clone(), Ok(vec![pr]));
+            s.branches.insert(repo.clone(), Vec::new());
+        }
+        let mut tracker = FakeTracker::new("acme");
+        tracker.release_steps = true;
+        let c = migration_check(&config, &g, &tracker, &repo);
+        assert_eq!(c.verdict, Verdict::Invalid);
+        assert!(c.detail.contains("step PR #9"), "{}", c.detail);
+        tracker.release_steps = false;
+        let c = migration_check(&config, &g, &tracker, &repo);
+        assert_eq!(c.verdict, Verdict::Ok, "file-based QA is its process");
     }
 
     #[test]
