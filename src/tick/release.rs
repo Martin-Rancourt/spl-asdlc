@@ -603,7 +603,7 @@ fn cycle_pass(
         return false;
     };
     if decision.go && notes_ready {
-        on_go(t, log, report, shape, &item, &candidate, &branch);
+        on_go(t, log, report, shape, &item, &candidate, &branch, None);
         return false;
     }
     hold(t, log, report, &item, &candidate, &decision);
@@ -709,7 +709,16 @@ fn step_round(
     };
     if decision.go && read.notes_ready {
         match super::release_steps::check_before_tag(candidate, offered, &read, verdict_asked) {
-            Ok(()) => on_go(t, log, report, shape, item, candidate, branch),
+            Ok(()) => on_go(
+                t,
+                log,
+                report,
+                shape,
+                item,
+                candidate,
+                branch,
+                read.note.as_ref(),
+            ),
             Err(why) => {
                 let marker = texts::marker("step-go-refused", &[("candidate", &candidate.tag)]);
                 if !tracker_said(t, &item.key, &marker).unwrap_or(false) {
@@ -4069,6 +4078,7 @@ fn note_into_item(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn on_go(
     t: &Tick,
     log: &mut ActionLog,
@@ -4077,16 +4087,25 @@ fn on_go(
     item: &Item,
     c: &Candidate,
     branch: &str,
+    approved: Option<&super::release_note::Approved>,
 ) {
     let tag = shape.release_tag(c.version);
-    // The commit the release tags: the candidate's, or the release branch's
-    // tip when a unified release note was written there (spec 05 §12).
-    let target = match go_target(t, c, branch) {
-        Ok(sha) => sha,
-        Err(e) => {
-            t.unreadable(report, &item.key, e);
-            return;
-        }
+    // The commit the release tags: with a note approved in its step, the
+    // bridge's own commit of it on the release branch (ASDLC-7RBK);
+    // otherwise the candidate's, or the release branch's tip when a unified
+    // release note was written there (spec 05 §12).
+    let target = match approved {
+        Some(note) => match commit_note(t, log, report, item, c, branch, note) {
+            Some(sha) => sha,
+            None => return,
+        },
+        None => match go_target(t, c, branch) {
+            Ok(sha) => sha,
+            Err(e) => {
+                t.unreadable(report, &item.key, e);
+                return;
+            }
+        },
     };
     let at = target.as_str();
     let notes = match t.github.file(&t.repo, crate::prepare::CHANGELOG, at) {
@@ -4242,6 +4261,121 @@ fn on_go(
                 .map_err(|e| e.to_string())
         });
     }
+}
+
+/// The release branch's tip.
+fn branch_tip(t: &Tick, branch: &str) -> Result<String, String> {
+    t.github
+        .branches(&t.repo, branch)
+        .map_err(|e| format!("the branch {branch}: {e}"))?
+        .into_iter()
+        .find(|b| b.name == branch)
+        .map(|b| b.sha)
+        .ok_or_else(|| format!("the branch {branch} does not exist"))
+}
+
+/// The commit the GO tags once the note approved in its step is on the
+/// release branch (ASDLC-7RBK): one commit of the bridge's, on the
+/// candidate, that writes the note into every file the apps read
+/// ([`super::release_note::note_paths`]); no PR. A pass that finds the note
+/// already committed on the branch's tip tags that tip, without a second
+/// commit, provided the tip differs from the candidate by the note files
+/// alone. A branch that moved otherwise since the candidate is never
+/// tagged: the next candidate is. `None` holds the GO this tick, said in
+/// the report.
+fn commit_note(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    c: &Candidate,
+    branch: &str,
+    note: &super::release_note::Approved,
+) -> Option<String> {
+    let paths = super::release_note::note_paths(section(t), &c.version.to_string());
+    let changelog = match t.github.file(&t.repo, crate::prepare::CHANGELOG, &c.sha) {
+        Ok(text) => text,
+        Err(e) => {
+            let what = format!("{} at {}: {e}", crate::prepare::CHANGELOG, c.tag);
+            t.unreadable(report, &item.key, what);
+            return None;
+        }
+    };
+    let files = match super::release_note::committed_files(&paths, c.version, &changelog, note) {
+        Ok(f) => f,
+        Err(e) => {
+            t.unreadable(report, &item.key, format!("{} at {}: {e}", c.tag, c.sha));
+            return None;
+        }
+    };
+    let tip = match branch_tip(t, branch) {
+        Ok(sha) => sha,
+        Err(e) => {
+            t.unreadable(report, &item.key, e);
+            return None;
+        }
+    };
+    let mut committed = true;
+    for (path, text) in &files {
+        match t.github.file(&t.repo, path, &tip) {
+            Ok(at_tip) if at_tip == *text => {}
+            Ok(_) => committed = false,
+            Err(e) if e.is_not_found() => committed = false,
+            Err(e) => {
+                t.unreadable(report, &item.key, format!("{path} at {tip}: {e}"));
+                return None;
+            }
+        }
+    }
+    if committed && tip == c.sha {
+        return Some(tip);
+    }
+    if committed {
+        let cmp = match t.github.compare(&t.repo, &c.sha, &tip) {
+            Ok(cmp) => cmp,
+            Err(e) => {
+                t.unreadable(
+                    report,
+                    &item.key,
+                    format!("{branch} could not be compared with {}: {e}", c.tag),
+                );
+                return None;
+            }
+        };
+        let others = cmp.files.iter().filter(|f| !paths.contains(f)).count();
+        if cmp.status == CompareStatus::Ahead && !cmp.files_cut && others == 0 {
+            return Some(tip);
+        }
+    }
+    if tip != c.sha {
+        t.unreadable(
+            report,
+            &item.key,
+            format!(
+                "{branch} moved since {} ({} → {}) by more than its release note: the release cannot be tagged on its tip; tag the next candidate",
+                c.tag,
+                texts::short(&c.sha),
+                texts::short(&tip)
+            ),
+        );
+        return None;
+    }
+    let message = format!(
+        "chore(release): the release note of v{}\n\nCandidate: {}",
+        c.version, c.tag
+    );
+    t.act(
+        log,
+        report,
+        &item.key,
+        &format!("commit the release note of {} (GO)", c.version),
+        json!({"candidate": c.tag, "files": paths, "parent": c.sha}),
+        || {
+            t.github
+                .commit_files(&t.repo, branch, &c.sha, &files, &message)
+                .map_err(|e| e.to_string())
+        },
+    )
 }
 
 /// The commit the GO tags (spec 05 §9, §12): the candidate's own, or, with a

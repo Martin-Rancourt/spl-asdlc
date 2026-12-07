@@ -15,6 +15,8 @@ use super::{Report, Tick};
 use crate::action_log::ActionLog;
 use crate::config::Release;
 use crate::method::release::findings;
+use crate::method::release::prepare;
+use crate::method::release::shape::Version;
 use crate::method::texts;
 use crate::method::vocabulary::Status;
 use crate::tracker::{Item, ItemKind, NewItem, Priority, RelationKind};
@@ -112,6 +114,68 @@ pub fn note_paths(release: &Release, version: &str) -> Vec<String> {
         out.push(format!("{}/{version}.md", dir.trim_end_matches('/')));
     }
     out
+}
+
+/// The release note approved in its step (ASDLC-7RBK): the step's result,
+/// `{"en": …, "fr": …}`, each a non-empty text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approved {
+    pub en: String,
+    pub fr: String,
+}
+
+impl Approved {
+    /// The note a step's result carries; `Err` says what it lacks.
+    pub fn parse(value: &serde_json::Value) -> Result<Self, String> {
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| format!("the release note has no `{key}` text"))
+        };
+        Ok(Self {
+            en: text("en")?,
+            fr: text("fr")?,
+        })
+    }
+
+    /// The version's section with this note under `heading`.
+    pub fn section(&self, heading: &str) -> String {
+        format!("{heading}\n\n{}\n\n{}\n", self.en, self.fr)
+    }
+}
+
+/// The files the GO commits (ASDLC-7RBK): each of `paths` ([`note_paths`]), with the
+/// version's section of `changelog` (the CHANGELOG the cut wrote, read at the
+/// candidate) replaced by the approved note under the same heading.
+pub fn committed_files(
+    paths: &[String],
+    version: Version,
+    changelog: &str,
+    note: &Approved,
+) -> Result<Vec<(String, String)>, String> {
+    let current = prepare::section_of(changelog, version).ok_or_else(|| {
+        format!(
+            "{} has no section for {version}: the cut did not prepare it",
+            crate::prepare::CHANGELOG
+        )
+    })?;
+    let heading = current.lines().next().unwrap_or_default();
+    let section = note.section(heading);
+    Ok(paths
+        .iter()
+        .map(|path| {
+            let text = if path == crate::prepare::CHANGELOG {
+                prepare::insert(Some(changelog), version, &section)
+            } else {
+                section.clone()
+            };
+            (path.clone(), text)
+        })
+        .collect())
 }
 
 /// The task title of a step.
@@ -340,6 +404,41 @@ mod tests {
             assert!(is_note_task(&b));
         }
         assert!(!is_note_task(crate::method::release::note::START));
+    }
+
+    fn approved() -> Approved {
+        Approved::parse(
+            &serde_json::json!({"en": "You can now ship.", "fr": "Vous pouvez livrer."}),
+        )
+        .unwrap()
+    }
+
+    /// The approved note replaces the version's section under its heading,
+    /// in the CHANGELOG and in the version's own file, and nothing else.
+    #[test]
+    fn the_approved_note_replaces_the_version_section_in_every_note_file() {
+        let changelog = "# Changelog\n\n## [1.2.0](u) (2026-10-05)\n\n### Features\n\n* a\n\n## 1.1.0 (2026-09-01)\n\n* old\n";
+        let paths = ["CHANGELOG.md".to_string(), "notes/1.2.0.md".to_string()];
+        let v = Version::parse("1.2.0").unwrap();
+        let files = committed_files(&paths, v, changelog, &approved()).unwrap();
+        let written: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(written, ["CHANGELOG.md", "notes/1.2.0.md"]);
+        let section = "## [1.2.0](u) (2026-10-05)\n\nYou can now ship.\n\nVous pouvez livrer.\n";
+        assert_eq!(
+            files[0].1,
+            format!("# Changelog\n\n{section}\n## 1.1.0 (2026-09-01)\n\n* old\n")
+        );
+        assert_eq!(files[1].1, section);
+        // Written twice, the same files: the GO's pass is idempotent.
+        let again = committed_files(&paths, v, &files[0].1, &approved()).unwrap();
+        assert_eq!(again, files);
+    }
+
+    #[test]
+    fn a_note_without_both_languages_is_refused() {
+        assert!(Approved::parse(&serde_json::json!({"en": "x"})).is_err());
+        assert!(Approved::parse(&serde_json::json!({"en": " ", "fr": "y"})).is_err());
+        assert!(Approved::parse(&serde_json::json!("x")).is_err());
     }
 
     /// The writer ticks the box when the PR goes ready, before its merge,

@@ -355,9 +355,9 @@ mod tests {
         );
         assert!(s.contains("### Review a PR from one angle"), "{s}");
         assert!(
-            s.contains(
-                "The method has no notes for the `accessibility` angle at `example-org/spl-asdlc@v1`"
-            ),
+            s.contains(&format!(
+                "The method has no notes for the `accessibility` angle at `{AT}`"
+            )),
             "{s}"
         );
         assert!(!s.contains("docs/agents/angles/accessibility.md"), "{s}");

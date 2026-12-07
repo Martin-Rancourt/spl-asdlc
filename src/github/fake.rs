@@ -107,10 +107,11 @@ fn not_scripted<T>(what: String) -> Read<T> {
 
 /// The method's repository the fixtures pin a project on.
 pub const METHOD_REPO: &str = "example-org/spl-asdlc";
-/// The ref the fixtures pin a project on.
-pub const METHOD_REF: &str = "v1";
+/// The ref the fixtures pin a project on: the crate's own moving major
+/// (`v1`, `v2`), so that no fixture is a repository of an older major.
+pub const METHOD_REF: &str = concat!("v", env!("CARGO_PKG_VERSION_MAJOR"));
 /// Where the fixtures' method texts are read, `<METHOD_REPO>@<METHOD_REF>`.
-pub const METHOD_AT: &str = "example-org/spl-asdlc@v1";
+pub const METHOD_AT: &str = concat!("example-org/spl-asdlc@v", env!("CARGO_PKG_VERSION_MAJOR"));
 
 impl FakeGitHub {
     pub fn new() -> FakeGitHub {
@@ -999,6 +1000,75 @@ impl GitHub for FakeGitHub {
             Ok(content.to_string()),
         );
         Ok(format!("commit-{}", self.id()))
+    }
+
+    fn commit_files(
+        &self,
+        repo: &RepoSlug,
+        branch: &str,
+        parent: &str,
+        files: &[(String, String)],
+        message: &str,
+    ) -> Write<String> {
+        let paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+        let tip = self
+            .state
+            .borrow()
+            .branches
+            .get(repo)
+            .and_then(|l| l.iter().find(|b| b.name == branch))
+            .map(|b| b.sha.clone());
+        if tip.as_deref() != Some(parent) {
+            let line = format!("REFUSED commit-files {repo} {branch} on {parent}");
+            self.state.borrow_mut().writes.push(line);
+            return Err(WriteError {
+                what: format!("{branch} moved"),
+                status: Some(422),
+                detail: format!("{branch} is not at {parent}: not a fast forward"),
+            });
+        }
+        let sha = format!("commit-{}", self.id());
+        self.record(format!(
+            "commit-files {repo} {branch} on {parent} -> {sha} {} ({message})",
+            paths.join(",")
+        ))?;
+        let mut s = self.state.borrow_mut();
+        for (path, content) in files {
+            for rev in [sha.as_str(), branch] {
+                s.files.insert(
+                    (repo.clone(), rev.to_string(), path.clone()),
+                    Ok(content.clone()),
+                );
+            }
+        }
+        if let Some(b) = s
+            .branches
+            .get_mut(repo)
+            .and_then(|l| l.iter_mut().find(|b| b.name == branch))
+        {
+            b.sha = sha.clone();
+        }
+        let ahead = Comparison {
+            status: CompareStatus::Ahead,
+            ahead_by: 1,
+            behind_by: 0,
+            commits: vec![CommitSummary {
+                sha: sha.clone(),
+                subject: message.lines().next().unwrap_or_default().to_string(),
+                picked_from: None,
+                committed_at: None,
+            }],
+            files: paths,
+            files_cut: false,
+            base_committed_at: None,
+        };
+        for head in [sha.as_str(), branch] {
+            s.compares.insert(
+                (repo.clone(), parent.to_string(), head.to_string()),
+                Ok(ahead.clone()),
+            );
+        }
+        Ok(sha)
     }
 
     fn create_pull(

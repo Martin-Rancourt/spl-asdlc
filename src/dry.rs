@@ -293,6 +293,21 @@ impl GitHub for DryGitHub<'_> {
         ));
         Ok("dry-run-commit".to_string())
     }
+    fn commit_files(
+        &self,
+        repo: &RepoSlug,
+        branch: &str,
+        parent: &str,
+        files: &[(String, String)],
+        message: &str,
+    ) -> Write<String> {
+        let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        self.intents.push(format!(
+            "github {repo}: commit {} on {branch} over {parent} ({message})",
+            paths.join(", ")
+        ));
+        Ok("dry-run-commit".to_string())
+    }
     fn create_pull(
         &self,
         repo: &RepoSlug,
