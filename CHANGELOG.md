@@ -2,47 +2,33 @@
 
 ## [2.0.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.21.0...v2.0.0) (2026-12-08)
 
+EN: This is a major release, SPL-ASDLC 2.0, with changes to how a repository migrates and how a release gets wrapped up.
 
-### ⚠ BREAKING CHANGES
+FR : Ceci est une release majeure, SPL-ASDLC 2.0, avec des changements dans la façon dont un dépôt migre et dont une release se termine.
 
-* **release:** a repository moves to SPL-ASDLC 2 all at once. The bridge commits the release note approved in its step at the GO, then tags that commit; it refuses to cut a cycle while the workflow callers name an older major or a step PR or committed verdict file of the old release process is left (docs/setup/migrating-to-2.md). ([1931752](https://github.com/Martin-Rancourt/spl-asdlc/commit/1931752d231136d23680b051f5f009bde8ffc321))
+- EN: A repository now moves to version 2 all at once: the pipeline refuses to start a new release cycle while any trace of the previous release process is still left behind. See the v2 migration guide in the docs before pinning this version.
+  FR : Un dépôt passe maintenant à la version 2 d'un seul coup : le pipeline refuse de démarrer un nouveau cycle de release tant qu'une trace de l'ancien processus de release est encore présente. Consultez le guide de migration vers la v2 dans la doc avant d'épingler cette version.
 
+- EN: Once a release gets its final go-ahead, its release note is now committed and tagged automatically — nothing left to fill in or commit by hand.
+  FR : Une fois qu'une release reçoit son feu vert final, sa note de version est maintenant commitée et taguée automatiquement — plus rien à remplir ou à commiter à la main.
 
-### Features
+- EN: For the trackers that support it, a release's reviews and their findings are now tracked as steps on the release itself, instead of through pull requests and files in the repository.
+  FR : Pour les trackers qui le supportent, les revues d'une release et leurs constats sont maintenant suivis comme des étapes sur la release elle-même, au lieu de passer par des pull requests et des fichiers dans le dépôt.
 
-* **method:** report an invalid rule id where it is written (ASDLC-K2H4) ([#309](https://github.com/Martin-Rancourt/spl-asdlc/issues/309)) ([f7d7e3a](https://github.com/Martin-Rancourt/spl-asdlc/commit/f7d7e3a3b09a5f5393e2f6a4b420093009d84ac7))
-* **release:** close blocking finding classes (ASDLC-8HTX) ([#308](https://github.com/Martin-Rancourt/spl-asdlc/issues/308)) ([eaf1e95](https://github.com/Martin-Rancourt/spl-asdlc/commit/eaf1e9501314c62da0b54c45b9949f0b55996e70))
-* **release:** commit the approved release note at the GO, refuse a partly migrated repository (ASDLC-7RBK) ([#312](https://github.com/Martin-Rancourt/spl-asdlc/issues/312)) ([1931752](https://github.com/Martin-Rancourt/spl-asdlc/commit/1931752d231136d23680b051f5f009bde8ffc321))
-* **release:** take QA from tracker steps (ASDLC-RM8S) ([#311](https://github.com/Martin-Rancourt/spl-asdlc/issues/311)) ([6ef2df2](https://github.com/Martin-Rancourt/spl-asdlc/commit/6ef2df27c4435de31d9d9a5c458ef7301304365d))
+- EN: Every pull request review is now created as urgent, so it never sits waiting behind other work.
+  FR : Chaque revue de pull request est maintenant créée en priorité urgente, pour qu'elle n'attende plus derrière d'autre travail.
 
+- EN: Cancelling a release now closes any of its review steps that were still open, instead of leaving them dangling.
+  FR : Annuler une release ferme maintenant toutes ses étapes de revue encore ouvertes, au lieu de les laisser en suspens.
 
-### Bug Fixes
+- EN: A blocking review finding's fix ticket now states the rule it breaks and every place that happened, so fixing it closes the whole problem at once instead of one case of it.
+  FR : Le ticket de correction d'un constat bloquant de revue indique maintenant la règle qu'il enfreint et tous les endroits où ça s'est produit, pour que le corriger règle tout le problème d'un coup plutôt qu'un seul cas.
 
-* **release:** abandon closes open QA steps; whole-release scenarios guard the bridge (ASDLC-9SVH) ([#310](https://github.com/Martin-Rancourt/spl-asdlc/issues/310)) ([deba5e4](https://github.com/Martin-Rancourt/spl-asdlc/commit/deba5e4fab0d6639cc8155e4b402b97b1291a4d3))
-* **review:** create all PR review items urgent (ASDLC-27KN) ([#307](https://github.com/Martin-Rancourt/spl-asdlc/issues/307)) ([e115bab](https://github.com/Martin-Rancourt/spl-asdlc/commit/e115bab88f62a9e61867c07480909416fdf3ce47))
+- EN: The security review now only treats a finding as a hard blocker when the project doesn't already have its own safeguard — a review, an approval, a required check — covering that risk; otherwise it's a lower-priority finding.
+  FR : La revue de sécurité ne traite maintenant un constat comme un bloqueur strict que si le projet n'a pas déjà son propre filet de sécurité — une revue, une approbation, une vérification requise — qui couvre ce risque ; sinon, c'est un constat de priorité moindre.
 
-
-### Documentation
-
-* **angles:** grade security against the project's configured protections (ASDLC-JA54) ([#297](https://github.com/Martin-Rancourt/spl-asdlc/issues/297)) ([10467e0](https://github.com/Martin-Rancourt/spl-asdlc/commit/10467e0fa8b4af021e783a7fa9cb6906a75165fe))
-
-
-### Chores
-
-* move SPL-ASDLC to v1.21 ([fce2ab4](https://github.com/Martin-Rancourt/spl-asdlc/commit/fce2ab4ce03067bbe12add78fac0b4f454800407))
-* move SPL-ASDLC to v1.21 ([c8d79ad](https://github.com/Martin-Rancourt/spl-asdlc/commit/c8d79ad7d697bb81d78cb05fd9728be9a9829f23))
-* move SPL-ASDLC to v1.21 ([acd508d](https://github.com/Martin-Rancourt/spl-asdlc/commit/acd508da3c6853397e39d2aa64cef5f04089d960))
-* move SPL-ASDLC to v1.21 ([5649bfb](https://github.com/Martin-Rancourt/spl-asdlc/commit/5649bfb2bcc040b9f8b92a97931c6a8d1071e092))
-* move SPL-ASDLC to v1.21 ([f3257f0](https://github.com/Martin-Rancourt/spl-asdlc/commit/f3257f028c7632a3b65f67ba9c4019162c0c0c56))
-* move SPL-ASDLC to v1.21 ([bfa3d5f](https://github.com/Martin-Rancourt/spl-asdlc/commit/bfa3d5f537d199872a873afda4fca35c7a0705be))
-* move SPL-ASDLC to v1.21 ([a17a98d](https://github.com/Martin-Rancourt/spl-asdlc/commit/a17a98dfceb56014eb99be161fc776270a1065c8))
-* **qa:** consolidate v1.21.0-rc.4 (ASDLC-KSP3) ([fad3891](https://github.com/Martin-Rancourt/spl-asdlc/commit/fad38911589a711a9074bef6189ccc534b8f26ee))
-* **qa:** security review of v1.21.0-rc.4 (ASDLC-D5G9) ([1cb34a2](https://github.com/Martin-Rancourt/spl-asdlc/commit/1cb34a288628b591fe149f95df09c171dcc4368e))
-
-
-### Continuous Integration
-
-* move the required-check action to v1.21 with the other callers ([d8303a3](https://github.com/Martin-Rancourt/spl-asdlc/commit/d8303a3ba35a77beb8810fef805bc95a2c5737c9))
+- EN: Writing an invalid rule id is now flagged right away, with the exact reason, instead of surfacing as a confusing error later when a merge gets blocked.
+  FR : Écrire un identifiant de règle invalide est maintenant signalé tout de suite, avec la raison exacte, au lieu de ressortir plus tard comme une erreur confuse quand une fusion est bloquée.
 
 ## [1.21.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.20.1...v1.21.0) (2026-12-02)
 
