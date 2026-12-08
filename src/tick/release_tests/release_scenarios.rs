@@ -643,3 +643,98 @@ fn a_step_reassigned_to_another_agent_gives_no_result() {
     s.tick("tag release after note");
     s.assert_tagged("c1");
 }
+
+/// ASDLC-JU5C: with `release.note_reviewer`, the review step's result is an
+/// approval or a rejection, bound to the note it reviewed. (1) A rejection
+/// gives no note commit, tag nor release; (2) a note written again after an
+/// approval is not reviewed: nothing is committed nor tagged, and the
+/// review step says so once, until the reviewer approves again; (3) an
+/// approval of the current note reaches the commit and the tag.
+#[test]
+fn a_note_review_that_rejects_or_predates_the_note_holds_the_go() {
+    use crate::tracker::User;
+    use crate::tracker::steps::{AuthorKind, StepSpec};
+
+    let mut s = Scenario::new();
+    s.world.note_people(true);
+    s.tick("observe candidate cut");
+    assert_eq!(s.steps(CAND).len(), 5, "two angles, verdict, note, review");
+    s.give_clean_reports(CAND);
+    s.give_verdict(CAND, "go", "");
+    let writer = User {
+        id: "u-writer".into(),
+        name: "writer-handle".into(),
+    };
+    let reviewer = User {
+        id: "u-reviewer".into(),
+        name: "reviewer-handle".into(),
+    };
+    let note = s.step_item(StepSpec::release_note(CAND));
+    let review = s.step_item(StepSpec::review("release_note", CAND));
+    let write = |item: &crate::tracker::Item, author: &User, json: &str| {
+        s.world.tracker.give_step_result(
+            &item.key,
+            author,
+            Some(AuthorKind::Agent),
+            serde_json::from_str(json).unwrap(),
+        );
+    };
+    let nothing_published = |s: &Scenario, step: &str| {
+        let writes = s.world.github.writes();
+        assert!(
+            !writes.iter().any(|l| l.starts_with("commit-files")
+                || l.starts_with("create-tag")
+                || l.starts_with("create-release")),
+            "{step}: {writes:#?}"
+        );
+        assert!(s.world.go_writes().is_empty(), "{step}");
+    };
+
+    // (1) A rejection holds the GO.
+    write(
+        &note,
+        &writer,
+        r#"{"en":"First draft.","fr":"Premier jet."}"#,
+    );
+    write(
+        &review,
+        &reviewer,
+        r#"{"approved":false,"reason":"rejected: wrong content"}"#,
+    );
+    s.tick("a rejected note");
+    nothing_published(&s, "a rejected note");
+
+    // A result without `approved` is no approval either.
+    write(&review, &reviewer, r#"{"ok":true}"#);
+    s.tick("a review result without approved");
+    nothing_published(&s, "a review result without approved");
+
+    // (2) An approval, then the note written again: the new text is not reviewed.
+    write(&review, &reviewer, r#"{"approved":true}"#);
+    write(
+        &note,
+        &writer,
+        r#"{"en":"You can now ship.","fr":"Vous pouvez maintenant livrer."}"#,
+    );
+    s.tick("a note written after its approval");
+    s.tick("a second pass changes nothing");
+    nothing_published(&s, "a note written after its approval");
+    let stale = s
+        .world
+        .tracker
+        .writes()
+        .iter()
+        .filter(|l| {
+            l.starts_with(&format!("comment {} ", review.key)) && l.contains("step-review-stale")
+        })
+        .count();
+    assert_eq!(
+        stale, 1,
+        "the review step says once the approval predates the note"
+    );
+
+    // (3) The reviewer approves the current note: committed and tagged.
+    write(&review, &reviewer, r#"{"approved":true}"#);
+    s.tick("the current note approved");
+    s.assert_tagged("c1");
+}

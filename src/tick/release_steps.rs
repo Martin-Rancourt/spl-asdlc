@@ -369,8 +369,8 @@ pub fn open(
                 description: for_tracker(
                     t,
                     &format!(
-                        "## Goal\nReview the user-facing release note for `{}`.\n\n## Acceptance criteria\n- [ ] The review result is written in this step's result field.\n\nNo branch, commit or PR belongs to this step.",
-                        c.tag
+                        "## Goal\nReview the user-facing release note for `{}`, as the step « Write the release note of {} » holds it now.\n\n## Acceptance criteria\n- [ ] The review result is written in this step's result field: `{{\"approved\": true}}` to approve the note, or `{{\"approved\": false, \"reason\": \"…\"}}` to reject it.\n\nAn approval counts only for the note written before it: a note written again after it is not reviewed, and holds the GO until it is approved again. No branch, commit or PR belongs to this step.",
+                        c.tag, c.tag
                     ),
                 ),
                 assignee: t.tracker.user(reviewer).ok(),
@@ -394,7 +394,8 @@ pub struct Read {
     pub verdict: VerdictState,
     /// The verdict taken, for its findings to be filed.
     pub taken: Option<verdict::Verdict>,
-    /// Every configured release-note step has a counted, non-null result.
+    /// The note step has a counted, valid note and, with a reviewer, the
+    /// review step approves that very note (written after it, ASDLC-JU5C).
     pub notes_ready: bool,
     /// The note the writing step's counted result carries, once it is a
     /// valid note: what the GO commits (ASDLC-7RBK).
@@ -456,36 +457,29 @@ pub fn read(
         note: None,
     };
     let release = section(t);
-    let note_specs = [
-        (
-            release.note_writer.is_some(),
-            StepSpec::release_note(&c.tag),
-        ),
-        (
-            release.note_reviewer.is_some(),
-            StepSpec::review("release_note", &c.tag),
-        ),
-    ];
-    for (required, spec) in note_specs {
-        if !required {
-            continue;
-        }
-        let Some((step, w)) = find(steps, &spec)
+    let mut note_at = None;
+    if release.note_writer.is_some() {
+        let spec = StepSpec::release_note(&c.tag);
+        match find(steps, &spec)
             .and_then(|step| counted(t, log, report, step, &owners).map(|w| (step, w)))
-        else {
-            out.notes_ready = false;
-            continue;
-        };
-        if spec.kind != StepKind::ReleaseNote {
-            continue;
+        {
+            None => out.notes_ready = false,
+            Some((step, w)) => match super::release_note::Approved::parse(&w.value) {
+                Ok(note) => {
+                    out.note = Some(note);
+                    note_at = Some(w.at);
+                }
+                Err(e) => {
+                    say_invalid(t, log, report, step, w, &[e]);
+                    out.notes_ready = false;
+                }
+            },
         }
-        match super::release_note::Approved::parse(&w.value) {
-            Ok(note) => out.note = Some(note),
-            Err(e) => {
-                say_invalid(t, log, report, step, w, &[e]);
-                out.notes_ready = false;
-            }
-        }
+    }
+    if release.note_reviewer.is_some()
+        && !review_approves(t, log, report, c, steps, &owners, note_at)
+    {
+        out.notes_ready = false;
     }
     if !verdict_asked {
         return out;
@@ -520,6 +514,103 @@ pub fn read(
         Err(errors) => say_invalid(t, log, report, cons, w, &errors),
     }
     out
+}
+
+/// The review step's result (`{"approved": true|false, "reason": …}`), read
+/// strictly: `Err` says why it is not one.
+pub fn review_call(value: &serde_json::Value) -> Result<bool, String> {
+    value
+        .get("approved")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| {
+            "the review result has no `approved` (true to approve the note, false to reject it)"
+                .to_string()
+        })
+}
+
+/// Whether the release-note review step approves the note that counts now
+/// (ASDLC-JU5C): its counted result says `"approved": true`, and it was
+/// written after the counted note (`note_at`), so the approval is bound to
+/// the text it reviewed. A rejection, an invalid result, or an approval
+/// that predates the note (a note written again after it, or no note yet)
+/// approves nothing; an approval that predates the note is said once on the
+/// review step.
+#[allow(clippy::too_many_arguments)]
+fn review_approves(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    c: &Candidate,
+    steps: &[ReleaseStep],
+    owners: &[User],
+    note_at: Option<i64>,
+) -> bool {
+    let spec = StepSpec::review("release_note", &c.tag);
+    let Some((step, w)) = find(steps, &spec)
+        .and_then(|step| counted(t, log, report, step, owners).map(|w| (step, w)))
+    else {
+        return false;
+    };
+    match review_call(&w.value) {
+        Err(e) => {
+            say_invalid(t, log, report, step, w, &[e]);
+            false
+        }
+        Ok(false) => false,
+        Ok(true) => match note_at {
+            Some(at) if w.at > at => true,
+            Some(at) => {
+                say_stale(t, log, report, step, w, at);
+                false
+            }
+            None => false,
+        },
+    }
+}
+
+/// Says once on the review step that the note was written again after its
+/// approval, so the approval no longer counts.
+fn say_stale(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    step: &ReleaseStep,
+    w: &StepWrite,
+    note_at: i64,
+) {
+    let marker = texts::marker(
+        "step-review-stale",
+        &[
+            ("step", &step.item.key),
+            ("at", &w.at.to_string()),
+            ("note", &note_at.to_string()),
+        ],
+    );
+    match tracker_said(t, &step.item.key, &marker) {
+        Ok(true) => {}
+        Ok(false) => {
+            let body = for_tracker(
+                t,
+                &format!(
+                    "{marker}\nThe release note was written again after this approval, so the approval does not count: review the note as it is now and write the result again."
+                ),
+            );
+            t.act(
+                log,
+                report,
+                &step.item.key,
+                "comment step review stale",
+                json!({"review_at": w.at, "note_at": note_at}),
+                || {
+                    t.tracker
+                        .comment(&step.item.key, &body)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                },
+            );
+        }
+        Err(e) => t.unreadable(report, &step.item.key, format!("comments: {e}")),
+    }
 }
 
 /// The consolidation step Done once its verdict was taken.
