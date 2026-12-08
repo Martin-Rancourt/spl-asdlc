@@ -8,10 +8,14 @@
 //! gives them the angles' states and the verdict from the steps, in place of
 //! the angle PRs and the verdict PR.
 //!
-//! Who may give a result (rule 2W8R): the step's assignee (the agent the
-//! step was given to, or the person who took it), or a person (the tracker
-//! says its author is human) who is the consolidation step's assignee, the
-//! release item's assignee or the configured owner. Any other write is
+//! Who may give a result (rule 2W8R): the participant the configuration
+//! gives the step to ([`pinned`]: the angle's `assignee`, the
+//! `coordinator_assignee`, the `note_writer` or the `note_reviewer`), or a
+//! person (the tracker says its author is human) who is the step's
+//! assignee, the consolidation step's, the release item's or the configured
+//! owner. A step's assignee in the tracker is a field any participant can
+//! write, so it never lets an agent's result count (ASDLC-K4WG): an agent
+//! that reassigns a step to itself gives no result. Any other write is
 //! ignored and its author told once, on the step, why.
 
 use serde_json::json;
@@ -62,27 +66,56 @@ pub fn owners(t: &Tick, release: &Item, consolidation: Option<&ReleaseStep>) -> 
     owners
 }
 
+/// The participant the configuration gives `spec`'s step to, read from the
+/// configuration at each pass and never from the tracker: the only author
+/// whose result counts whatever its kind (ASDLC-K4WG). `None` when the
+/// configuration names nobody, or the tracker does not know who it names.
+pub fn pinned(t: &Tick, spec: &StepSpec) -> Option<User> {
+    let release = section(t);
+    let name = match spec.kind {
+        StepKind::Angle => release
+            .angles
+            .iter()
+            .find(|a| Some(&a.key) == spec.angle.as_ref())
+            .and_then(|a| a.assignee.as_ref()),
+        StepKind::Consolidation => release.coordinator_assignee.as_ref(),
+        StepKind::ReleaseNote => release.note_writer.as_ref(),
+        StepKind::Review if spec.angle.as_deref() == Some("release_note") => {
+            release.note_reviewer.as_ref()
+        }
+        StepKind::Review => None,
+    }?;
+    t.tracker.user(name).ok()
+}
+
 /// Why a write of a step's result does not count; `None` when it does.
-pub fn refusal(step: &ReleaseStep, w: &StepWrite, owners: &[User]) -> Option<String> {
-    if step
+/// `pinned` is the step's configured writer ([`pinned`]); the step's
+/// assignee in the tracker counts only for a person, as the owners do.
+pub fn refusal(
+    step: &ReleaseStep,
+    w: &StepWrite,
+    pinned: Option<&User>,
+    owners: &[User],
+) -> Option<String> {
+    if pinned.is_some_and(|p| p.id == w.author.id) {
+        return None;
+    }
+    let assigned = step
         .item
         .assignee
         .as_ref()
-        .is_some_and(|a| a.id == w.author.id)
-    {
-        return None;
-    }
-    if owners.iter().any(|o| o.id == w.author.id) {
+        .is_some_and(|a| a.id == w.author.id);
+    if assigned || owners.iter().any(|o| o.id == w.author.id) {
         if w.author_kind == Some(AuthorKind::Human) {
             return None;
         }
         return Some(format!(
-            "the tracker does not say {} is a person: beside this step's assignee, only a person who owns the release gives a result here",
+            "the tracker does not say {} is a person: beside the participant the configuration gives this step to, only a person who is its assignee or owns the release gives a result here",
             w.author.name
         ));
     }
     Some(format!(
-        "{} is neither this step's assignee, nor the coordinator, nor the release's owner",
+        "{} is neither the participant the configuration gives this step to, nor this step's assignee, nor the coordinator, nor the release's owner",
         w.author.name
     ))
 }
@@ -96,9 +129,11 @@ fn counted<'a>(
     step: &'a ReleaseStep,
     owners: &[User],
 ) -> Option<&'a StepWrite> {
-    let (taken, ignored) = step.counted(|w| refusal(step, w, owners).is_none());
+    let pinned = pinned(t, &step.spec);
+    let pinned = pinned.as_ref();
+    let (taken, ignored) = step.counted(|w| refusal(step, w, pinned, owners).is_none());
     for w in ignored {
-        let Some(why) = refusal(step, w, owners) else {
+        let Some(why) = refusal(step, w, pinned, owners) else {
             continue;
         };
         let marker = texts::marker(

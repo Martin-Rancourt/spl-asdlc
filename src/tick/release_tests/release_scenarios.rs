@@ -449,3 +449,197 @@ fn a_partly_migrated_repository_is_refused_a_cut() {
     let line = cut(&s).expect("a migrated repository is cut");
     assert!(line.contains("action candidate"), "{line}");
 }
+
+/// ASDLC-K4WG: a step's assignee in the tracker is a field any participant
+/// can write. A step reassigned after its creation to another agent, which
+/// then writes a `go` report, verdict or note, does not count: the angle
+/// stays offered, the verdict missing, nothing is tagged. This holds for an
+/// angle given by the configuration, an unassigned angle, the consolidation
+/// and the release note; the participants the configuration names still
+/// give their results, and the release then tags.
+#[test]
+fn a_step_reassigned_to_another_agent_gives_no_result() {
+    use crate::tracker::User;
+    use crate::tracker::steps::{AuthorKind, StepSpec};
+
+    let mut s = Scenario::new();
+    let qa = User {
+        id: "u-security-qa".into(),
+        name: "security-qa-handle".into(),
+    };
+    let rogue = User {
+        id: "u-rogue".into(),
+        name: "rogue-agent".into(),
+    };
+    let coordinator = super::release_coordinator();
+    let writer = User {
+        id: "u-writer".into(),
+        name: "writer-handle".into(),
+    };
+    s.world
+        .config
+        .release
+        .angles
+        .iter_mut()
+        .find(|a| a.key == "security")
+        .unwrap()
+        .assignee = Some(qa.name.clone());
+    assert!(
+        s.world
+            .config
+            .release
+            .angles
+            .iter()
+            .any(|a| a.key == "product" && a.assignee.is_none()),
+        "the product angle is unassigned"
+    );
+    s.world.tracker.state.borrow_mut().users.extend([
+        qa.clone(),
+        rogue.clone(),
+        coordinator.clone(),
+    ]);
+    s.cut_is_observed(CAND);
+
+    let security = s.step_item(StepSpec::angle("security", CAND));
+    let product = s.step_item(StepSpec::angle("product", CAND));
+    let consolidation = s.step_item(StepSpec::consolidation(CAND));
+    let note = s.step_item(StepSpec::release_note(CAND));
+    assert_eq!(security.assignee.as_ref(), Some(&qa));
+    assert_eq!(product.assignee, None);
+    assert_eq!(consolidation.assignee.as_ref(), Some(&coordinator));
+    assert_eq!(note.assignee.as_ref(), Some(&writer));
+
+    let agent_writes = |item: &crate::tracker::Item, json: String| {
+        s.world.tracker.assign(&item.key, Some(&rogue)).unwrap();
+        s.world.tracker.give_step_result(
+            &item.key,
+            &rogue,
+            Some(AuthorKind::Agent),
+            serde_json::from_str(&json).unwrap(),
+        );
+    };
+    for (item, angle) in [(&security, "security"), (&product, "product")] {
+        agent_writes(item, Scenario::report_json(CAND, angle, ""));
+    }
+    agent_writes(
+        &consolidation,
+        Scenario::verdict_json(CAND, "go", "").replace("ABC-9", &consolidation.key),
+    );
+    agent_writes(
+        &note,
+        r#"{"en":"Rogue note.","fr":"Note pirate."}"#.to_string(),
+    );
+    s.tick("results of an agent that reassigned the steps to itself");
+    s.tick("a second pass changes nothing");
+    assert!(s.world.go_writes().is_empty(), "nothing is tagged");
+    let told = |s: &Scenario, item: &crate::tracker::Item| {
+        s.world
+            .tracker
+            .writes()
+            .iter()
+            .filter(|l| {
+                l.starts_with(&format!("comment {} ", item.key))
+                    && l.contains("step-result-ignored")
+            })
+            .count()
+    };
+    for item in [&security, &product, &note] {
+        assert_eq!(told(&s, item), 1, "{} tells the rogue agent once", item.key);
+    }
+    assert_ne!(
+        s.world.tracker.item(&consolidation.key).state.status,
+        Some(Status::Done),
+        "no verdict was taken"
+    );
+
+    // The angles in from their legitimate authors: the rogue verdict and
+    // note still do not count.
+    let read = |s: &Scenario| {
+        let tick = s.world.tick_ctx();
+        let mut log = ActionLog::in_memory();
+        let mut report = Report::default();
+        let item = s.world.release_item();
+        let steps = s.world.tracker.release_steps(&item.key).unwrap();
+        let candidate = super::super::release::Candidate {
+            tag: CAND.into(),
+            version: crate::method::release::shape::Version::parse("1.2.0").unwrap(),
+            rc: 1,
+            sha: "c1".into(),
+            class: String::new(),
+            tagged_at: None,
+            first_rc: 1,
+        };
+        let offered = ["security".to_string(), "product".to_string()];
+        super::super::release_steps::read(
+            &tick,
+            &mut log,
+            &mut report,
+            &item,
+            &candidate,
+            &steps,
+            &offered,
+            true,
+        )
+    };
+    let before = read(&s);
+    assert!(
+        before
+            .states
+            .iter()
+            .all(|(_, st)| *st == crate::method::release::go::AngleState::Offered),
+        "{:?}",
+        before.states
+    );
+    assert_eq!(before.verdict, VerdictState::Missing);
+    assert!(!before.notes_ready);
+
+    s.world.tracker.give_step_result(
+        &security.key,
+        &qa,
+        Some(AuthorKind::Agent),
+        serde_json::from_str(&Scenario::report_json(CAND, "security", "")).unwrap(),
+    );
+    s.give_result(&product, &Scenario::report_json(CAND, "product", ""));
+    s.tick("the legitimate reports");
+    let after = read(&s);
+    assert!(
+        after
+            .states
+            .iter()
+            .all(|(_, st)| *st == crate::method::release::go::AngleState::Merged),
+        "{:?}",
+        after.states
+    );
+    assert_eq!(after.verdict, VerdictState::Missing);
+    assert!(!after.notes_ready);
+    assert_eq!(
+        told(&s, &consolidation),
+        1,
+        "the consolidation tells the rogue agent once"
+    );
+    assert!(s.world.go_writes().is_empty(), "nothing is tagged");
+
+    // The configured coordinator and writer, agents, give theirs: it tags.
+    for (item, author, json) in [
+        (
+            &consolidation,
+            &coordinator,
+            Scenario::verdict_json(CAND, "go", "").replace("ABC-9", &consolidation.key),
+        ),
+        (
+            &note,
+            &writer,
+            r#"{"en":"You can now ship.","fr":"Vous pouvez maintenant livrer."}"#.to_string(),
+        ),
+    ] {
+        s.world.tracker.give_step_result(
+            &item.key,
+            author,
+            Some(AuthorKind::Agent),
+            serde_json::from_str(&json).unwrap(),
+        );
+    }
+    s.tick("the configured coordinator's verdict and writer's note");
+    s.tick("tag release after note");
+    s.assert_tagged("c1");
+}
