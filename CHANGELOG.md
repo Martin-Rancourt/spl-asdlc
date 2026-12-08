@@ -1,5 +1,49 @@
 # Changelog
 
+## [2.0.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.21.0...v2.0.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **release:** a repository moves to SPL-ASDLC 2 all at once. The bridge commits the release note approved in its step at the GO, then tags that commit; it refuses to cut a cycle while the workflow callers name an older major or a step PR or committed verdict file of the old release process is left (docs/setup/migrating-to-2.md). ([1931752](https://github.com/Martin-Rancourt/spl-asdlc/commit/1931752d231136d23680b051f5f009bde8ffc321))
+
+
+### Features
+
+* **method:** report an invalid rule id where it is written (ASDLC-K2H4) ([#309](https://github.com/Martin-Rancourt/spl-asdlc/issues/309)) ([f7d7e3a](https://github.com/Martin-Rancourt/spl-asdlc/commit/f7d7e3a3b09a5f5393e2f6a4b420093009d84ac7))
+* **release:** close blocking finding classes (ASDLC-8HTX) ([#308](https://github.com/Martin-Rancourt/spl-asdlc/issues/308)) ([eaf1e95](https://github.com/Martin-Rancourt/spl-asdlc/commit/eaf1e9501314c62da0b54c45b9949f0b55996e70))
+* **release:** commit the approved release note at the GO, refuse a partly migrated repository (ASDLC-7RBK) ([#312](https://github.com/Martin-Rancourt/spl-asdlc/issues/312)) ([1931752](https://github.com/Martin-Rancourt/spl-asdlc/commit/1931752d231136d23680b051f5f009bde8ffc321))
+* **release:** take QA from tracker steps (ASDLC-RM8S) ([#311](https://github.com/Martin-Rancourt/spl-asdlc/issues/311)) ([6ef2df2](https://github.com/Martin-Rancourt/spl-asdlc/commit/6ef2df27c4435de31d9d9a5c458ef7301304365d))
+
+
+### Bug Fixes
+
+* **release:** abandon closes open QA steps; whole-release scenarios guard the bridge (ASDLC-9SVH) ([#310](https://github.com/Martin-Rancourt/spl-asdlc/issues/310)) ([deba5e4](https://github.com/Martin-Rancourt/spl-asdlc/commit/deba5e4fab0d6639cc8155e4b402b97b1291a4d3))
+* **review:** create all PR review items urgent (ASDLC-27KN) ([#307](https://github.com/Martin-Rancourt/spl-asdlc/issues/307)) ([e115bab](https://github.com/Martin-Rancourt/spl-asdlc/commit/e115bab88f62a9e61867c07480909416fdf3ce47))
+
+
+### Documentation
+
+* **angles:** grade security against the project's configured protections (ASDLC-JA54) ([#297](https://github.com/Martin-Rancourt/spl-asdlc/issues/297)) ([10467e0](https://github.com/Martin-Rancourt/spl-asdlc/commit/10467e0fa8b4af021e783a7fa9cb6906a75165fe))
+
+
+### Chores
+
+* move SPL-ASDLC to v1.21 ([fce2ab4](https://github.com/Martin-Rancourt/spl-asdlc/commit/fce2ab4ce03067bbe12add78fac0b4f454800407))
+* move SPL-ASDLC to v1.21 ([c8d79ad](https://github.com/Martin-Rancourt/spl-asdlc/commit/c8d79ad7d697bb81d78cb05fd9728be9a9829f23))
+* move SPL-ASDLC to v1.21 ([acd508d](https://github.com/Martin-Rancourt/spl-asdlc/commit/acd508da3c6853397e39d2aa64cef5f04089d960))
+* move SPL-ASDLC to v1.21 ([5649bfb](https://github.com/Martin-Rancourt/spl-asdlc/commit/5649bfb2bcc040b9f8b92a97931c6a8d1071e092))
+* move SPL-ASDLC to v1.21 ([f3257f0](https://github.com/Martin-Rancourt/spl-asdlc/commit/f3257f028c7632a3b65f67ba9c4019162c0c0c56))
+* move SPL-ASDLC to v1.21 ([bfa3d5f](https://github.com/Martin-Rancourt/spl-asdlc/commit/bfa3d5f537d199872a873afda4fca35c7a0705be))
+* move SPL-ASDLC to v1.21 ([a17a98d](https://github.com/Martin-Rancourt/spl-asdlc/commit/a17a98dfceb56014eb99be161fc776270a1065c8))
+* **qa:** consolidate v1.21.0-rc.4 (ASDLC-KSP3) ([fad3891](https://github.com/Martin-Rancourt/spl-asdlc/commit/fad38911589a711a9074bef6189ccc534b8f26ee))
+* **qa:** security review of v1.21.0-rc.4 (ASDLC-D5G9) ([1cb34a2](https://github.com/Martin-Rancourt/spl-asdlc/commit/1cb34a288628b591fe149f95df09c171dcc4368e))
+
+
+### Continuous Integration
+
+* move the required-check action to v1.21 with the other callers ([d8303a3](https://github.com/Martin-Rancourt/spl-asdlc/commit/d8303a3ba35a77beb8810fef805bc95a2c5737c9))
+
 ## [1.21.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.20.1...v1.21.0) (2026-12-02)
 
 EN: This release makes the automated release pipeline steadier and quieter, along with internal tooling improvements.
