@@ -1,0 +1,34 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v2.0.0-rc.2",
+  "angle": "security",
+  "item": "ASDLC-FHP7",
+  "verdict": "hold",
+  "checked": [
+    "Tag annotation of v2.0.0-rc.2: Release-Class routine, base v1.21.0, surfaces none; consistent with [review] angles = [] in .spl-asdlc/config.toml (no reviewed path configured), the security angle runs anyway",
+    "v2.0.0-rc.2 is ba0edb5, the tip of release/2026-12-08-18-07-utc; delta from v2.0.0-rc.1 is the fix of rc.1 security-1 (ASDLC-K4WG, PR #316) plus the rc.1 QA records",
+    "rc.1 security-1 (step result counted from the step's live assignee): src/tick/release_steps.rs pinned() and refusal() now count an agent's write only from the participant the configuration gives the step to (angle assignee, coordinator_assignee, note_writer, note_reviewer); the live assignee and the owners (consolidation step assignee, release item assignee, configured owner) count only with author_kind Human; author_kind absent counts as not a person; Review steps other than release_note have no pinned writer (persons only)",
+    "pinned() resolution through LivelaTracker::user (src/tracker/livela.rs:597): by participant id, else by exact name, several participants answering = unreadable = None, so a duplicate name fails closed (persons only), it does not open the step",
+    "Test a_step_reassigned_to_another_agent_gives_no_result (src/tick/release_tests/release_scenarios.rs) covers angle (configured and unassigned), consolidation and release note; passes",
+    "rc.1 security-2 (release note committed at the GO with no guard scanning its text) still present at rc.2: already judged non-blocking in the rc.1 verdict, not reported again",
+    "Release-step read path, whole: release_steps::read (angle reports validated by report::validate, verdict by verdict::validate bound to the candidate, note by release_note::Approved::parse), ReleaseStep::counted (newest counted write wins, null clears)",
+    "Release-note review step: what the bridge reads from it and in what order relative to the note (finding security-1), reproduced with a scenario test in a scratch worktree, not committed",
+    "GO commit path: release_note::committed_files and RestGitHub::commit_files (src/github/rest.rs): config-given paths only, mode 100644, ref PATCH with force false, App token on the repository's own API",
+    "Livela socket additions (src/tracker/livela/socket.rs): HoldsReleaseSteps, CreateReleaseStep (a write call), ReleaseSteps; the step author and author_kind come from the store's write history, not from the client",
+    "Delivery chain diff v1.21.0..v2.0.0-rc.2 under .github/workflows: pin bumps v1.20 -> v1.21 and PINNED_BLOB of process.md; asdlc-release-publish.yml no longer lets QA report or verdict files follow the candidate (tests/workflows/release_publish.rs updated); no permission, trigger, secret or action pin change; Cargo.lock: only the crate's own version",
+    "docs/setup/migrating-to-2.md: a repository moves to 2 all at once, doctor refuses a partly migrated one (test a_partly_migrated_repository_is_refused_a_cut)",
+    "cargo test --locked on v2.0.0-rc.2: 1547 passed, 0 failed, workflow tests included (tests/workflows/)",
+    "scripts/check-no-instance-names.sh on v2.0.0-rc.2: pass for identifier forms; forbidden-word list not checked locally (SPL_ASDLC_FORBIDDEN_WORDS is a CI secret)"
+  ],
+  "findings": [
+    {
+      "id": "security-1",
+      "blocking": true,
+      "summary": "In 2.0 the release-note review step gates nothing: the bridge takes any non-null result of the review step as approval, even one that rejects the note, and does not bind it to the note it reviewed, so a note written or rewritten after the review, or rejected by the reviewer, is committed on the release branch, tagged and published",
+      "anchor": "src/tick/release_steps.rs read(): the loop over note_specs (`if spec.kind != StepKind::ReleaseNote { continue; }`) after counted(); src/tick/release_steps.rs create of StepSpec::review(\"release_note\", ...) whose description asks only for 'The review result'",
+      "evidence": "Met while reading the step read path at v2.0.0-rc.2. For the review step, read() only asks counted() for a counted non-null write and then `continue`s: the value is never parsed, and no write time (StepWrite.at) of the review is compared with the note's. Reproduced in a scratch worktree with a scenario test added to src/tick/release_tests/release_scenarios.rs (Scenario::new, world.note_people(true), clean reports, verdict go): the note writer (u-writer, the configured note_writer, AuthorKind::Agent) writes a note; the configured note_reviewer (u-reviewer) writes {\"approved\": false, \"reason\": \"rejected: wrong content\"}; the writer then rewrites the note with new text; one tick gives GitHub writes `commit-files example-org/acme release/... on c1 -> commit-1 CHANGELOG.md (chore(release): the release note of v1.2.0 ...)`, `create-tag example-org/acme acme-v1.2.0 at commit-1`, `create-release example-org/acme acme-v1.2.0`. counted() returns the newest write of the note step, so the text committed is the one written after the review. Surface: the release-note step results in Livela. Attacker: the note writer (an agent reading untrusted tracker content), or no attacker at all when a reviewer rejects a note. Impact: the configured review of the published release text is defeated; unreviewed text reaches the CHANGELOG and the GitHub release of the project, with no guard on its text either (rc.1 security-2). In 1.21 the release-note PR was approved at its head, so the approval was bound to the text; 2.0 lost that binding. An obvious direction: give the review step a result schema (approve or reject) and bind an approval to the note write it reviewed (its time or a digest of the note), counting a later note write as unreviewed.",
+      "testable": true,
+      "proposed_test": "a_note_review_that_rejects_or_predates_the_note_holds_the_go: with note_reviewer configured, (1) a review result that rejects the note gives no note commit, tag nor release; (2) a note rewritten after an approving review gives no note commit, tag nor release until the reviewer approves again; (3) an approval of the current note still reaches the commit and the tag"
+    }
+  ]
+}
