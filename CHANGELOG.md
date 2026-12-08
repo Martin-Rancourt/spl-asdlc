@@ -1,5 +1,35 @@
 # Changelog
 
+## [2.0.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.21.0...v2.0.0) (2026-12-08)
+
+EN: This is a major release, SPL-ASDLC 2.0, with changes to how a repository migrates and how a release gets wrapped up.
+
+FR : Ceci est une release majeure, SPL-ASDLC 2.0, avec des changements dans la façon dont un dépôt migre et dont une release se termine.
+
+- EN: A repository now moves to version 2 all at once: the pipeline refuses to start a new release cycle while any trace of the previous release process is still left behind. See the v2 migration guide in the docs before pinning this version.
+  FR : Un dépôt passe maintenant à la version 2 d'un seul coup : le pipeline refuse de démarrer un nouveau cycle de release tant qu'une trace de l'ancien processus de release est encore présente. Consultez le guide de migration vers la v2 dans la doc avant d'épingler cette version.
+
+- EN: Once a release gets its final go-ahead, its release note is now committed and tagged automatically — nothing left to fill in or commit by hand.
+  FR : Une fois qu'une release reçoit son feu vert final, sa note de version est maintenant commitée et taguée automatiquement — plus rien à remplir ou à commiter à la main.
+
+- EN: For the trackers that support it, a release's reviews and their findings are now tracked as steps on the release itself, instead of through pull requests and files in the repository.
+  FR : Pour les trackers qui le supportent, les revues d'une release et leurs constats sont maintenant suivis comme des étapes sur la release elle-même, au lieu de passer par des pull requests et des fichiers dans le dépôt.
+
+- EN: Every pull request review is now created as urgent, so it never sits waiting behind other work.
+  FR : Chaque revue de pull request est maintenant créée en priorité urgente, pour qu'elle n'attende plus derrière d'autre travail.
+
+- EN: Cancelling a release now closes any of its review steps that were still open, instead of leaving them dangling.
+  FR : Annuler une release ferme maintenant toutes ses étapes de revue encore ouvertes, au lieu de les laisser en suspens.
+
+- EN: A blocking review finding's fix ticket now states the rule it breaks and every place that happened, so fixing it closes the whole problem at once instead of one case of it.
+  FR : Le ticket de correction d'un constat bloquant de revue indique maintenant la règle qu'il enfreint et tous les endroits où ça s'est produit, pour que le corriger règle tout le problème d'un coup plutôt qu'un seul cas.
+
+- EN: The security review now only treats a finding as a hard blocker when the project doesn't already have its own safeguard — a review, an approval, a required check — covering that risk; otherwise it's a lower-priority finding.
+  FR : La revue de sécurité ne traite maintenant un constat comme un bloqueur strict que si le projet n'a pas déjà son propre filet de sécurité — une revue, une approbation, une vérification requise — qui couvre ce risque ; sinon, c'est un constat de priorité moindre.
+
+- EN: Writing an invalid rule id is now flagged right away, with the exact reason, instead of surfacing as a confusing error later when a merge gets blocked.
+  FR : Écrire un identifiant de règle invalide est maintenant signalé tout de suite, avec la raison exacte, au lieu de ressortir plus tard comme une erreur confuse quand une fusion est bloquée.
+
 ## [1.21.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.20.1...v1.21.0) (2026-12-02)
 
 EN: This release makes the automated release pipeline steadier and quieter, along with internal tooling improvements.

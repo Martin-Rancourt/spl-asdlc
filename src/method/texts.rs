@@ -1525,9 +1525,10 @@ pub fn release_angle_step(
          - [ ] Every finding is documented in the report, blocking or not, and nothing is fixed.\n\
          - [ ] The report (`{schema}`) is written in this step's result field (mandatory, even when nothing was found).\n\n\
          ## Business rules\n{absence}\n\n\
-         ## What closes this item\nThe bridge reads this step's result at each pass. Only the result written by this \
-         step's assignee, the release's owner or the coordinator counts; any other author is told once why it is \
-         ignored. An invalid report is said in a comment here and counts as a failed review until a valid one is \
+         ## What closes this item\nThe bridge reads this step's result at each pass. Only the result written by the \
+         participant the configuration gives this step to, or by a person who is its assignee, the coordinator or the \
+         release's owner, counts: reassigning this step lets no other agent give its result. Any other author is told \
+         once why it is ignored. An invalid report is said in a comment here and counts as a failed review until a valid one is \
          written. The step goes Done when the release is published or a newer candidate is tagged. The coordinator \
          judges your findings afterwards, in the candidate's consolidation step.\n\n\
          ## Context\n- Candidate: `{candidate}`\n- Release label: `{label}`\n- Project notes: {notes}\n- The brief is on the release item.\n\n\
@@ -1550,8 +1551,9 @@ pub fn consolidation_step(candidate: &str, texts: &protocol::Texts) -> String {
          - [ ] Every finding of every angle step's report is accepted or rejected exactly once.\n\
          - [ ] The verdict (`{schema}`) is written in this step's result field.\n\n\
          ## What closes this item\nThe bridge reads this step's result at each pass, once every angle step of the \
-         candidate has a valid report. Only the result written by this step's assignee or the release's owner \
-         counts; any other author is told once why it is ignored. A `go` for exactly `{candidate}` with every \
+         candidate has a valid report. Only the result written by the participant the configuration gives \
+         this step to, or by a person who is its assignee or the release's owner, counts: reassigning this step lets \
+         no other agent give the verdict. Any other author is told once why it is ignored. A `go` for exactly `{candidate}` with every \
          required angle passed lets the bridge tag the release; the step goes Done once the bridge took the verdict.\n\n\
          {protocol}",
         schema = crate::method::release::verdict::SCHEMA,

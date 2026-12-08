@@ -8,10 +8,14 @@
 //! gives them the angles' states and the verdict from the steps, in place of
 //! the angle PRs and the verdict PR.
 //!
-//! Who may give a result (rule 2W8R): the step's assignee (the agent the
-//! step was given to, or the person who took it), or a person (the tracker
-//! says its author is human) who is the consolidation step's assignee, the
-//! release item's assignee or the configured owner. Any other write is
+//! Who may give a result (rule 2W8R): the participant the configuration
+//! gives the step to ([`pinned`]: the angle's `assignee`, the
+//! `coordinator_assignee`, the `note_writer` or the `note_reviewer`), or a
+//! person (the tracker says its author is human) who is the step's
+//! assignee, the consolidation step's, the release item's or the configured
+//! owner. A step's assignee in the tracker is a field any participant can
+//! write, so it never lets an agent's result count (ASDLC-K4WG): an agent
+//! that reassigns a step to itself gives no result. Any other write is
 //! ignored and its author told once, on the step, why.
 
 use serde_json::json;
@@ -62,27 +66,56 @@ pub fn owners(t: &Tick, release: &Item, consolidation: Option<&ReleaseStep>) -> 
     owners
 }
 
+/// The participant the configuration gives `spec`'s step to, read from the
+/// configuration at each pass and never from the tracker: the only author
+/// whose result counts whatever its kind (ASDLC-K4WG). `None` when the
+/// configuration names nobody, or the tracker does not know who it names.
+pub fn pinned(t: &Tick, spec: &StepSpec) -> Option<User> {
+    let release = section(t);
+    let name = match spec.kind {
+        StepKind::Angle => release
+            .angles
+            .iter()
+            .find(|a| Some(&a.key) == spec.angle.as_ref())
+            .and_then(|a| a.assignee.as_ref()),
+        StepKind::Consolidation => release.coordinator_assignee.as_ref(),
+        StepKind::ReleaseNote => release.note_writer.as_ref(),
+        StepKind::Review if spec.angle.as_deref() == Some("release_note") => {
+            release.note_reviewer.as_ref()
+        }
+        StepKind::Review => None,
+    }?;
+    t.tracker.user(name).ok()
+}
+
 /// Why a write of a step's result does not count; `None` when it does.
-pub fn refusal(step: &ReleaseStep, w: &StepWrite, owners: &[User]) -> Option<String> {
-    if step
+/// `pinned` is the step's configured writer ([`pinned`]); the step's
+/// assignee in the tracker counts only for a person, as the owners do.
+pub fn refusal(
+    step: &ReleaseStep,
+    w: &StepWrite,
+    pinned: Option<&User>,
+    owners: &[User],
+) -> Option<String> {
+    if pinned.is_some_and(|p| p.id == w.author.id) {
+        return None;
+    }
+    let assigned = step
         .item
         .assignee
         .as_ref()
-        .is_some_and(|a| a.id == w.author.id)
-    {
-        return None;
-    }
-    if owners.iter().any(|o| o.id == w.author.id) {
+        .is_some_and(|a| a.id == w.author.id);
+    if assigned || owners.iter().any(|o| o.id == w.author.id) {
         if w.author_kind == Some(AuthorKind::Human) {
             return None;
         }
         return Some(format!(
-            "the tracker does not say {} is a person: beside this step's assignee, only a person who owns the release gives a result here",
+            "the tracker does not say {} is a person: beside the participant the configuration gives this step to, only a person who is its assignee or owns the release gives a result here",
             w.author.name
         ));
     }
     Some(format!(
-        "{} is neither this step's assignee, nor the coordinator, nor the release's owner",
+        "{} is neither the participant the configuration gives this step to, nor this step's assignee, nor the coordinator, nor the release's owner",
         w.author.name
     ))
 }
@@ -96,9 +129,11 @@ fn counted<'a>(
     step: &'a ReleaseStep,
     owners: &[User],
 ) -> Option<&'a StepWrite> {
-    let (taken, ignored) = step.counted(|w| refusal(step, w, owners).is_none());
+    let pinned = pinned(t, &step.spec);
+    let pinned = pinned.as_ref();
+    let (taken, ignored) = step.counted(|w| refusal(step, w, pinned, owners).is_none());
     for w in ignored {
-        let Some(why) = refusal(step, w, owners) else {
+        let Some(why) = refusal(step, w, pinned, owners) else {
             continue;
         };
         let marker = texts::marker(
@@ -334,8 +369,8 @@ pub fn open(
                 description: for_tracker(
                     t,
                     &format!(
-                        "## Goal\nReview the user-facing release note for `{}`.\n\n## Acceptance criteria\n- [ ] The review result is written in this step's result field.\n\nNo branch, commit or PR belongs to this step.",
-                        c.tag
+                        "## Goal\nReview the user-facing release note for `{}`, as the step « Write the release note of {} » holds it now.\n\n## Acceptance criteria\n- [ ] The review result is written in this step's result field: `{{\"approved\": true}}` to approve the note, or `{{\"approved\": false, \"reason\": \"…\"}}` to reject it.\n\nAn approval counts only for the note written before it: a note written again after it is not reviewed, and holds the GO until it is approved again. No branch, commit or PR belongs to this step.",
+                        c.tag, c.tag
                     ),
                 ),
                 assignee: t.tracker.user(reviewer).ok(),
@@ -359,7 +394,8 @@ pub struct Read {
     pub verdict: VerdictState,
     /// The verdict taken, for its findings to be filed.
     pub taken: Option<verdict::Verdict>,
-    /// Every configured release-note step has a counted, non-null result.
+    /// The note step has a counted, valid note and, with a reviewer, the
+    /// review step approves that very note (written after it, ASDLC-JU5C).
     pub notes_ready: bool,
     /// The note the writing step's counted result carries, once it is a
     /// valid note: what the GO commits (ASDLC-7RBK).
@@ -421,36 +457,29 @@ pub fn read(
         note: None,
     };
     let release = section(t);
-    let note_specs = [
-        (
-            release.note_writer.is_some(),
-            StepSpec::release_note(&c.tag),
-        ),
-        (
-            release.note_reviewer.is_some(),
-            StepSpec::review("release_note", &c.tag),
-        ),
-    ];
-    for (required, spec) in note_specs {
-        if !required {
-            continue;
-        }
-        let Some((step, w)) = find(steps, &spec)
+    let mut note_at = None;
+    if release.note_writer.is_some() {
+        let spec = StepSpec::release_note(&c.tag);
+        match find(steps, &spec)
             .and_then(|step| counted(t, log, report, step, &owners).map(|w| (step, w)))
-        else {
-            out.notes_ready = false;
-            continue;
-        };
-        if spec.kind != StepKind::ReleaseNote {
-            continue;
+        {
+            None => out.notes_ready = false,
+            Some((step, w)) => match super::release_note::Approved::parse(&w.value) {
+                Ok(note) => {
+                    out.note = Some(note);
+                    note_at = Some(w.at);
+                }
+                Err(e) => {
+                    say_invalid(t, log, report, step, w, &[e]);
+                    out.notes_ready = false;
+                }
+            },
         }
-        match super::release_note::Approved::parse(&w.value) {
-            Ok(note) => out.note = Some(note),
-            Err(e) => {
-                say_invalid(t, log, report, step, w, &[e]);
-                out.notes_ready = false;
-            }
-        }
+    }
+    if release.note_reviewer.is_some()
+        && !review_approves(t, log, report, c, steps, &owners, note_at)
+    {
+        out.notes_ready = false;
     }
     if !verdict_asked {
         return out;
@@ -485,6 +514,103 @@ pub fn read(
         Err(errors) => say_invalid(t, log, report, cons, w, &errors),
     }
     out
+}
+
+/// The review step's result (`{"approved": true|false, "reason": …}`), read
+/// strictly: `Err` says why it is not one.
+pub fn review_call(value: &serde_json::Value) -> Result<bool, String> {
+    value
+        .get("approved")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| {
+            "the review result has no `approved` (true to approve the note, false to reject it)"
+                .to_string()
+        })
+}
+
+/// Whether the release-note review step approves the note that counts now
+/// (ASDLC-JU5C): its counted result says `"approved": true`, and it was
+/// written after the counted note (`note_at`), so the approval is bound to
+/// the text it reviewed. A rejection, an invalid result, or an approval
+/// that predates the note (a note written again after it, or no note yet)
+/// approves nothing; an approval that predates the note is said once on the
+/// review step.
+#[allow(clippy::too_many_arguments)]
+fn review_approves(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    c: &Candidate,
+    steps: &[ReleaseStep],
+    owners: &[User],
+    note_at: Option<i64>,
+) -> bool {
+    let spec = StepSpec::review("release_note", &c.tag);
+    let Some((step, w)) = find(steps, &spec)
+        .and_then(|step| counted(t, log, report, step, owners).map(|w| (step, w)))
+    else {
+        return false;
+    };
+    match review_call(&w.value) {
+        Err(e) => {
+            say_invalid(t, log, report, step, w, &[e]);
+            false
+        }
+        Ok(false) => false,
+        Ok(true) => match note_at {
+            Some(at) if w.at > at => true,
+            Some(at) => {
+                say_stale(t, log, report, step, w, at);
+                false
+            }
+            None => false,
+        },
+    }
+}
+
+/// Says once on the review step that the note was written again after its
+/// approval, so the approval no longer counts.
+fn say_stale(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    step: &ReleaseStep,
+    w: &StepWrite,
+    note_at: i64,
+) {
+    let marker = texts::marker(
+        "step-review-stale",
+        &[
+            ("step", &step.item.key),
+            ("at", &w.at.to_string()),
+            ("note", &note_at.to_string()),
+        ],
+    );
+    match tracker_said(t, &step.item.key, &marker) {
+        Ok(true) => {}
+        Ok(false) => {
+            let body = for_tracker(
+                t,
+                &format!(
+                    "{marker}\nThe release note was written again after this approval, so the approval does not count: review the note as it is now and write the result again."
+                ),
+            );
+            t.act(
+                log,
+                report,
+                &step.item.key,
+                "comment step review stale",
+                json!({"review_at": w.at, "note_at": note_at}),
+                || {
+                    t.tracker
+                        .comment(&step.item.key, &body)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                },
+            );
+        }
+        Err(e) => t.unreadable(report, &step.item.key, format!("comments: {e}")),
+    }
 }
 
 /// The consolidation step Done once its verdict was taken.

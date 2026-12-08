@@ -1,0 +1,16 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v2.0.0-rc.3",
+  "item": "ASDLC-TDRF",
+  "verdict": "go",
+  "between_angles": "Security is the only configured release angle at the candidate (.spl-asdlc/config.toml holds one [[release.angles]] entry, key security, and [review] angles = []), so no second report can own or contradict a boundary. I compared the full v2.0.0-rc.2..v2.0.0-rc.3 change set (5 paths: the rc.2 QA records, docs/reference/05-release-cycle.md, src/tick/release_steps.rs, src/tick/release_tests/release_scenarios.rs) with the report's checked scope: the fix of rc.2 security-1 (ASDLC-JU5C) is covered, and its docs line matches the code (review_approves requires a counted `approved: true` written strictly after the counted note). Nothing was merged to the release branch after the tag but the security report itself (#320). I then read the boundary the JU5C fix left open, how each release step's result is bound to what it judges, step by step in release_steps::read at the tag: the angle reports are validated against the candidate and angle, the note is parsed, the note review is now bound to the note's write time, and the consolidation verdict is bound to the reports only by the (angle, finding id) set in verdict::validate, with no write-time comparison: that is security-1, found and documented by the security angle. The rc.1 non-blocking security-2 (no guard on the note text committed at the GO) is already judged and filed. Build, lint, tests and packaging stay the gate's. No other concern was found unowned or between angles.",
+  "findings": [
+    {
+      "angle": "security",
+      "id": "security-1",
+      "decision": "accepted",
+      "blocking": false,
+      "reason": "Accepted as non-blocking. I read release_steps::read and verdict::validate at v2.0.0-rc.3: the reports come from counted() (the newest counted write) and validate compares only the (angle, id) sets, so a report rewritten after the verdict with the same ids keeps the GO; the report's reproduction follows directly. It is the verdict side of the rc.2 blocker's class, but unlike it no control is defeated in its normal use: the JU5C review ignored an explicit rejection given in the expected order, whereas this needs the angle's own writer (or an owner) to rewrite its report after the coordinator judged it, keeping every finding id. The likelier late correction, a new or removed finding, changes the id set and invalidates the verdict (fail-closed), and the writer gains no capability (it could omit the finding outright). The harm is a rare unjudged late change plus a stale ticket text: real, to fix in a later release. The report captures it faithfully: summary, anchor at both functions, evidence with the reproduced scenario, the threat model and the obvious direction, and a proposed test."
+    }
+  ]
+}

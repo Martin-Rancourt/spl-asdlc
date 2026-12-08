@@ -449,3 +449,292 @@ fn a_partly_migrated_repository_is_refused_a_cut() {
     let line = cut(&s).expect("a migrated repository is cut");
     assert!(line.contains("action candidate"), "{line}");
 }
+
+/// ASDLC-K4WG: a step's assignee in the tracker is a field any participant
+/// can write. A step reassigned after its creation to another agent, which
+/// then writes a `go` report, verdict or note, does not count: the angle
+/// stays offered, the verdict missing, nothing is tagged. This holds for an
+/// angle given by the configuration, an unassigned angle, the consolidation
+/// and the release note; the participants the configuration names still
+/// give their results, and the release then tags.
+#[test]
+fn a_step_reassigned_to_another_agent_gives_no_result() {
+    use crate::tracker::User;
+    use crate::tracker::steps::{AuthorKind, StepSpec};
+
+    let mut s = Scenario::new();
+    let qa = User {
+        id: "u-security-qa".into(),
+        name: "security-qa-handle".into(),
+    };
+    let rogue = User {
+        id: "u-rogue".into(),
+        name: "rogue-agent".into(),
+    };
+    let coordinator = super::release_coordinator();
+    let writer = User {
+        id: "u-writer".into(),
+        name: "writer-handle".into(),
+    };
+    s.world
+        .config
+        .release
+        .angles
+        .iter_mut()
+        .find(|a| a.key == "security")
+        .unwrap()
+        .assignee = Some(qa.name.clone());
+    assert!(
+        s.world
+            .config
+            .release
+            .angles
+            .iter()
+            .any(|a| a.key == "product" && a.assignee.is_none()),
+        "the product angle is unassigned"
+    );
+    s.world.tracker.state.borrow_mut().users.extend([
+        qa.clone(),
+        rogue.clone(),
+        coordinator.clone(),
+    ]);
+    s.cut_is_observed(CAND);
+
+    let security = s.step_item(StepSpec::angle("security", CAND));
+    let product = s.step_item(StepSpec::angle("product", CAND));
+    let consolidation = s.step_item(StepSpec::consolidation(CAND));
+    let note = s.step_item(StepSpec::release_note(CAND));
+    assert_eq!(security.assignee.as_ref(), Some(&qa));
+    assert_eq!(product.assignee, None);
+    assert_eq!(consolidation.assignee.as_ref(), Some(&coordinator));
+    assert_eq!(note.assignee.as_ref(), Some(&writer));
+
+    let agent_writes = |item: &crate::tracker::Item, json: String| {
+        s.world.tracker.assign(&item.key, Some(&rogue)).unwrap();
+        s.world.tracker.give_step_result(
+            &item.key,
+            &rogue,
+            Some(AuthorKind::Agent),
+            serde_json::from_str(&json).unwrap(),
+        );
+    };
+    for (item, angle) in [(&security, "security"), (&product, "product")] {
+        agent_writes(item, Scenario::report_json(CAND, angle, ""));
+    }
+    agent_writes(
+        &consolidation,
+        Scenario::verdict_json(CAND, "go", "").replace("ABC-9", &consolidation.key),
+    );
+    agent_writes(
+        &note,
+        r#"{"en":"Rogue note.","fr":"Note pirate."}"#.to_string(),
+    );
+    s.tick("results of an agent that reassigned the steps to itself");
+    s.tick("a second pass changes nothing");
+    assert!(s.world.go_writes().is_empty(), "nothing is tagged");
+    let told = |s: &Scenario, item: &crate::tracker::Item| {
+        s.world
+            .tracker
+            .writes()
+            .iter()
+            .filter(|l| {
+                l.starts_with(&format!("comment {} ", item.key))
+                    && l.contains("step-result-ignored")
+            })
+            .count()
+    };
+    for item in [&security, &product, &note] {
+        assert_eq!(told(&s, item), 1, "{} tells the rogue agent once", item.key);
+    }
+    assert_ne!(
+        s.world.tracker.item(&consolidation.key).state.status,
+        Some(Status::Done),
+        "no verdict was taken"
+    );
+
+    // The angles in from their legitimate authors: the rogue verdict and
+    // note still do not count.
+    let read = |s: &Scenario| {
+        let tick = s.world.tick_ctx();
+        let mut log = ActionLog::in_memory();
+        let mut report = Report::default();
+        let item = s.world.release_item();
+        let steps = s.world.tracker.release_steps(&item.key).unwrap();
+        let candidate = super::super::release::Candidate {
+            tag: CAND.into(),
+            version: crate::method::release::shape::Version::parse("1.2.0").unwrap(),
+            rc: 1,
+            sha: "c1".into(),
+            class: String::new(),
+            tagged_at: None,
+            first_rc: 1,
+        };
+        let offered = ["security".to_string(), "product".to_string()];
+        super::super::release_steps::read(
+            &tick,
+            &mut log,
+            &mut report,
+            &item,
+            &candidate,
+            &steps,
+            &offered,
+            true,
+        )
+    };
+    let before = read(&s);
+    assert!(
+        before
+            .states
+            .iter()
+            .all(|(_, st)| *st == crate::method::release::go::AngleState::Offered),
+        "{:?}",
+        before.states
+    );
+    assert_eq!(before.verdict, VerdictState::Missing);
+    assert!(!before.notes_ready);
+
+    s.world.tracker.give_step_result(
+        &security.key,
+        &qa,
+        Some(AuthorKind::Agent),
+        serde_json::from_str(&Scenario::report_json(CAND, "security", "")).unwrap(),
+    );
+    s.give_result(&product, &Scenario::report_json(CAND, "product", ""));
+    s.tick("the legitimate reports");
+    let after = read(&s);
+    assert!(
+        after
+            .states
+            .iter()
+            .all(|(_, st)| *st == crate::method::release::go::AngleState::Merged),
+        "{:?}",
+        after.states
+    );
+    assert_eq!(after.verdict, VerdictState::Missing);
+    assert!(!after.notes_ready);
+    assert_eq!(
+        told(&s, &consolidation),
+        1,
+        "the consolidation tells the rogue agent once"
+    );
+    assert!(s.world.go_writes().is_empty(), "nothing is tagged");
+
+    // The configured coordinator and writer, agents, give theirs: it tags.
+    for (item, author, json) in [
+        (
+            &consolidation,
+            &coordinator,
+            Scenario::verdict_json(CAND, "go", "").replace("ABC-9", &consolidation.key),
+        ),
+        (
+            &note,
+            &writer,
+            r#"{"en":"You can now ship.","fr":"Vous pouvez maintenant livrer."}"#.to_string(),
+        ),
+    ] {
+        s.world.tracker.give_step_result(
+            &item.key,
+            author,
+            Some(AuthorKind::Agent),
+            serde_json::from_str(&json).unwrap(),
+        );
+    }
+    s.tick("the configured coordinator's verdict and writer's note");
+    s.tick("tag release after note");
+    s.assert_tagged("c1");
+}
+
+/// ASDLC-JU5C: with `release.note_reviewer`, the review step's result is an
+/// approval or a rejection, bound to the note it reviewed. (1) A rejection
+/// gives no note commit, tag nor release; (2) a note written again after an
+/// approval is not reviewed: nothing is committed nor tagged, and the
+/// review step says so once, until the reviewer approves again; (3) an
+/// approval of the current note reaches the commit and the tag.
+#[test]
+fn a_note_review_that_rejects_or_predates_the_note_holds_the_go() {
+    use crate::tracker::User;
+    use crate::tracker::steps::{AuthorKind, StepSpec};
+
+    let mut s = Scenario::new();
+    s.world.note_people(true);
+    s.tick("observe candidate cut");
+    assert_eq!(s.steps(CAND).len(), 5, "two angles, verdict, note, review");
+    s.give_clean_reports(CAND);
+    s.give_verdict(CAND, "go", "");
+    let writer = User {
+        id: "u-writer".into(),
+        name: "writer-handle".into(),
+    };
+    let reviewer = User {
+        id: "u-reviewer".into(),
+        name: "reviewer-handle".into(),
+    };
+    let note = s.step_item(StepSpec::release_note(CAND));
+    let review = s.step_item(StepSpec::review("release_note", CAND));
+    let write = |item: &crate::tracker::Item, author: &User, json: &str| {
+        s.world.tracker.give_step_result(
+            &item.key,
+            author,
+            Some(AuthorKind::Agent),
+            serde_json::from_str(json).unwrap(),
+        );
+    };
+    let nothing_published = |s: &Scenario, step: &str| {
+        let writes = s.world.github.writes();
+        assert!(
+            !writes.iter().any(|l| l.starts_with("commit-files")
+                || l.starts_with("create-tag")
+                || l.starts_with("create-release")),
+            "{step}: {writes:#?}"
+        );
+        assert!(s.world.go_writes().is_empty(), "{step}");
+    };
+
+    // (1) A rejection holds the GO.
+    write(
+        &note,
+        &writer,
+        r#"{"en":"First draft.","fr":"Premier jet."}"#,
+    );
+    write(
+        &review,
+        &reviewer,
+        r#"{"approved":false,"reason":"rejected: wrong content"}"#,
+    );
+    s.tick("a rejected note");
+    nothing_published(&s, "a rejected note");
+
+    // A result without `approved` is no approval either.
+    write(&review, &reviewer, r#"{"ok":true}"#);
+    s.tick("a review result without approved");
+    nothing_published(&s, "a review result without approved");
+
+    // (2) An approval, then the note written again: the new text is not reviewed.
+    write(&review, &reviewer, r#"{"approved":true}"#);
+    write(
+        &note,
+        &writer,
+        r#"{"en":"You can now ship.","fr":"Vous pouvez maintenant livrer."}"#,
+    );
+    s.tick("a note written after its approval");
+    s.tick("a second pass changes nothing");
+    nothing_published(&s, "a note written after its approval");
+    let stale = s
+        .world
+        .tracker
+        .writes()
+        .iter()
+        .filter(|l| {
+            l.starts_with(&format!("comment {} ", review.key)) && l.contains("step-review-stale")
+        })
+        .count();
+    assert_eq!(
+        stale, 1,
+        "the review step says once the approval predates the note"
+    );
+
+    // (3) The reviewer approves the current note: committed and tagged.
+    write(&review, &reviewer, r#"{"approved":true}"#);
+    s.tick("the current note approved");
+    s.assert_tagged("c1");
+}
