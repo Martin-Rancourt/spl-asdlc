@@ -64,7 +64,7 @@ between events the object holds no request nor timer, hibernates, and bills no
 duration while the bridge stays connected. Its cost is one request per connection
 (one per repository and periodic interval) and the time it takes to handle each
 webhook, whatever the number of repositories. A plain HTTP read of `/events` is
-refused with `426`: a held HTTP request would bill duration for as long as it
+refused with `426`: a held HTTP request is billed as duration for as long as it
 waits, which exhausts the Workers Free plan's daily duration allowance with a few
 repositories.
 
