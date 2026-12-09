@@ -517,13 +517,47 @@ fn passes(config: &RunnerConfig) -> Vec<Vec<std::ffi::OsString>> {
         .collect()
 }
 
+/// Configurations whose webhook queue failed. Each is left to periodic
+/// polling for an hour, then tried once more: a relay over its plan quota or
+/// down is retried once an hour, never in a reconnection loop.
+#[derive(Default)]
+/// Each failed configuration maps to the moment its queue is tried again.
+struct QueueFailures(std::collections::HashMap<PathBuf, std::time::Instant>);
+
+impl QueueFailures {
+    const RETRY: std::time::Duration = std::time::Duration::from_secs(3600);
+
+    /// Whether `file` still waits out a failure; an expired one is forgotten.
+    fn skips(&mut self, file: &Path) -> bool {
+        match self.0.get(file) {
+            Some(until) if std::time::Instant::now() < *until => true,
+            Some(_) => {
+                self.0.remove(file);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Records a failure; true when it is new, so it is reported once.
+    fn insert(&mut self, file: PathBuf) -> bool {
+        let mut new = false;
+        self.0.entry(file).or_insert_with(|| {
+            new = true;
+            std::time::Instant::now() + Self::RETRY
+        });
+        new
+    }
+
+    #[cfg(test)]
+    fn contains(&self, file: &Path) -> bool {
+        self.0.contains_key(file)
+    }
+}
+
 /// Queue workers only produce coalesced wake flags. GitHub work stays on the
 /// supervisor thread; event bodies can never become command arguments.
-fn wait_for_hints(
-    config: &RunnerConfig,
-    exe: &Path,
-    failed: &mut std::collections::HashSet<PathBuf>,
-) {
+fn wait_for_hints(config: &RunnerConfig, exe: &Path, failed: &mut QueueFailures) {
     let duration = std::time::Duration::from_secs(config.interval_seconds);
     if config.queue_url.is_none() {
         std::thread::sleep(duration);
@@ -532,7 +566,7 @@ fn wait_for_hints(
     let mut targets = Vec::new();
     let mut groups: std::collections::BTreeMap<String, Vec<PathBuf>> = Default::default();
     for file in &config.files {
-        if failed.contains(file) {
+        if failed.skips(file) {
             continue;
         }
         match crate::config::Config::load(file) {
@@ -548,7 +582,7 @@ fn wait_for_hints(
             }
             Err(_) => {
                 eprintln!(
-                    "runner webhook queue: cannot load served configuration; periodic polling only"
+                    "runner webhook queue: cannot load served configuration; periodic polling for an hour"
                 );
                 failed.insert(file.clone());
             }
@@ -588,7 +622,7 @@ fn wait_for_hints(
 fn wait_on_targets(
     targets: Vec<(PathBuf, crate::config::Config)>,
     duration: std::time::Duration,
-    failed: &mut std::collections::HashSet<PathBuf>,
+    failed: &mut QueueFailures,
     pull: &(impl Fn(&crate::config::Config, std::time::Duration) -> Result<bool, String> + Sync),
     run: &mut impl FnMut(PathBuf),
 ) {
@@ -603,7 +637,7 @@ fn wait_on_targets(
         let mut pending = Vec::new();
         let mut workers = Vec::new();
         for (file, project) in targets {
-            if failed.contains(&file) {
+            if failed.skips(&file) {
                 continue;
             }
             let flag = Arc::new(AtomicBool::new(false));
@@ -611,9 +645,9 @@ fn wait_on_targets(
             let tx = tx.clone();
             workers.push(scope.spawn(move || {
                 while Instant::now() < deadline {
-                    let wait = deadline
-                        .saturating_duration_since(Instant::now())
-                        .min(Duration::from_secs(25));
+                    // One connection waits out the whole period: a hibernated
+                    // relay bills nothing while it is held open.
+                    let wait = deadline.saturating_duration_since(Instant::now());
                     match pull(&project, wait) {
                         Ok(true) => {
                             if !flag.swap(true, Ordering::SeqCst) {
@@ -638,7 +672,7 @@ fn wait_on_targets(
             match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok((file, Some(e))) => {
                     if failed.insert(file) {
-                        eprintln!("runner webhook queue: {e}; periodic polling only");
+                        eprintln!("runner webhook queue: {e}; periodic polling for an hour");
                     }
                 }
                 Ok((file, None)) => {
@@ -661,7 +695,7 @@ fn wait_on_targets(
         for (file, error) in rx.try_iter() {
             if let Some(e) = error {
                 if failed.insert(file) {
-                    eprintln!("runner webhook queue: {e}; periodic polling only");
+                    eprintln!("runner webhook queue: {e}; periodic polling for an hour");
                 }
             }
         }
@@ -684,7 +718,7 @@ fn run_passes(exe: &Path, config: &RunnerConfig) -> Result<(), String> {
 /// installed image.
 pub fn runner(file: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut failed = std::collections::HashSet::new();
+    let mut failed = QueueFailures::default();
     loop {
         let config = RunnerConfig::read(file)?;
         let result = Command::new(&exe)
@@ -739,7 +773,7 @@ mod tests {
         for dead in [false, true] {
             let started = Instant::now();
             let duration = Duration::from_millis(50);
-            let mut failed = Default::default();
+            let mut failed = QueueFailures::default();
             let calls = std::sync::atomic::AtomicUsize::new(0);
             let pull = |_: &crate::config::Config, _| {
                 calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -762,6 +796,17 @@ mod tests {
             assert_eq!(failed.contains(Path::new("a.toml")), dead);
             if dead {
                 assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+                // An hour later the queue is tried once more.
+                failed.0.insert("a.toml".into(), Instant::now());
+                wait_on_targets(
+                    vec![("a.toml".into(), crate::config::spec_example::config())],
+                    duration,
+                    &mut failed,
+                    &pull,
+                    &mut |_| panic!("no wake"),
+                );
+                assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+                assert!(failed.contains(Path::new("a.toml")));
             }
         }
     }

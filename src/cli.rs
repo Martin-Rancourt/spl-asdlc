@@ -1448,8 +1448,9 @@ fn watch(
             );
             let _ = out.flush();
         }
-        let remaining = schedule.remaining(started.elapsed());
-        let wait = remaining.min(Duration::from_secs(25));
+        // One connection waits out the whole period: a hibernated relay
+        // bills nothing while it is held open.
+        let wait = schedule.remaining(started.elapsed());
         if config.bridge.queue_url.is_some() {
             match crate::relay::pull(
                 &config.bridge,
@@ -1475,12 +1476,10 @@ fn watch(
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 Err(e) => {
+                    // At most one attempt per period: a relay over its plan
+                    // quota or down is never hammered with reconnections.
                     let _ = writeln!(err, "webhook queue: {e}; periodic polling continues");
-                    std::thread::sleep(
-                        schedule
-                            .remaining(started.elapsed())
-                            .min(Duration::from_secs(5)),
-                    );
+                    std::thread::sleep(schedule.remaining(started.elapsed()));
                 }
             }
         } else {

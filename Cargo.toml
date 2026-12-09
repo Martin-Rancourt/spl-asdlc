@@ -35,6 +35,9 @@ sha2 = "0.10"
 thiserror = "2.0"
 time = { version = "0.3", features = ["parsing", "formatting", "macros"] }
 toml = "1.1"
+# The webhook relay's queue connection (src/relay.rs): a WebSocket its
+# Durable Object hibernates on, so waiting for a hint bills no duration.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 ureq = { version = "3.4", default-features = false, features = ["rustls", "gzip"] }
 
 # The tick's lock (`flock`, src/lock.rs); already in the tree through the
