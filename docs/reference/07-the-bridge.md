@@ -89,22 +89,26 @@ Notices are in English, as everything the bridge writes, with no message catalog
 ## Optional relay and continuous host
 
 `spl-asdlc watch --file <config>` hosts one repository: a startup tick, periodic
-polling at `bridge.poll_minutes`, and an optional outgoing long poll. Existing
+polling at `bridge.poll_minutes`, and an optional outgoing WebSocket to a relay. Existing
 single-pass ticks and embedded hosts keep their current behavior.
 
 The reference relay runs on Cloudflare Workers, with one SQLite-backed Durable
 Object per allowlisted repository. It verifies GitHub's raw-body HMAC-SHA256
 signature, discards the payload and coalesces pending deliveries into a durable
 `repository` + `kind` hint. The bridge authenticates with an independent bearer
-token over HTTPS and pulls `/events?repository=<owner/repo>&wait=25`; the response
-is a JSON array (zero or one hint), consumed on read. A pending request returns
-immediately on enqueue, otherwise after at most 25 seconds. `/health` checks
-storage without consuming hints. Setup: `docs/setup/webhook-relay.md`.
+token over HTTPS and opens a WebSocket to `/events?repository=<owner/repo>`, held
+until its next periodic deadline; each message is a JSON array (one hint),
+consumed on delivery: a hint pending at connection, or one enqueued while the
+bridge is connected. The object accepts it with the Hibernation API, so a held
+connection bills no Durable Object duration; a plain HTTP read is refused (`426`).
+An object that cannot run (a plan quota, an outage) answers `503`. `/health`
+checks storage without consuming hints. Setup: `docs/setup/webhook-relay.md`.
 
 Only a hint matching the configured repository wakes a full tick; no event data
 is passed into a tick. Periodic deadlines are independent of wakes, so dropped,
-forged, duplicate or consumed-before-crash hints affect latency only. Errors back
-off and do not stop polling. Each request has a bounded timeout, redirects are
+forged, duplicate or consumed-before-crash hints affect latency only. Errors leave the
+queue aside (one new attempt per interval, or per hour for the runner) and do not
+stop polling. Each request has a bounded timeout, redirects are
 refused, secrets are environment references and errors never print response
 bodies or credentials. A host that embeds the crate opts in by integrating the
 same `relay::pull` and `relay::Schedule`; its existing scheduler is unchanged.
