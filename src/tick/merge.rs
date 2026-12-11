@@ -734,7 +734,9 @@ fn one(
     if business_rules::needs_registry(&ticket.description, files.as_deref()) {
         let registry = business_rules::read_registry(t.github, &t.repo, &pr.head_sha);
         let gate = business_rules::evaluate(&ticket.description, &registry, files.as_deref());
-        if !gate.ok() {
+        if gate.unreadable.is_some() {
+            // Nobody has anything to fix: the next tick reads the registry
+            // again, and the PR stays in the flow.
             t.wait(report, &pr, "the business-rule guard refuses it");
             say_once(
                 t,
@@ -755,6 +757,23 @@ fn one(
                 &pr,
                 &ticket.key,
                 Some(&business_rules::refusal(&gate, &ticket.key)),
+            );
+            return None;
+        }
+        if !gate.ok() {
+            // A rule file to add or an id to fix is the implementer's: the
+            // PR returns to draft and the ticket to In Progress, as for an
+            // unchecked box, so that it never waits In Review unseen
+            // (ASDLC-PPSS).
+            hand_back(
+                t,
+                log,
+                report,
+                &pr,
+                &ticket,
+                status,
+                open,
+                ReturnReason::BusinessRules(business_rules::refusal(&gate, &ticket.key)),
             );
             return None;
         }
@@ -791,7 +810,7 @@ fn one(
                 &object,
                 "update branch",
                 json!({"head": pr.head_sha, "base": pr.base_ref}),
-                &super::backoff::Gate::pr("update branch", &pr),
+                &super::backoff::Gate::pr("update branch", &pr).of_ticket(&ticket.key),
                 &pr,
                 || t.github.update_branch(&t.repo, pr.number, &pr.head_sha),
             );
@@ -1331,7 +1350,7 @@ pub fn merge(
             return false;
         }
     }
-    let gate = super::backoff::Gate::pr("merge", pr);
+    let gate = super::backoff::Gate::pr("merge", pr).of_ticket(&c.ticket.key);
     let merged = super::backoff::act(t, log, report, &object, &action, inputs, &gate, pr, || {
         match t
             .github
@@ -2868,7 +2887,7 @@ fn refresh_or_return(
         &object,
         "refresh failed CI",
         json!({"head": pr.head_sha, "base": base}),
-        &super::backoff::Gate::pr("update branch", pr),
+        &super::backoff::Gate::pr("update branch", pr).of_ticket(&ticket.key),
         pr,
         || t.github.update_branch(&t.repo, pr.number, &pr.head_sha),
     )
@@ -2927,7 +2946,23 @@ enum ReturnReason {
     Conflict,
     Checks,
     RefreshLimit,
+    /// Ticket boxes left unchecked.
     Contract(String),
+    /// The business-rule guard's refusal: a rule file to add or a cited id
+    /// to fix (ASDLC-PPSS).
+    BusinessRules(String),
+}
+
+impl ReturnReason {
+    /// A return the ticket's own work explains: the ticket goes back In
+    /// Progress whatever its other PRs, and the text says what is missing.
+    fn ticket_work(&self) -> Option<(&str, &'static str)> {
+        match self {
+            ReturnReason::Contract(why) => Some((why, "unchecked ticket boxes")),
+            ReturnReason::BusinessRules(why) => Some((why, "business-rule refusal")),
+            _ => None,
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2941,8 +2976,8 @@ fn hand_back(
     open: &OpenPrs,
     reason: ReturnReason,
 ) {
-    let why = if let ReturnReason::Contract(missing) = &reason {
-        missing.clone()
+    let why = if let Some((missing, _)) = reason.ticket_work() {
+        missing.to_string()
     } else if matches!(reason, ReturnReason::Conflict) {
         let files = match t.github.conflict_files(&t.repo, pr) {
             Ok(f) if !f.is_empty() => f,
@@ -3023,16 +3058,18 @@ fn hand_back(
     {
         return;
     }
-    if matches!(reason, ReturnReason::Contract(_)) && status != Some(Status::InProgress) {
-        if !set_state(
-            t,
-            log,
-            report,
-            &ticket.key,
-            ticket,
-            Status::InProgress,
-            json!({"pr": pr.url, "reason": "unchecked ticket boxes"}),
-        ) {
+    if let Some((_, label)) = reason.ticket_work() {
+        if status != Some(Status::InProgress)
+            && !set_state(
+                t,
+                log,
+                report,
+                &ticket.key,
+                ticket,
+                Status::InProgress,
+                json!({"pr": pr.url, "reason": label}),
+            )
+        {
             return;
         }
     } else {
