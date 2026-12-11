@@ -664,20 +664,24 @@ jobs:
           esac
           # A minor line `v<X.Y>` ($1), or every release when $1 is empty: the
           # newest published release `v<X.Y.Z>` of it (no draft, no prerelease),
-          # ranked by version, never by date, that carries both this runner's
-          # archive and SHA256SUMS. A newer release published while its binaries
-          # are still being attached does not carry them yet: it is skipped, with
-          # a notice naming it (ASDLC-789V). Sets `tag`. The same function in
-          # every workflow that installs the binary (tests/workflows/binary.rs).
+          # ranked by version, never by date, that the method's App published and
+          # that carries both this runner's archive and SHA256SUMS. A newer release
+          # published while its binaries are still being attached does not carry
+          # them yet: it is skipped, with a notice naming it (ASDLC-789V). A release
+          # anyone else published is passed over, with a notice, and never holds
+          # the App's back (ASDLC-9CS7): the App is named like the method's
+          # repository, its login that name and `[bot]`, as for `spl-asdlc update`. Sets `tag`. The same function in every
+          # workflow that installs the binary (tests/workflows/binary.rs).
           resolve_release() {
-            local line="$1" prefix listed rows release state skipped=''
+            local line="$1" prefix listed rows release state by skipped='' publisher
+            publisher="$(printf '%s' "${SPL_REPOSITORY##*/}" | tr '[:upper:]' '[:lower:]')[bot]"
             prefix="${line:+$line.}"
             prefix="${prefix:-v}"
             listed="$(mktemp)"
             if ! gh api --paginate "repos/$SPL_REPOSITORY/releases?per_page=100" > "$listed"; then
               refuse "Could not list the releases of $SPL_REPOSITORY. Check that the token reads them: gh api repos/$SPL_REPOSITORY/releases"
             fi
-            if ! rows="$(jq -nr --arg prefix "$prefix" --arg target "$target" '
+            if ! rows="$(jq -nr --arg prefix "$prefix" --arg target "$target" --arg publisher "$publisher" '
                 [inputs[]
                   | select((.draft | not) and (.prerelease | not))
                   | select(.tag_name | startswith($prefix) and test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))]
@@ -685,14 +689,20 @@ jobs:
                 | reverse | .[]
                 | .tag_name as $tag
                 | [.assets[]? | select((.state // "uploaded") == "uploaded") | .name] as $names
-                | if ($names | any(. == "spl-asdlc-\($tag)-\($target).tar.gz")) and ($names | any(. == "SHA256SUMS"))
+                | (.author.login // "") as $by
+                | if ($by | ascii_downcase) != $publisher then "\($tag) foreign \(if $by == "" then "nobody" else $by end)"
+                  elif ($names | any(. == "spl-asdlc-\($tag)-\($target).tar.gz")) and ($names | any(. == "SHA256SUMS"))
                   then "\($tag) ready" else "\($tag) missing" end' "$listed")"; then
               refuse "The releases of $SPL_REPOSITORY could not be read as JSON."
             fi
             rm -f "$listed"
             tag=''
-            while read -r release state; do
+            while read -r release state by; do
               if [ -z "$release" ]; then
+                continue
+              fi
+              if [ "$state" = foreign ]; then
+                echo "::notice title=spl-asdlc release::Passed over $release: published by $by, not $publisher; only a release the method's App published is installed (ASDLC-9CS7)."
                 continue
               fi
               if [ "$state" = ready ]; then
@@ -706,8 +716,40 @@ jobs:
               refuse "No published release${line:+ of the line $line} of $SPL_REPOSITORY carries its spl-asdlc-<version>-$target.tar.gz and SHA256SUMS yet:$skipped."
             fi
             if [ -z "$tag" ]; then
-              refuse "$SPL_REPOSITORY has no published release${line:+ of the line $line}."
+              refuse "$SPL_REPOSITORY has no published release${line:+ of the line $line} by $publisher."
             fi
+          }
+          # The release $1, whose archive $2 matched its SHA256SUMS line: published
+          # by the method's App, and the archive attested by the method's binaries
+          # workflow run at that release's tag on a GitHub-hosted runner, as
+          # `spl-asdlc update` requires of a release it installs (ASDLC-9FEC,
+          # ASDLC-9CS7). gh checks the attestation's signature too. The staging
+          # channel is neither: it is the method's sandbox, its archive checked
+          # against its SHA256SUMS only. The same function in every workflow that
+          # installs the binary (tests/workflows/binary.rs).
+          provenance() {
+            local release="$1" archive="$2" publisher by errors
+            publisher="$(printf '%s' "${SPL_REPOSITORY##*/}" | tr '[:upper:]' '[:lower:]')[bot]"
+            if [ "$release" = staging ]; then
+              echo "::warning title=spl-asdlc release::staging is the method's sandbox channel: its archive is checked against its SHA256SUMS only, not its publisher nor its build provenance."
+              return 0
+            fi
+            if ! by="$(gh api "repos/$SPL_REPOSITORY/releases/tags/$release" --jq '.author.login // ""')"; then
+              refuse "Could not read who published the release $release of $SPL_REPOSITORY: nothing unverified runs."
+            fi
+            if [ "$(printf '%s' "$by" | tr '[:upper:]' '[:lower:]')" != "$publisher" ]; then
+              refuse "The release $release of $SPL_REPOSITORY was published by ${by:-nobody}, not $publisher: only a release the method's App published runs (ASDLC-9CS7)."
+            fi
+            errors="$archive.attestation"
+            if ! gh attestation verify "$archive" --repo "$SPL_REPOSITORY" \
+                --signer-workflow "$SPL_REPOSITORY/.github/workflows/binaries.yml" \
+                --source-ref "refs/tags/$release" --deny-self-hosted-runners > /dev/null 2> "$errors"; then
+              if grep -qE 'unknown (command|flag)' "$errors"; then
+                refuse "This runner's gh cannot check a build provenance attestation (gh attestation verify, gh 2.49 or later): nothing unverified runs. Update gh on the runner."
+              fi
+              refuse "$(basename "$archive") of $release has no build provenance attestation of $SPL_REPOSITORY/.github/workflows/binaries.yml run at refs/tags/$release on a GitHub-hosted runner: nothing unverified runs. A release published before v1.20.0 has none: name v1.20 or later. gh: $(tr '\n' ' ' < "$errors" | cut -c1-300)"
+            fi
+            rm -f "$errors"
           }
           # A minor line is its newest published release that carries the
           # binary, a release tag is itself, anything else (a branch, a
@@ -735,6 +777,7 @@ jobs:
           if ! (cd "$dir" && sum expected > /dev/null); then
             refuse "$name.tar.gz does not match its SHA256SUMS line: nothing unverified runs."
           fi
+          provenance "$tag" "$dir/$name.tar.gz"
           tar -xzf "$dir/$name.tar.gz" -C "$dir"
           bin="$dir/$name/spl-asdlc"
           if ! [ -x "$bin" ]; then
