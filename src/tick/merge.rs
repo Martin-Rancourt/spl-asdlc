@@ -670,6 +670,14 @@ fn one(
         return None;
     }
     if ci != CheckState::Green {
+        // A ready head with no real verification and nothing running: the
+        // event that marked the PR ready ran nothing (ASDLC-GSTY). The
+        // bridge sends it again, once per head.
+        if let Some(why) = super::ci_rerun::lost(&pr, &required.contexts, &ci, t.now) {
+            let reason = super::ci_rerun::rerun(t, log, report, &pr, &why);
+            t.wait(report, &pr, reason);
+            return None;
+        }
         let head = texts::short(&pr.head_sha);
         let missing = checks::missing_required(&pr.checks, &required.contexts);
         let why = match ci {
@@ -3191,7 +3199,7 @@ pub fn say_once_on_item(
 }
 
 /// Whether one of the bridge's own comments on the PR carries the marker.
-fn pr_said(t: &Tick, number: u64, marker: &str) -> Result<bool, String> {
+pub(super) fn pr_said(t: &Tick, number: u64, marker: &str) -> Result<bool, String> {
     let comments = t
         .github
         .issue_comments(&t.repo, number)
