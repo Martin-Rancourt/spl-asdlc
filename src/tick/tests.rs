@@ -4210,61 +4210,97 @@ fn a_pr_citing_a_rule_with_no_file_in_the_registry_is_held_and_told_so() {
     assert!(said.contains("`.spl-asdlc/business-rules/`"), "{said}");
 }
 
+/// The PR as it stands now, marked ready again by its implementer.
+fn marked_ready(w: &World, number: u64) {
+    let mut pr = w.open_pr(number).unwrap();
+    pr.draft = false;
+    w.open(pr);
+}
+
+/// A business-rule refusal is the implementer's to fix (ASDLC-PPSS): the PR
+/// returns to draft and the ticket to In Progress, as for an unchecked box,
+/// with the refusal said once on the ticket and on the PR. A failed comment
+/// keeps the PR ready until both are said; the fixed PR, marked ready
+/// again, merges.
 #[test]
-fn business_rule_notices_follow_changes_without_duplicates_and_retry_failures() {
+fn a_business_rule_refusal_returns_the_pr_to_draft_and_the_ticket_in_progress() {
     use crate::tracker::Tracker;
     let mut w = World::new();
     citing(&mut w, "BR-ACME-002", &["BR-ACME-001"]);
-    let mut pr = w.github.state.borrow().open_pulls[&repo()]
-        .as_ref()
-        .unwrap()[0]
-        .clone();
-    pr.threads = vec![ReviewThread {
-        resolved: false,
-        outdated: false,
-        path: None,
-    }];
-    w.open(pr);
     w.tracker.fail_writes_starting_with("comment ABC-7");
     let (report, _) = w.tick(false);
     assert!(!report.ok());
     assert!(!merged(&w));
+    assert!(!w.open_pr(7).unwrap().draft, "not hidden before it is said");
     w.tracker.clear_failing_writes();
     w.tick(false);
-    w.tick(false);
+    assert!(w.open_pr(7).unwrap().draft, "{:?}", w.github_writes());
+    assert_eq!(
+        w.tracker.item("ABC-7").state.status,
+        Some(Status::InProgress)
+    );
     let comments = w.tracker.comments("ABC-7").unwrap();
-    assert_eq!(comments.len(), 1);
-    assert!(comments[0].body.contains("BR-ACME-002"));
-    assert!(comments[0].body.contains("/pull/7"));
-    let description = COMPLETE
-        .replace("- [ ] it is fast", "- [x] it is fast")
-        .replace("No new rule.", "- BR-ACME-003 applies.");
-    w.tracker.update_description("ABC-7", &description).unwrap();
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    let said = &comments[0].body;
+    assert!(
+        said.contains("returns to its implementer as a draft"),
+        "{said}"
+    );
+    assert!(said.contains("`BR-ACME-002`"), "{said}");
+    assert!(said.contains("`.spl-asdlc/business-rules/`"), "{said}");
+    assert!(pr_said(&w, 7, "`BR-ACME-002`"));
+    // A draft is out of the flow: nothing more is said.
     w.tick(false);
-    assert_eq!(w.tracker.comments("ABC-7").unwrap().len(), 2);
+    assert_eq!(w.tracker.comments("ABC-7").unwrap().len(), 1);
+    // The rule file added, the PR marked ready: it merges.
     w.github.state.borrow_mut().files.insert(
         (
             repo(),
             "head-7".into(),
-            ".spl-asdlc/business-rules/BR-ACME-003.md".into(),
+            ".spl-asdlc/business-rules/BR-ACME-002.md".into(),
         ),
-        Ok("# BR-ACME-003 — A rule.\n".into()),
+        Ok("# BR-ACME-002 — A rule.\n".into()),
+    );
+    marked_ready(&w, 7);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(merged(&w), "{:?}", w.github_writes());
+}
+
+/// An unreadable registry is nobody's to fix: the PR stays ready and waits,
+/// and the ticket is told once, then told it cleared.
+#[test]
+fn an_unreadable_registry_keeps_the_pr_ready_and_says_so_on_the_ticket() {
+    use crate::tracker::Tracker;
+    let mut w = World::new();
+    citing(&mut w, "BR-ACME-001", &["BR-ACME-001"]);
+    w.github.state.borrow_mut().dirs.insert(
+        (repo(), "head-7".into(), ".spl-asdlc/business-rules".into()),
+        Err(crate::github::ReadError::unreadable(
+            "listing",
+            "bad gateway",
+        )),
     );
     w.tick(false);
-    let comments = w.tracker.comments("ABC-7").unwrap();
-    assert_eq!(comments.len(), 3);
-    assert!(comments[2].body.contains("cleared"));
-    let description = description.replace("BR-ACME-003", "BR-ACME-002");
-    w.tracker.update_description("ABC-7", &description).unwrap();
     w.tick(false);
+    assert!(!merged(&w));
+    assert!(!w.open_pr(7).unwrap().draft);
+    let comments = w.tracker.comments("ABC-7").unwrap();
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert!(comments[0].body.contains("Business-rule merge block"));
+    w.github.state.borrow_mut().dirs.remove(&(
+        repo(),
+        "head-7".into(),
+        ".spl-asdlc/business-rules".into(),
+    ));
     w.tick(false);
     let comments = w.tracker.comments("ABC-7").unwrap();
-    assert_eq!(comments.len(), 4);
-    assert!(comments[3].body.contains("BR-ACME-002"));
+    assert!(comments[1].body.contains("cleared"), "{comments:?}");
+    assert!(merged(&w));
 }
 
 #[test]
-fn business_rule_notices_are_independent_for_prs_on_the_same_ticket() {
+fn business_rule_refusals_are_independent_for_prs_on_the_same_ticket() {
     use crate::tracker::Tracker;
     let mut w = World::new();
     citing(&mut w, "BR-ACME-002", &["BR-ACME-001"]);
@@ -4279,13 +4315,18 @@ fn business_rule_notices_are_independent_for_prs_on_the_same_ticket() {
     w.tick(false);
     w.tick(false);
     let comments = w.tracker.comments("ABC-7").unwrap();
-    let notices: Vec<_> = comments
+    let returns: Vec<_> = comments
         .iter()
-        .filter(|c| c.body.contains("business-rule-notice"))
+        .filter(|c| c.body.contains("returns to its implementer"))
         .collect();
-    assert_eq!(notices.len(), 2, "{comments:?}");
-    assert!(notices.iter().any(|c| c.body.contains("/pull/7")));
-    assert!(notices.iter().any(|c| c.body.contains("/pull/8")));
+    assert_eq!(returns.len(), 2, "{comments:?}");
+    assert!(returns.iter().any(|c| {
+        c.body
+            .contains("pr=https://github.com/example-org/acme/pull/7")
+            || c.body.contains("PR #7")
+    }));
+    assert!(returns.iter().any(|c| c.body.contains("PR #8")));
+    assert!(w.open_pr(7).unwrap().draft && w.open_pr(8).unwrap().draft);
     assert!(!merged(&w));
 }
 
@@ -4309,6 +4350,8 @@ fn a_rule_stated_by_the_ticket_merges_once_its_pr_adds_the_rule_file() {
     );
     w.tick(false);
     assert!(!merged(&w), "the PR adds no rule file");
+    assert!(w.open_pr(7).unwrap().draft, "returned to its implementer");
+    marked_ready(&w, 7);
     w.github.state.borrow_mut().pull_files.insert(
         (repo(), 7),
         Ok(vec![
@@ -5625,6 +5668,79 @@ fn merge_attempts(w: &World) -> usize {
 
 const NO_WORKFLOWS: &str = "HTTP 405: refusing to allow a GitHub App to create or update workflow \
                             `.github/workflows/ci.yml` without `workflows` permission";
+
+/// A merge GitHub refuses for good waits for a person, not the implementer
+/// (ASDLC-PPSS): the ticket stays In Review and the PR ready, and the
+/// ticket asks a decision request, once per head and answer; the merge that
+/// succeeds later withdraws it.
+#[test]
+fn a_merge_refused_for_good_asks_a_decision_on_the_ticket_withdrawn_at_the_merge() {
+    let mut w = World::new();
+    w.tracker.decisions = true;
+    no_review(&mut w);
+    ready_pr(&w);
+    w.github
+        .fail_writes_starting_with("merge example-org/acme#7", Some(405), NO_WORKFLOWS);
+    w.tick(false);
+    let asked = |w: &World| {
+        w.tracker
+            .decisions_of("ABC-7")
+            .into_iter()
+            .filter(|d| {
+                d.question
+                    .contains("spl-asdlc:refused-ask pr=7 action=merge ")
+            })
+            .collect::<Vec<_>>()
+    };
+    let open = asked(&w);
+    assert_eq!(open.len(), 1, "{:?}", w.tracker.decisions_of("ABC-7"));
+    assert!(open[0].is_open());
+    assert!(
+        open[0].question.contains("Workflows permission"),
+        "{}",
+        open[0].question
+    );
+    assert_eq!(w.tracker.item("ABC-7").state.status, Some(Status::InReview));
+    assert!(!w.open_pr(7).unwrap().draft);
+    // Refused again with the same answer: not asked twice.
+    w.later(3600);
+    w.tick(false);
+    assert_eq!(merge_attempts(&w), 2);
+    assert_eq!(asked(&w).len(), 1);
+    // The permission is granted: the merge withdraws the request.
+    w.github.state.borrow_mut().failing_writes.clear();
+    w.later(2 * 3600);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(merged(&w));
+    let all = asked(&w);
+    assert_eq!(all.len(), 1);
+    assert!(all[0].withdrawn, "{all:?}");
+}
+
+/// On a tracker without decision requests, the same refusal is said on the
+/// ticket, once.
+#[test]
+fn a_merge_refused_for_good_is_said_on_the_ticket_without_decision_requests() {
+    use crate::tracker::Tracker;
+    let mut w = World::new();
+    no_review(&mut w);
+    ready_pr(&w);
+    w.github
+        .fail_writes_starting_with("merge example-org/acme#7", Some(405), NO_WORKFLOWS);
+    w.tick(false);
+    w.later(3600);
+    w.tick(false);
+    let said: Vec<_> = w
+        .tracker
+        .comments("ABC-7")
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.body.contains("GitHub refused the merge of PR #7"))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].body.contains("a person with access"));
+}
 
 /// A merge GitHub refuses for good (a 405 for a missing permission) is not
 /// tried again at every tick (ASDLC-7FV4): after a refusal it waits an hour,
