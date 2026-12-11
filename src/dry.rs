@@ -180,6 +180,10 @@ impl GitHub for DryGitHub<'_> {
         self.intents.push(format!("github {repo}: draft #{number}"));
         Ok(())
     }
+    fn ready_pull(&self, repo: &RepoSlug, number: u64) -> Write<()> {
+        self.intents.push(format!("github {repo}: ready #{number}"));
+        Ok(())
+    }
     fn conflict_files(&self, repo: &RepoSlug, pr: &github::PullRequest) -> Read<Vec<String>> {
         self.inner.conflict_files(repo, pr)
     }

@@ -1069,6 +1069,96 @@ fn a_ready_pr_whose_required_check_is_the_draft_runs_skipped_one_waits_then_merg
 }
 
 #[test]
+fn a_ready_pr_whose_checks_never_ran_is_marked_ready_again_once_then_reported() {
+    // ASDLC-GSTY: a push in draft and the PR marked ready right after gave a
+    // single run with the draft's payload, every job skipped, and the event
+    // that marked the PR ready ran nothing. Once the head has been quiet,
+    // the bridge returns the PR to draft and marks it ready, once per head.
+    let mut w = World::new();
+    no_review(&mut w);
+    let mut pr = ready_pr(&w);
+    pr.checks = vec![
+        pr_run("guards", "SKIPPED", "2026-10-15T10:00:00Z"),
+        pr_run("required-check", "SKIPPED", "2026-10-15T10:00:00Z"),
+    ];
+    pr.updated_at = crate::github::Timestamp::parse("2026-10-15T10:00:00Z");
+    w.open(pr.clone());
+    // Two minutes later: the checks may still come.
+    w.now
+        .set(crate::github::Timestamp::parse("2026-10-15T10:02:00Z").unwrap());
+    w.tick(false);
+    assert!(
+        !w.github_writes()
+            .iter()
+            .any(|l| l.starts_with("ready-pull")),
+        "{:?}",
+        w.github_writes()
+    );
+    // An hour later, still nothing ran: draft, then ready, and one comment.
+    w.now
+        .set(crate::github::Timestamp::parse("2026-10-15T11:00:00Z").unwrap());
+    let (report, _) = w.tick(false);
+    let writes = w.github_writes();
+    let draft = writes
+        .iter()
+        .position(|l| l == "draft-pull example-org/acme#7")
+        .expect("returned to draft");
+    let ready = writes
+        .iter()
+        .position(|l| l == "ready-pull example-org/acme#7")
+        .expect("marked ready");
+    assert!(draft < ready, "{writes:?}");
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|l| l.starts_with("comment example-org/acme#7 At head-7"))
+            .count(),
+        1,
+        "{writes:?}"
+    );
+    assert_eq!(
+        report.waiting_lines(),
+        vec![
+            "waiting: pr#7 the required check `required-check` was skipped at head-7: the bridge ran its checks again"
+        ]
+    );
+    assert!(!merged(&w), "{writes:?}");
+    // Still nothing ran: no second round trip, one report for a person.
+    w.open(pr.clone());
+    w.now
+        .set(crate::github::Timestamp::parse("2026-10-15T12:00:00Z").unwrap());
+    w.tick(false);
+    w.tick(false);
+    let writes = w.github_writes();
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|l| l.starts_with("ready-pull"))
+            .count(),
+        1,
+        "{writes:?}"
+    );
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|l| l
+                .starts_with("comment example-org/acme#7 The bridge ran this PR's checks again"))
+            .count(),
+        1,
+        "{writes:?}"
+    );
+    // The ready run succeeds: the PR merges as any green PR.
+    pr.checks
+        .push(pr_run("required-check", "SUCCESS", "2026-10-15T12:05:00Z"));
+    pr.checks
+        .push(pr_run("guards", "SUCCESS", "2026-10-15T12:05:00Z"));
+    w.open(pr);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(merged(&w), "{:?}", w.github_writes());
+}
+
+#[test]
 fn an_incomplete_contract_is_said_once_on_the_pr() {
     let w = World::new();
     let pr = green(pull_request(7));

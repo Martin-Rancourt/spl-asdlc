@@ -283,7 +283,7 @@ jobs:
           HEAD_SHA: ${{ inputs.head-sha }}
           PAGE: ${{ inputs.process-page }}
           # The git blob id of docs/agents/process.md at this commit.
-          PINNED_BLOB: 92d3f3a5fa8ff94d5146405e7088c290cf36fdd0
+          PINNED_BLOB: 327f857495ca6b1a06cb754ec060fe2e3669a508
         shell: bash
         run: |
           set -euo pipefail

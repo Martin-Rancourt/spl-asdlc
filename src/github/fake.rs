@@ -770,6 +770,15 @@ impl GitHub for FakeGitHub {
         }
         Ok(())
     }
+    fn ready_pull(&self, repo: &RepoSlug, number: u64) -> Write<()> {
+        self.record(format!("ready-pull {repo}#{number}"))?;
+        if let Some(Ok(prs)) = self.state.borrow_mut().open_pulls.get_mut(repo) {
+            if let Some(pr) = prs.iter_mut().find(|p| p.number == number) {
+                pr.draft = false;
+            }
+        }
+        Ok(())
+    }
     fn conflict_files(&self, repo: &RepoSlug, pr: &PullRequest) -> Read<Vec<String>> {
         self.state
             .borrow()

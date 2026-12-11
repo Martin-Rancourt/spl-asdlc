@@ -164,6 +164,9 @@ pub trait GitHub {
     /// Merge the base into the head (REST `update-branch`), pinned to the head.
     /// Return an open PR to draft after an implementation failure.
     fn draft_pull(&self, repo: &RepoSlug, number: u64) -> Write<()>;
+    /// Mark a draft PR ready for review: GitHub sends a new
+    /// `ready_for_review` event, which runs the PR's workflows again.
+    fn ready_pull(&self, repo: &RepoSlug, number: u64) -> Write<()>;
     /// Exact unmerged paths from a read-only merge preview.
     fn conflict_files(&self, repo: &RepoSlug, pr: &PullRequest) -> Read<Vec<String>>;
     fn update_branch(&self, repo: &RepoSlug, number: u64, head_sha: &str) -> Write<()>;

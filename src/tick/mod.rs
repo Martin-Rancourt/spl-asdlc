@@ -12,6 +12,7 @@
 
 pub mod auto_candidate;
 pub mod backoff;
+pub mod ci_rerun;
 pub mod closure;
 pub mod contract_check;
 pub mod contract_decision;
