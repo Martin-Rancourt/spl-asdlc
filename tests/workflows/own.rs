@@ -40,14 +40,14 @@ fn own(name: &str) -> Yaml {
     workflow(&format!(".github/workflows/{name}"))
 }
 
-/// A method unit at the pinned line, `<owner>/spl-asdlc/<path>@v<X.Y>`, or
+/// A method unit at an exact release, `<owner>/spl-asdlc/<path>@v<X.Y.Z>`, or
 /// one of this repository's own units of this commit, `./<path>` ->
 /// `<path>`, refusing any other reference (BR-ASDLC-023). A pinned unit is
 /// checked against this commit's copy, which carries the same inputs or
 /// more.
 fn local(uses: &str, what: &str) -> String {
     let pinned = Regex::new(
-        r"^[A-Za-z0-9-]+/spl-asdlc/(\.github/workflows/asdlc-[a-z-]+\.yml|actions/[a-z-]+)@v[0-9]+\.[0-9]+$",
+        r"^[A-Za-z0-9-]+/spl-asdlc/(\.github/workflows/asdlc-[a-z-]+\.yml|actions/[a-z-]+)@v[0-9]+\.[0-9]+\.[0-9]+$",
     )
     .unwrap();
     let own = Regex::new(r"^\./(\.github/workflows/[a-z-]+\.yml)$").unwrap();
@@ -55,7 +55,7 @@ fn local(uses: &str, what: &str) -> String {
         (Some(caps), _) => caps[1].to_string(),
         (None, Some(caps)) if !caps[1].contains("/asdlc-") => caps[1].to_string(),
         _ => panic!(
-            "{what}: `{uses}` is neither a method unit at a pinned line (<owner>/spl-asdlc/<path>@v<X.Y>) nor one of this repository's own workflows (./<path>)"
+            "{what}: `{uses}` is neither a method unit at an exact release (<owner>/spl-asdlc/<path>@v<X.Y.Z>) nor one of this repository's own workflows (./<path>)"
         ),
     };
     assert!(root().join(&path).exists(), "{what}: {path} does not exist");
@@ -145,7 +145,7 @@ fn this_repository_runs_the_method_at_one_pinned_line() {
     assert!(root().join(".spl-asdlc/process.md").is_file());
     let calls = method_calls();
     assert!(!calls.is_empty());
-    let line = Regex::new(r"@(v[0-9]+\.[0-9]+)$").unwrap();
+    let line = Regex::new(r"@(v[0-9]+\.[0-9]+\.[0-9]+)$").unwrap();
     let lines: BTreeSet<String> = calls
         .iter()
         .map(|(f, uses)| {
@@ -398,7 +398,7 @@ fn the_title_check_allows_the_changelog_types() {
 // ---- the releases of spl-asdlc itself ----
 
 #[test]
-fn the_publication_builds_the_binaries_of_the_published_release_then_moves_its_minor_tag() {
+fn the_publication_builds_the_binaries_of_the_published_release_without_moving_alias_tags() {
     let publish = own("release-publish.yml");
     assert_eq!(
         keys(&publish["on"]),
@@ -412,7 +412,6 @@ fn the_publication_builds_the_binaries_of_the_published_release_then_moves_its_m
             .collect::<BTreeSet<_>>(),
         BTreeSet::from([
             "binaries".to_string(),
-            "minor-tag".to_string(),
             "crates-io".to_string(),
             "verify".to_string(),
             "close".to_string()
@@ -453,24 +452,6 @@ fn the_publication_builds_the_binaries_of_the_published_release_then_moves_its_m
         Some("steps.version.outputs.publish == 'true'")
     );
     assert!(crate::harness::run_body(&publish_step).contains("cargo publish --locked"));
-    // The minor tag moves once the binaries are attached, with the
-    // workflow's own token and the one write it needs.
-    let tag = &publish["jobs"]["minor-tag"];
-    assert_eq!(needs(tag), BTreeSet::from(["binaries".to_string()]));
-    assert_eq!(
-        keys(&tag["permissions"]),
-        BTreeSet::from(["contents".to_string()])
-    );
-    assert_eq!(tag["permissions"]["contents"].as_str(), Some("write"));
-    assert_eq!(
-        tag["env"]["TAG"].as_str(),
-        Some("${{ github.event.release.tag_name || inputs.release-tag }}")
-    );
-    assert_eq!(
-        tag["env"]["PRERELEASE"].as_str(),
-        Some("${{ github.event.release.prerelease }}")
-    );
-    assert_eq!(tag["env"]["GH_TOKEN"].as_str(), Some("${{ github.token }}"));
     let call = &publish["jobs"]["binaries"];
     assert_eq!(
         call["uses"].as_str(),
@@ -495,174 +476,6 @@ fn attach_grants() -> BTreeSet<String> {
         .map(str::to_string)
         .into()
 }
-
-/// The minor tag's step, run as shipped with `gh` stubbed.
-#[cfg(unix)]
-mod minor_tag {
-    use std::path::Path;
-
-    use crate::harness::{Ran, Scratch, calls, path_with, run_body, run_owned, step, stub};
-
-    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
-
-    /// A `gh` that lists `releases`, names `SHA` the commit of any tag, and
-    /// fails the PATCH of a tag that does not exist yet (`missing`).
-    fn gh(stubs: &Path, releases: &[&str], missing: bool) {
-        let listed: Vec<String> = releases
-            .iter()
-            .map(|r| {
-                let (tag, kind) = r.split_once(':').unwrap_or((r, ""));
-                format!(
-                    r#"{{"tag_name":"{tag}","draft":{},"prerelease":{}}}"#,
-                    kind == "draft",
-                    kind == "pre"
-                )
-            })
-            .collect();
-        std::fs::write(
-            stubs.join("releases.json"),
-            format!("[{}]", listed.join(",")),
-        )
-        .unwrap();
-        stub(
-            stubs,
-            "gh",
-            &format!(
-                r#"case "$1 $2" in
-  "api --paginate") cat "{dir}/releases.json" ;;
-  "api -X") if [ "$3" = PATCH ] && [ {missing} = true ]; then exit 1; fi ;;
-  "api repos/"*) echo {SHA} ;;
-  *) echo "unexpected gh $*" >&2; exit 1 ;;
-esac"#,
-                dir = stubs.display()
-            ),
-        );
-    }
-
-    fn move_tag(stubs: &Path, tag: &str, prerelease: bool) -> Ran {
-        let script = run_body(&step(
-            &crate::harness::workflow(".github/workflows/release-publish.yml"),
-            "minor-tag",
-            "Move the minor tag",
-        ));
-        let dir = Scratch::new("minor-tag");
-        run_owned(
-            &script,
-            &[
-                ("PATH", path_with(stubs)),
-                ("TAG", tag.to_string()),
-                ("PRERELEASE", prerelease.to_string()),
-                ("GH_TOKEN", "a-token".into()),
-                ("GITHUB_REPOSITORY", "example-org/spl-asdlc".into()),
-            ],
-            &dir.0,
-        )
-    }
-
-    /// No call ever names the major tag `v<X>`: it stays the owner's.
-    fn never_the_major(seen: &[String]) {
-        for c in seen {
-            assert!(
-                !c.contains("refs/tags/v1 ") && !c.ends_with("refs/tags/v1"),
-                "{c}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_release_moves_its_minor_line_to_its_commit() {
-        let stubs = Scratch::new("stubs");
-        gh(
-            &stubs.0,
-            &["v1.5.0", "v1.4.2", "v1.4.10:draft", "v1.4.11:pre", "v1.4.1"],
-            false,
-        );
-        let r = move_tag(&stubs.0, "v1.4.2", false);
-        assert_eq!(r.code, 0, "{}", r.log);
-        assert!(r.log.contains(&format!("Moved v1.4 to v1.4.2 ({SHA})")));
-        let seen = calls(&stubs.0, "gh");
-        assert_eq!(
-            seen,
-            [
-                "api --paginate repos/example-org/spl-asdlc/releases?per_page=100".to_string(),
-                "api repos/example-org/spl-asdlc/commits/v1.4.2 --jq .sha".to_string(),
-                format!(
-                    "api -X PATCH repos/example-org/spl-asdlc/git/refs/tags/v1.4 -f sha={SHA} -F force=true"
-                ),
-            ]
-        );
-        never_the_major(&seen);
-    }
-
-    #[test]
-    fn the_first_release_of_a_line_creates_its_tag() {
-        let stubs = Scratch::new("stubs");
-        gh(&stubs.0, &["v2.0.0", "v1.9.3"], true);
-        let r = move_tag(&stubs.0, "v2.0.0", false);
-        assert_eq!(r.code, 0, "{}", r.log);
-        let seen = calls(&stubs.0, "gh");
-        assert_eq!(
-            seen.last().unwrap(),
-            &format!(
-                "api -X POST repos/example-org/spl-asdlc/git/refs -f ref=refs/tags/v2.0 -f sha={SHA}"
-            )
-        );
-        assert!(seen.iter().all(|c| !c.contains("refs/tags/v2 ")));
-    }
-
-    #[test]
-    fn an_older_patch_never_moves_the_line_backwards() {
-        let stubs = Scratch::new("stubs");
-        gh(&stubs.0, &["v1.4.1", "v1.4.10", "v1.4.9"], false);
-        let r = move_tag(&stubs.0, "v1.4.9", false);
-        assert_eq!(r.code, 0, "{}", r.log);
-        assert!(r.log.contains("v1.4 stays on v1.4.10"), "{}", r.log);
-        assert!(
-            calls(&stubs.0, "gh").iter().all(|c| !c.contains("-X")),
-            "no tag written"
-        );
-    }
-
-    #[test]
-    fn a_tag_that_is_not_a_release_moves_nothing() {
-        for tag in [
-            "v1",
-            "v1.4",
-            "staging",
-            "v1.4.0-rc.1",
-            "acme-v1.4.0",
-            "v01.4.0",
-            "v1.4.0.1",
-            "",
-        ] {
-            let stubs = Scratch::new("stubs");
-            gh(&stubs.0, &["v1.4.0"], false);
-            let r = move_tag(&stubs.0, tag, false);
-            assert_eq!(r.code, 0, "{tag}: {}", r.log);
-            assert!(r.log.contains("no tag moves"), "{tag}: {}", r.log);
-            assert!(calls(&stubs.0, "gh").is_empty(), "{tag}");
-        }
-        // A prerelease, whatever its tag.
-        let stubs = Scratch::new("stubs");
-        gh(&stubs.0, &["v1.4.0"], false);
-        let r = move_tag(&stubs.0, "v1.4.0", true);
-        assert!(r.log.contains("no tag moves"), "{}", r.log);
-        assert!(calls(&stubs.0, "gh").is_empty());
-    }
-
-    #[test]
-    fn releases_that_cannot_be_listed_move_nothing_and_fail() {
-        let stubs = Scratch::new("stubs");
-        gh(&stubs.0, &[], false);
-        std::fs::remove_file(stubs.0.join("releases.json")).unwrap();
-        let r = move_tag(&stubs.0, "v1.4.0", false);
-        assert_eq!(r.code, 1, "{}", r.log);
-        assert!(r.log.contains("Could not list the releases"), "{}", r.log);
-        assert!(calls(&stubs.0, "gh").iter().all(|c| !c.contains("-X")));
-    }
-}
-
-// ---- binaries.yml ----
 
 #[test]
 fn the_binaries_are_built_by_the_gate_and_the_publication_only() {
@@ -995,7 +808,6 @@ fn a_publication_whose_build_failed_on_one_target_is_retracted_by_the_bridge() {
         "binaries / build (x86_64-pc-windows-msvc)",
         "binaries / build (aarch64-apple-darwin)",
         "binaries / attach to the release",
-        "minor-tag",
         "crates-io",
         "close / merge back into main branch",
         "close / closing-guard",
@@ -1024,7 +836,7 @@ fn a_publication_whose_build_failed_on_one_target_is_retracted_by_the_bridge() {
     // Without the configuration, the build is a job that may have deployed.
     assert!(matches!(judge(&run, &jobs, &[]), Publication::Kept { .. }));
     // A job past the build that ran keeps the release.
-    for past in ["binaries / attach to the release", "minor-tag", "crates-io"] {
+    for past in ["binaries / attach to the release", "crates-io"] {
         let ran = publication_jobs(|n| if n == past { "failure" } else { red(n) });
         assert!(
             matches!(judge(&run, &ran, &build_jobs), Publication::Kept { .. }),
@@ -1033,9 +845,7 @@ fn a_publication_whose_build_failed_on_one_target_is_retracted_by_the_bridge() {
     }
     // Every publishing job of this repository waits for the build.
     let publish = own("release-publish.yml");
-    for id in ["minor-tag", "crates-io"] {
-        assert!(needs(&publish["jobs"][id]).contains("binaries"), "{id}");
-    }
+    assert!(needs(&publish["jobs"]["crates-io"]).contains("binaries"));
     assert_eq!(
         own("binaries.yml")["jobs"]["release"]["needs"].as_str(),
         Some("build")

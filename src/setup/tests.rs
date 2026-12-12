@@ -114,9 +114,9 @@ fn each_layer_is_added_only_when_asked() {
 }
 
 #[test]
-fn the_callers_name_the_embedded_minor_line_and_the_cut_runs_its_binary() {
+fn the_callers_name_the_embedded_exact_version_and_the_cut_runs_its_binary() {
     let pr = files(&answers(TrackerKind::Linear)).unwrap();
-    let line = minor_line(VERSION);
+    let line = format!("v{VERSION}");
     let workflows: Vec<_> = pr
         .files
         .iter()
@@ -203,7 +203,7 @@ fn doctor_finds_the_generated_callers_on_a_test_repository() {
     }
     g.method_texts(
         &RepoSlug::parse("example-org/spl-asdlc").unwrap(),
-        &minor_line(VERSION),
+        &format!("v{VERSION}"),
     );
     let checks = crate::doctor::run_embedded(
         &c,

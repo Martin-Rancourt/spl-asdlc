@@ -403,10 +403,7 @@ fn generated() -> Vec<PathBuf> {
     .unwrap();
     let dir = std::env::temp_dir().join(format!("spl-asdlc-setup-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let line = format!(
-        "@{}",
-        spl_asdlc::embed::minor_line(spl_asdlc::embed::VERSION)
-    );
+    let line = format!("@v{}", spl_asdlc::embed::VERSION);
     let mut out = Vec::new();
     for f in pr
         .files

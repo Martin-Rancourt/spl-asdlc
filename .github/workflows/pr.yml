@@ -64,7 +64,7 @@ jobs:
     if: github.event.pull_request.draft == false
     permissions:
       contents: read
-    uses: Martin-Rancourt/spl-asdlc/.github/workflows/asdlc-pr-checks.yml@v1.21
+    uses: Martin-Rancourt/spl-asdlc/.github/workflows/asdlc-pr-checks.yml@v1.21.0
     with:
       title: ${{ github.event.pull_request.title }}
       base-sha: ${{ github.event.pull_request.base.sha }}
@@ -253,7 +253,7 @@ jobs:
       - name: Temporary files in the runner's temp
         shell: bash
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: Martin-Rancourt/spl-asdlc/actions/required-check@v1.21
+      - uses: Martin-Rancourt/spl-asdlc/actions/required-check@v1.21.0
         with:
           needs: ${{ toJSON(needs) }}
           may-skip: fmt,clippy,test,portable-test

@@ -1,10 +1,10 @@
-# F7Q2 — Bridge and workflow pin share a minor line
+# F7Q2 — Method updates are explicit pull requests
 
 Status: Enforced
 
 ## Rule
 
-The workflow callers of every repository served by a bridge pin the bridge's minor line. The bridge opens the normal pin-update ticket and pull request when they lag, and no release cycle is cut until that pull request is merged.
+Every method caller pins one immutable full release (`vX.Y.Z`) or full commit SHA. A PR guard refuses moving tags and branches. Dependabot's GitHub Actions updater proposes newer releases through the project's normal pull-request process; the bridge does not silently advance a caller or move a version tag.
 
 ## Evidence
 
@@ -12,4 +12,4 @@ ASDLC-Z4RH: a bridge updated to a newer minor while its served repositories kept
 
 ## Test
 
-`tick::pin_update::tests::a_lagging_method_pin_is_rewritten_and_holds_release_cuts` (unit test job).
+`workflows::pr_guards` and `workflows::own` (workflow test job), `setup::tests` (unit test job).

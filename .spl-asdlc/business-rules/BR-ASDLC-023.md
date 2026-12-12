@@ -4,7 +4,7 @@ Status: Enforced
 
 ## Rule
 
-This repository is a project of the method like any other: its tickets live in the tracker, the bridge merges its PRs, and it releases through the method's release cycle (cut, gate, publication). Every call its workflows make to a method unit (an `asdlc-*` workflow, an action of `actions/`) names this product's repository at one published minor line `@v<X.Y>`, the line the bridge that serves it embeds, and the cut runs the published binary of that same line; never `./`, a branch, or `main`. It carries `.spl-asdlc/config.toml` and the process page of that version at `.spl-asdlc/process.md`, checked as in any project. The line moves only in a PR of its own, once the bridge that serves this repository embeds the new line. A manual merge on GitHub stays the fallback when the pinned version cannot serve its own fix (`.spl-asdlc/development.md`, "When the method breaks").
+This repository is a project of the method like any other: its tickets live in the tracker, the bridge merges its PRs, and it releases through the method's release cycle (cut, gate, publication). Every call its workflows make to a method unit (an `asdlc-*` workflow, an action of `actions/`) names this product's repository at one immutable published release `@v<X.Y.Z>`, and the cut runs the published binary of that same release; never `./`, a moving tag, a branch, or `main`. It carries `.spl-asdlc/config.toml` and the process page of that version at `.spl-asdlc/process.md`, checked as in any project. The version moves only in a PR of its own. A manual merge on GitHub stays the fallback when the pinned version cannot serve its own fix (`.spl-asdlc/development.md`, "When the method breaks").
 
 ## Evidence
 
