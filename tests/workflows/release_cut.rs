@@ -389,7 +389,10 @@ pub(crate) fn published(serve: &Path, tag: &str, tamper: bool) -> String {
 
 /// A `gh` that names `latest` the latest release, lists `serve/releases.json`
 /// for the releases API (failing when there is none), and serves
-/// `serve/<tag>/` for `release download`.
+/// `serve/<tag>/` for `release download`. A release's publisher is
+/// `serve/<tag>/author`, else the method's App; its archive's attestation
+/// verifies unless `serve/<tag>/unattested` exists, and `serve/old-gh`
+/// makes `gh` one with no `attestation` command (ASDLC-9CS7).
 pub(crate) fn gh_releases(stubs: &Path, serve: &Path, latest: &str) {
     stub(
         stubs,
@@ -398,6 +401,22 @@ pub(crate) fn gh_releases(stubs: &Path, serve: &Path, latest: &str) {
             r#"case "$1 $2" in
   "release view") echo "{latest}" ;;
   "api --paginate") cat "{serve}/releases.json" ;;
+  "api repos/"*"/releases/tags/"*)
+    tag="${{2##*/}}"
+    if [ -f "{serve}/$tag/author" ]; then cat "{serve}/$tag/author"; else echo "{PUBLISHER}"; fi
+    ;;
+  "attestation verify")
+    if [ -f "{serve}/old-gh" ]; then echo 'unknown command "attestation" for "gh"' >&2; exit 1; fi
+    ref=''
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --source-ref) ref="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    tag="${{ref#refs/tags/}}"
+    if [ -f "{serve}/$tag/unattested" ]; then echo "Error: no attestations found for subject" >&2; exit 1; fi
+    ;;
   "release download")
     tag="$3"; dir=''; patterns=()
     shift 3
@@ -416,6 +435,10 @@ esac"#,
         ),
     );
 }
+
+/// The login of the App that publishes the method's releases: the
+/// repository's name, `spl-asdlc`, and `[bot]`.
+pub(crate) const PUBLISHER: &str = concat!("spl-asdlc", "[bot]");
 
 fn binary(stubs: &Path, channel: &str) -> Ran {
     let (repo, _origin) = cycle(false);
@@ -474,7 +497,33 @@ fn open_runs_the_published_binary_of_its_channel_checked_against_its_sums() {
     let r = binary(&stubs.0, "v1.2.3");
     ok(&r);
     assert!(r.output("bin").unwrap().contains(&name));
-    assert_eq!(calls(&stubs.0, "gh").len(), 1, "one download");
+    // One download, then its publisher and its attestation (ASDLC-9CS7).
+    let seen = calls(&stubs.0, "gh");
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(seen[0].starts_with("release download v1.2.3 "), "{seen:?}");
+    assert_eq!(
+        seen[1],
+        "api repos/example-org/spl-asdlc/releases/tags/v1.2.3 --jq .author.login // \"\""
+    );
+    assert!(
+        seen[2].starts_with(&format!(
+            "attestation verify {}",
+            std::path::Path::new(&r.output("bin").unwrap())
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(format!("{name}.tar.gz"))
+                .display()
+        )),
+        "{seen:?}"
+    );
+    assert!(
+        seen[2].ends_with(
+            "--repo example-org/spl-asdlc --signer-workflow example-org/spl-asdlc/.github/workflows/binaries.yml --source-ref refs/tags/v1.2.3 --deny-self-hosted-runners"
+        ),
+        "{seen:?}"
+    );
     // The staging channel is the rolling prerelease, built for Linux only.
     let stubs = Scratch::new("stubs");
     if target() == Some("x86_64-unknown-linux-gnu") {
@@ -516,8 +565,16 @@ pub(crate) fn with_assets(
         .map(|(name, state)| format!(r#"{{"name":"{name}","state":"{state}"}}"#))
         .collect();
     format!(
-        r#"{{"tag_name":"{tag}","draft":{draft},"prerelease":{prerelease},"assets":[{}]}}"#,
+        r#"{{"tag_name":"{tag}","draft":{draft},"prerelease":{prerelease},"author":{{"login":"{PUBLISHER}"}},"assets":[{}]}}"#,
         assets.join(",")
+    )
+}
+
+/// `release` as `login` published it, not the App.
+pub(crate) fn published_by(release: &str, login: &str) -> String {
+    release.replace(
+        &format!(r#""author":{{"login":"{PUBLISHER}"}}"#),
+        &format!(r#""author":{{"login":"{login}"}}"#),
     )
 }
 
@@ -576,7 +633,11 @@ fn a_minor_line_runs_its_newest_published_patch() {
         )),
         "{seen:?}"
     );
-    assert_eq!(seen.len(), 2, "one list, one download: {seen:?}");
+    assert_eq!(
+        seen.len(),
+        4,
+        "one list, one download, its publisher, its attestation: {seen:?}"
+    );
     // A line with no published release: only a draft and a prerelease.
     std::fs::write(
         serve.0.join("releases.json"),
@@ -665,7 +726,11 @@ fn a_line_or_latest_skips_a_release_whose_binaries_are_not_attached_yet() {
     assert!(!r.log.contains("v1.21.0"), "{}", r.log);
     assert!(!r.log.contains("Skipped v1.19.9"), "{}", r.log);
     let seen = calls(&stubs.0, "gh");
-    assert_eq!(seen.len(), 2, "one list, one download: {seen:?}");
+    assert_eq!(
+        seen.len(),
+        4,
+        "one list, one download, its publisher, its attestation: {seen:?}"
+    );
     assert!(seen[1].starts_with("release download v1.20.0 "), "{seen:?}");
     // `latest`: the same, over every line.
     let stubs = Scratch::new("stubs");
@@ -697,6 +762,129 @@ fn a_line_or_latest_skips_a_release_whose_binaries_are_not_attached_yet() {
     );
     assert!(r.log.contains(&notice("v1.22.1")), "{}", r.log);
     assert_eq!(calls(&stubs.0, "gh").len(), 1, "nothing is downloaded");
+}
+
+/// ASDLC-9CS7, on the cut's copy of the fetch step (run by
+/// `binary.rs`): a release another login published is passed over by a
+/// line or `latest` and refused by its tag, and an archive with no build
+/// provenance attestation of the binaries workflow at its tag, or a `gh`
+/// that cannot check one, never runs. The staging channel is neither,
+/// with a warning that says so.
+pub(crate) fn a_release_not_the_apps_or_unattested_never_runs() {
+    const OTHER_APP: &str = concat!("other-app", "[bot]");
+    let Some(t) = target() else {
+        return;
+    };
+    let serve = Scratch::new("serve");
+    let name = published(&serve.0, "v1.20.0", false);
+    published(&serve.0, "v1.20.1", false);
+    published(&serve.0, "v1.20.2", false);
+    // A newer release of the line by a person, one by another App, one by
+    // nobody known: each passed over, named, never downloaded.
+    listed(
+        &serve.0,
+        &[
+            published_by(&release("v1.20.2", false, false), "a-writer"),
+            published_by(&release("v1.20.1", false, false), OTHER_APP),
+            release("v1.20.0", false, false).replace(
+                &format!(r#""author":{{"login":"{PUBLISHER}"}}"#),
+                &format!(r#""author":{{"login":"{}"}}"#, PUBLISHER.to_uppercase()),
+            ),
+        ],
+    );
+    let stubs = Scratch::new("stubs");
+    gh_releases(&stubs.0, &serve.0, "v1.20.2");
+    let r = binary(&stubs.0, "v1.20");
+    ok(&r);
+    assert!(r.output("bin").unwrap().contains(&name), "{}", r.log);
+    for (tag, by) in [("v1.20.2", "a-writer"), ("v1.20.1", OTHER_APP)] {
+        assert!(
+            r.log.contains(&format!(
+                "::notice title=spl-asdlc release::Passed over {tag}: published by {by}, not {PUBLISHER}"
+            )),
+            "{tag}: {}",
+            r.log
+        );
+    }
+    assert!(
+        !calls(&stubs.0, "gh")
+            .iter()
+            .any(|c| c.contains("v1.20.2") || c.contains("v1.20.1")),
+        "{:?}",
+        calls(&stubs.0, "gh")
+    );
+    // A line only others published: refused, nothing downloaded.
+    listed(
+        &serve.0,
+        &[published_by(&release("v1.20.2", false, false), "a-writer")],
+    );
+    let stubs = Scratch::new("stubs");
+    gh_releases(&stubs.0, &serve.0, "v1.20.2");
+    refused(
+        &binary(&stubs.0, "v1.20"),
+        &format!("has no published release of the line v1.20 by {PUBLISHER}"),
+    );
+    assert_eq!(calls(&stubs.0, "gh").len(), 1, "nothing is downloaded");
+    // A release tag another login published is refused before it runs.
+    std::fs::write(serve.0.join("v1.20.2/author"), "a-writer\n").unwrap();
+    let stubs = Scratch::new("stubs");
+    gh_releases(&stubs.0, &serve.0, "v1.20.2");
+    let r = binary(&stubs.0, "v1.20.2");
+    refused(
+        &r,
+        &format!(
+            "The release v1.20.2 of example-org/spl-asdlc was published by a-writer, not {PUBLISHER}"
+        ),
+    );
+    assert!(r.output("bin").is_none());
+    assert!(
+        !calls(&stubs.0, "gh")
+            .iter()
+            .any(|c| c.starts_with("attestation")),
+        "{:?}",
+        calls(&stubs.0, "gh")
+    );
+    // The App's release whose archive has no attestation of binaries.yml
+    // at its tag: refused, naming the workflow and the tag.
+    std::fs::write(serve.0.join("v1.20.1/unattested"), "").unwrap();
+    let stubs = Scratch::new("stubs");
+    gh_releases(&stubs.0, &serve.0, "v1.20.1");
+    let r = binary(&stubs.0, "v1.20.1");
+    refused(
+        &r,
+        &format!(
+            "spl-asdlc-v1.20.1-{t}.tar.gz of v1.20.1 has no build provenance attestation of example-org/spl-asdlc/.github/workflows/binaries.yml run at refs/tags/v1.20.1"
+        ),
+    );
+    assert!(r.log.contains("no attestations found"), "{}", r.log);
+    assert!(r.output("bin").is_none());
+    // A runner whose gh cannot check one: refused, never skipped.
+    std::fs::write(serve.0.join("old-gh"), "").unwrap();
+    let stubs = Scratch::new("stubs");
+    gh_releases(&stubs.0, &serve.0, "v1.20.0");
+    let r = binary(&stubs.0, "v1.20.0");
+    refused(
+        &r,
+        "This runner's gh cannot check a build provenance attestation",
+    );
+    assert!(r.output("bin").is_none());
+    std::fs::remove_file(serve.0.join("old-gh")).unwrap();
+    // The staging channel: its sums only, said in a warning.
+    if t == "x86_64-unknown-linux-gnu" {
+        published(&serve.0, "staging", false);
+        let stubs = Scratch::new("stubs");
+        gh_releases(&stubs.0, &serve.0, "v1.20.0");
+        let r = binary(&stubs.0, "staging");
+        ok(&r);
+        assert!(
+            r.log.contains(
+                "::warning title=spl-asdlc release::staging is the method's sandbox channel"
+            ),
+            "{}",
+            r.log
+        );
+        assert_eq!(calls(&stubs.0, "gh").len(), 1, "one download");
+    }
 }
 
 #[test]
