@@ -7,6 +7,15 @@
 //! `SHA256SUMS`, but can neither publish as the App nor write an
 //! attestation, which takes `attestations: write`.
 //!
+//! A tag name is not a barrier: whoever may push a tag `v<X.Y.Z>`, the App's
+//! own token included, gets an attestation of `binaries.yml` at that tag for
+//! whatever the tag points to. So the commit the attestation names as its
+//! source must also be on the default branch or on a release branch
+//! (`release/…`), the branches the review and the release cycle guard
+//! (ASDLC-J8BB). That holds against a token the branch rulesets stop; a
+//! token on a ruleset's bypass list can still push to those branches, which
+//! only the repository's rulesets close.
+//!
 //! What stays unverified: the updater reads the attestation from GitHub's
 //! store for this repository and checks its statement, not its Sigstore
 //! signature, certificate chain or transparency-log entry, which would need
@@ -39,6 +48,10 @@ fn publisher() -> String {
 /// The workflow that builds the archives and attests them. It is a reusable
 /// workflow: the attestation's builder is it, whichever workflow called it.
 const BUILD_WORKFLOW: &str = ".github/workflows/binaries.yml";
+
+/// The prefix of this repository's release branches: a release's source
+/// commit is on one of them, or on the default branch (ASDLC-J8BB).
+const RELEASE_BRANCHES: &str = "release/";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -213,15 +226,17 @@ const GITHUB_WORKFLOW_BUILD: &str = "https://actions.github.io/buildtypes/workfl
 /// it, attests the build provenance of the archive `name` whose sha256 is
 /// `digest`, built on a GitHub-hosted runner by `builder`
 /// (`https://github.com/<owner>/<repo>/<workflow>@<ref>`) in `repository`
-/// (`https://github.com/<owner>/<repo>`). Its statement is read, not its
-/// signature (module documentation).
+/// (`https://github.com/<owner>/<repo>`) from its `source` ref
+/// (`refs/tags/<tag>`). Its statement is read, not its signature (module
+/// documentation). Returns the source commit the statement names.
 fn attests(
     bundle: &Value,
     repository: &str,
     builder: &str,
+    source: &str,
     name: &str,
     digest: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let envelope = &bundle["dsseEnvelope"];
     if envelope["payloadType"].as_str() != Some("application/vnd.in-toto+json") {
         return Err("not an in-toto statement".into());
@@ -269,18 +284,72 @@ fn attests(
     {
         return Err("not built on a GitHub-hosted runner".into());
     }
-    Ok(())
+    let uri = format!("git+{repository}@{source}");
+    let commits: Vec<&str> = definition["resolvedDependencies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| same(&d["uri"], &uri))
+        .filter_map(|d| d["digest"]["gitCommit"].as_str())
+        .collect();
+    match commits[..] {
+        [commit] if commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Ok(commit.to_ascii_lowercase())
+        }
+        _ => Err(format!("it names no single source commit of {uri}")),
+    }
+}
+
+/// Whether `commit` is on the default branch or on a release branch of this
+/// repository: that branch's head is the commit or a descendant of it
+/// (GitHub's compare of the commit with the branch reads `identical` or
+/// `ahead`). Public endpoints, as [`download`]: no credentials.
+fn on_a_guarded_branch(fetch: Fetch, slug: &str, commit: &str) -> Result<(), String> {
+    let json = |url: String| -> Result<Value, String> {
+        fetch(&url).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+    };
+    let repository = json(format!("https://api.github.com/repos/{slug}"))?;
+    let default = repository["default_branch"]
+        .as_str()
+        .filter(|b| !b.is_empty())
+        .ok_or("the repository names no default branch")?
+        .to_string();
+    let refs = json(format!(
+        "https://api.github.com/repos/{slug}/git/matching-refs/heads/{RELEASE_BRANCHES}"
+    ))?;
+    let mut branches = vec![default.clone()];
+    branches.extend(
+        refs.as_array()
+            .ok_or("the release branches are unreadable")?
+            .iter()
+            .filter_map(|r| r["ref"].as_str()?.strip_prefix("refs/heads/"))
+            .filter(|b| b.starts_with(RELEASE_BRANCHES))
+            .map(str::to_string),
+    );
+    for branch in &branches {
+        let compare = json(format!(
+            "https://api.github.com/repos/{slug}/compare/{commit}...{branch}"
+        ))?;
+        if matches!(compare["status"].as_str(), Some("identical" | "ahead")) {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "its source commit {commit} is on neither {default} nor a {RELEASE_BRANCHES}… branch"
+    ))
 }
 
 /// Check that the archive `name` of the release `tag` has a build provenance
-/// attestation of [`BUILD_WORKFLOW`] run at `tag` in this repository. A
-/// release published before its workflow attested its archives has none,
-/// and is not installed.
+/// attestation of [`BUILD_WORKFLOW`] run at `tag` in this repository, whose
+/// source commit is on the default branch or a release branch
+/// ([`on_a_guarded_branch`]). A release published before its workflow
+/// attested its archives has none, and is not installed.
 fn attested(fetch: Fetch, tag: &str, name: &str, archive: &[u8]) -> Result<(), String> {
     let slug = slug()?;
     let digest = format!("{:x}", Sha256::digest(archive));
     let repository = format!("https://github.com/{slug}");
-    let builder = format!("{repository}/{BUILD_WORKFLOW}@refs/tags/{tag}");
+    let source = format!("refs/tags/{tag}");
+    let builder = format!("{repository}/{BUILD_WORKFLOW}@{source}");
     let refused = |why: String| format!("{name} has no valid build provenance attestation: {why}");
     let listing = fetch(&format!(
         "https://api.github.com/repos/{slug}/attestations/sha256:{digest}?per_page=100&predicate_type=provenance"
@@ -298,7 +367,10 @@ fn attested(fetch: Fetch, tag: &str, name: &str, archive: &[u8]) -> Result<(), S
                 .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())),
             _ => Err("an attestation with no bundle".to_string()),
         };
-        match bundle.and_then(|b| attests(&b, &repository, &builder, name, &digest)) {
+        match bundle
+            .and_then(|b| attests(&b, &repository, &builder, &source, name, &digest))
+            .and_then(|commit| on_a_guarded_branch(fetch, slug, &commit))
+        {
             Ok(()) => return Ok(()),
             Err(e) => why = e,
         }
@@ -405,7 +477,8 @@ pub fn update(path: &Path, major: u64) -> Result<Option<Version>, String> {
 
 /// [`update`], reading through `fetch`. Only a release the App published,
 /// whose archive matches its `SHA256SUMS` and has a build provenance
-/// attestation of [`BUILD_WORKFLOW`] at the release's tag, is installed.
+/// attestation of [`BUILD_WORKFLOW`] at the release's tag, from a commit on
+/// the default branch or a release branch, is installed.
 fn update_from(fetch: Fetch, path: &Path, major: u64) -> Result<Option<Version>, String> {
     let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
     let lock_path = crate::lock::TickLock::beside(&path);
@@ -1009,9 +1082,15 @@ mod tests {
         archive: Vec<u8>,
         sums: Vec<u8>,
     }
+    /// The source commit of the update tests' release, on the default branch.
+    const ON_MAIN: &str = "1111111111111111111111111111111111111111";
     /// A build provenance bundle of `subject` (name, sha256), built by
-    /// `builder` on `runner`.
+    /// `builder` on `runner` from the source commit `commit` of the tag
+    /// v1.1.0.
     fn bundle(subject: (&str, &str), builder: &str, runner: &str) -> Value {
+        bundle_of(subject, builder, runner, ON_MAIN)
+    }
+    fn bundle_of(subject: (&str, &str), builder: &str, runner: &str, commit: &str) -> Value {
         let repository = REPOSITORY;
         let statement = serde_json::json!({
             "_type": "https://in-toto.io/Statement/v1",
@@ -1031,7 +1110,11 @@ mod tests {
                     "internalParameters": {"github": {
                         "event_name": "release",
                         "runner_environment": runner
-                    }}
+                    }},
+                    "resolvedDependencies": [{
+                        "uri": format!("git+{repository}@refs/tags/v1.1.0"),
+                        "digest": {"gitCommit": commit}
+                    }]
                 },
                 "runDetails": {"builder": {"id": builder}}
             }
@@ -1048,31 +1131,37 @@ mod tests {
         })
     }
 
-    /// ASDLC-9FEC. update: a release whose author is not the configured
-    /// App, or whose archive has no valid attestation, is not installed.
-    #[test]
+    /// The App's release v1.1.0 of this host's target, staged in a fresh
+    /// directory beside the installed v1.0.0 it would replace.
     #[cfg(unix)]
-    fn update_a_release_whose_author_is_not_the_configured_app_or_whose_archive_has_no_valid_attestation_is_not_installed()
-     {
+    struct Fixture {
+        stage: Stage,
+        path: PathBuf,
+        release: Published,
+        digest: String,
+        builder: String,
+    }
+    #[cfg(unix)]
+    const OLD: &[u8] = b"#!/bin/sh\necho spl-asdlc 1.0.0\n";
+    #[cfg(unix)]
+    fn fixture(label: &str) -> Fixture {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("spl-update-origin-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("spl-update-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
-        let cleanup = Stage(dir);
-        let path = cleanup.0.join("spl-asdlc");
-        let old = b"#!/bin/sh\necho spl-asdlc 1.0.0\n";
-        // The release v1.1.0 of this host's target, its archive and sums.
+        let stage = Stage(dir);
+        let path = stage.0.join("spl-asdlc");
         let base = format!("spl-asdlc-v1.1.0-{}", target().unwrap());
         let name = format!("{base}.tar.gz");
-        std::fs::create_dir(cleanup.0.join(&base)).unwrap();
-        let binary = cleanup.0.join(&base).join("spl-asdlc");
+        std::fs::create_dir(stage.0.join(&base)).unwrap();
+        let binary = stage.0.join(&base).join("spl-asdlc");
         std::fs::write(&binary, "#!/bin/sh\necho spl-asdlc 1.1.0\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tar = Command::new("tar")
             .arg("-czf")
             .arg("-")
             .arg("-C")
-            .arg(&cleanup.0)
+            .arg(&stage.0)
             .arg(&base)
             .output()
             .unwrap();
@@ -1083,51 +1172,114 @@ mod tests {
             name,
             archive: tar.stdout,
         };
+        let builder = format!(
+            "https://github.com/{}/.github/workflows/binaries.yml@refs/tags/v1.1.0",
+            slug().unwrap()
+        );
+        Fixture {
+            stage,
+            path,
+            release,
+            digest,
+            builder,
+        }
+    }
+    /// What GitHub lists for an archive's digest.
+    #[cfg(unix)]
+    fn listing(bundles: &[Value]) -> Vec<u8> {
+        let all: Vec<Value> = bundles
+            .iter()
+            .map(|b| serde_json::json!({"bundle": b, "repository_id": 1}))
+            .collect();
+        serde_json::json!({ "attestations": all })
+            .to_string()
+            .into_bytes()
+    }
+    /// One update of `fx`'s installed v1.0.0: `author` published v1.1.0,
+    /// GitHub lists `attestations` for its archive's digest (`None`: a 404),
+    /// and `heads` are the repository's branches with the commits each holds
+    /// (the default branch `main` first). Returns the result and whether the
+    /// installed binary was replaced.
+    #[cfg(unix)]
+    fn try_update(
+        fx: &Fixture,
+        author: &str,
+        attestations: Option<Vec<u8>>,
+        heads: &[(&str, &[&str])],
+    ) -> (Result<Option<Version>, String>, bool) {
+        use std::os::unix::fs::PermissionsExt;
         let slug = slug().unwrap();
-        let builder =
-            format!("https://github.com/{slug}/.github/workflows/binaries.yml@refs/tags/v1.1.0");
-        let good = bundle((&release.name, &digest), &builder, "github-hosted");
-        let listing = |bundles: &[Value]| -> Vec<u8> {
-            let all: Vec<Value> = bundles
-                .iter()
-                .map(|b| serde_json::json!({"bundle": b, "repository_id": 1}))
-                .collect();
-            serde_json::json!({ "attestations": all })
-                .to_string()
-                .into_bytes()
-        };
-        // One case: who published v1.1.0, and what GitHub lists for its
-        // archive's digest (`None`: nothing, a 404).
-        let run = |author: &str, attestations: Option<Vec<u8>>| {
-            std::fs::write(&path, old).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let releases = format!(
-                r#"[{{"tag_name":"v1.1.0","author":{{"login":"{author}"}}}},
-                    {{"tag_name":"v1.0.0","author":{{"login":"{}"}}}}]"#,
-                publisher()
-            );
-            let fetch = |url: &str| -> Result<Vec<u8>, String> {
-                let assets = format!("{REPOSITORY}/releases/download/v1.1.0/");
-                if url.starts_with(&format!("https://api.github.com/repos/{slug}/releases?")) {
-                    Ok(releases.clone().into_bytes())
-                } else if url == format!("{assets}{}", release.name) {
-                    Ok(release.archive.clone())
-                } else if url == format!("{assets}SHA256SUMS") {
-                    Ok(release.sums.clone())
-                } else if url.starts_with(&format!(
-                    "https://api.github.com/repos/{slug}/attestations/sha256:{digest}?"
-                )) {
-                    attestations
-                        .clone()
-                        .ok_or_else(|| "http status: 404".to_string())
-                } else if url == "https://blob.example/bundle.json.sn" {
-                    Ok(snappy(good.to_string().as_bytes()))
+        let (path, release, digest) = (&fx.path, &fx.release, &fx.digest);
+        std::fs::write(path, OLD).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let releases = format!(
+            r#"[{{"tag_name":"v1.1.0","author":{{"login":"{author}"}}}},
+                {{"tag_name":"v1.0.0","author":{{"login":"{}"}}}}]"#,
+            publisher()
+        );
+        let good = bundle((&release.name, digest), &fx.builder, "github-hosted");
+        let api = format!("https://api.github.com/repos/{slug}");
+        let fetch = |url: &str| -> Result<Vec<u8>, String> {
+            let assets = format!("{REPOSITORY}/releases/download/v1.1.0/");
+            if url.starts_with(&format!("{api}/releases?")) {
+                Ok(releases.clone().into_bytes())
+            } else if url == format!("{assets}{}", release.name) {
+                Ok(release.archive.clone())
+            } else if url == format!("{assets}SHA256SUMS") {
+                Ok(release.sums.clone())
+            } else if url.starts_with(&format!("{api}/attestations/sha256:{digest}?")) {
+                attestations
+                    .clone()
+                    .ok_or_else(|| "http status: 404".to_string())
+            } else if url == "https://blob.example/bundle.json.sn" {
+                Ok(snappy(good.to_string().as_bytes()))
+            } else if url == api {
+                Ok(serde_json::json!({"default_branch": heads[0].0})
+                    .to_string()
+                    .into_bytes())
+            } else if url == format!("{api}/git/matching-refs/heads/release/") {
+                let refs: Vec<Value> = heads
+                    .iter()
+                    .filter(|(b, _)| b.starts_with("release/"))
+                    .map(|(b, _)| serde_json::json!({"ref": format!("refs/heads/{b}")}))
+                    .collect();
+                Ok(Value::from(refs).to_string().into_bytes())
+            } else if let Some(range) = url.strip_prefix(&format!("{api}/compare/")) {
+                let (commit, branch) = range.split_once("...").ok_or("bad compare")?;
+                let (_, held) = heads
+                    .iter()
+                    .find(|(b, _)| *b == branch)
+                    .ok_or_else(|| format!("http status: 404 for {branch}"))?;
+                let status = if held.contains(&commit) {
+                    "ahead"
                 } else {
-                    Err(format!("unexpected {url}"))
-                }
-            };
-            let result = update_from(&fetch, &path, 1);
-            (result, std::fs::read(&path).unwrap() != old)
+                    "diverged"
+                };
+                Ok(serde_json::json!({ "status": status })
+                    .to_string()
+                    .into_bytes())
+            } else {
+                Err(format!("unexpected {url}"))
+            }
+        };
+        let result = update_from(&fetch, path, 1);
+        (result, std::fs::read(path).unwrap() != OLD)
+    }
+
+    /// ASDLC-9FEC. update: a release whose author is not the configured
+    /// App, or whose archive has no valid attestation, is not installed.
+    #[test]
+    #[cfg(unix)]
+    fn update_a_release_whose_author_is_not_the_configured_app_or_whose_archive_has_no_valid_attestation_is_not_installed()
+     {
+        let fx = fixture("origin");
+        let (release, digest, builder) = (&fx.release, &fx.digest, &fx.builder);
+        let path = &fx.path;
+        let slug = slug().unwrap();
+        let good = bundle((&release.name, digest), builder, "github-hosted");
+        let heads: &[(&str, &[&str])] = &[("main", &[ON_MAIN])];
+        let run = |author: &str, attestations: Option<Vec<u8>>| {
+            try_update(&fx, author, attestations, heads)
         };
 
         // Published by anyone but the App: not even a candidate.
@@ -1148,7 +1300,7 @@ mod tests {
             (
                 "another workflow",
                 Some(listing(&[bundle(
-                    (&release.name, &digest),
+                    (&release.name, digest),
                     &format!(
                         "https://github.com/{slug}/.github/workflows/evil.yml@refs/tags/v1.1.0"
                     ),
@@ -1158,7 +1310,7 @@ mod tests {
             (
                 "the binaries workflow of a branch",
                 Some(listing(&[bundle(
-                    (&release.name, &digest),
+                    (&release.name, digest),
                     &format!(
                         "https://github.com/{slug}/.github/workflows/binaries.yml@refs/heads/x"
                     ),
@@ -1168,7 +1320,7 @@ mod tests {
             (
                 "another repository",
                 Some(listing(&[bundle(
-                    (&release.name, &digest),
+                    (&release.name, digest),
                     "https://github.com/someone/fork/.github/workflows/binaries.yml@refs/tags/v1.1.0",
                     "github-hosted",
                 )])),
@@ -1176,16 +1328,16 @@ mod tests {
             (
                 "another archive",
                 Some(listing(&[bundle(
-                    ("spl-asdlc-v1.0.0-other.tar.gz", &digest),
-                    &builder,
+                    ("spl-asdlc-v1.0.0-other.tar.gz", digest),
+                    builder,
                     "github-hosted",
                 )])),
             ),
             (
                 "a self-hosted runner",
                 Some(listing(&[bundle(
-                    (&release.name, &digest),
-                    &builder,
+                    (&release.name, digest),
+                    builder,
                     "self-hosted",
                 )])),
             ),
@@ -1214,13 +1366,91 @@ mod tests {
         ]})
         .to_string()
         .into_bytes();
-        let wrong = bundle((&release.name, &digest), &builder, "self-hosted");
+        let wrong = bundle((&release.name, digest), builder, "self-hosted");
         for attestations in [listing(&[wrong, good.clone()]), at_url] {
             let (result, replaced) = run(&publisher(), Some(attestations));
             assert_eq!(result, Ok(Some(Version::new(1, 1, 0))));
             assert!(replaced);
-            assert_eq!(installed(&path).unwrap(), Version::new(1, 1, 0));
+            assert_eq!(installed(path).unwrap(), Version::new(1, 1, 0));
         }
+    }
+
+    /// ASDLC-J8BB. update: an archive whose attestation names binaries.yml at
+    /// the release tag but a source commit outside the default and release
+    /// branches is not installed.
+    #[test]
+    #[cfg(unix)]
+    fn update_an_archive_whose_attestation_names_binaries_yml_at_the_release_tag_but_a_source_commit_outside_the_default_and_release_branches_is_not_installed()
+     {
+        let fx = fixture("source");
+        let (release, digest, builder) = (&fx.release, &fx.digest, &fx.builder);
+        let pushed = "2222222222222222222222222222222222222222";
+        let on_release = "3333333333333333333333333333333333333333";
+        let of = |commit: &str| {
+            Some(listing(&[bundle_of(
+                (&release.name, digest),
+                builder,
+                "github-hosted",
+                commit,
+            )]))
+        };
+        let heads: &[(&str, &[&str])] = &[
+            ("main", &[ON_MAIN]),
+            ("release/1.1", &[on_release]),
+            ("feature/x", &[pushed]),
+        ];
+        // A tag on a commit no guarded branch holds, an unprotected
+        // branch's included: the attestation is genuine, the release refused.
+        let (result, replaced) = try_update(&fx, &publisher(), of(pushed), heads);
+        let e = result.unwrap_err();
+        assert!(
+            e.contains("has no valid build provenance attestation"),
+            "{e}"
+        );
+        assert!(
+            e.contains(&format!("its source commit {pushed} is on neither main")),
+            "{e}"
+        );
+        assert!(!replaced);
+        // No source commit, a short one, or one of another ref: refused.
+        let mut no_source = bundle((&release.name, digest), builder, "github-hosted");
+        let mut other_ref = no_source.clone();
+        for (b, deps) in [
+            (&mut no_source, serde_json::json!([])),
+            (
+                &mut other_ref,
+                serde_json::json!([{
+                    "uri": format!("git+{REPOSITORY}@refs/heads/feature/x"),
+                    "digest": {"gitCommit": ON_MAIN}
+                }]),
+            ),
+        ] {
+            let payload = base64::engine::general_purpose::STANDARD
+                .decode(b["dsseEnvelope"]["payload"].as_str().unwrap())
+                .unwrap();
+            let mut statement: Value = serde_json::from_slice(&payload).unwrap();
+            statement["predicate"]["buildDefinition"]["resolvedDependencies"] = deps;
+            b["dsseEnvelope"]["payload"] = base64::engine::general_purpose::STANDARD
+                .encode(statement.to_string())
+                .into();
+        }
+        for attestations in [
+            Some(listing(&[no_source])),
+            Some(listing(&[other_ref])),
+            of("1111"),
+        ] {
+            let (result, replaced) = try_update(&fx, &publisher(), attestations, heads);
+            let e = result.unwrap_err();
+            assert!(e.contains("names no single source commit"), "{e}");
+            assert!(!replaced);
+        }
+        // From the default branch or a release branch: installed.
+        for commit in [ON_MAIN, on_release] {
+            let (result, replaced) = try_update(&fx, &publisher(), of(commit), heads);
+            assert_eq!(result, Ok(Some(Version::new(1, 1, 0))), "{commit}");
+            assert!(replaced, "{commit}");
+        }
+        drop(fx.stage);
     }
 
     #[test]
