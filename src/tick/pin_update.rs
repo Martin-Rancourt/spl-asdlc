@@ -1,12 +1,17 @@
-//! Keep a served repository's callers on the bridge's minor line.
+//! Keep a served repository's callers on an exact version of the method
+//! (BR-ASDLC-023, ASDLC-G5QB). Dependabot proposes each update of an exact
+//! pin; the bridge completes its PR with what Dependabot cannot write (the
+//! process page, the `spl-asdlc-version` input), and opens its own pin PR
+//! only for what Dependabot never does: move callers still on a moving
+//! minor line (`vX.Y`) to an exact release, the bridge's.
 
 use serde_json::json;
 use std::collections::BTreeSet;
 
 use crate::action_log::ActionLog;
 use crate::config::Config;
-use crate::embed::{VERSION, minor_line};
-use crate::github::{GitHub, PullRequest, RepoSlug, same_login};
+use crate::embed::VERSION;
+use crate::github::{GitHub, PullRequest, RepoSlug, same_app, same_login};
 use crate::method::pin::{self, Pin};
 use crate::method::release::prs::parse_angle_branch;
 use crate::method::release::shape::Shape;
@@ -26,13 +31,14 @@ thread_local! {
     static LINE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The minor line of the bridge (`vX.Y`), the one the callers must name.
+/// The exact release of the bridge (`vX.Y.Z`), the one a pin PR moves
+/// callers on a moving minor line to.
 fn bridge_line() -> String {
     #[cfg(test)]
     if let Some(line) = LINE.with(|l| l.borrow().clone()) {
         return line;
     }
-    minor_line(VERSION)
+    format!("v{VERSION}")
 }
 
 #[derive(Debug, Clone)]
@@ -136,9 +142,11 @@ pub fn lag(t: &Tick) -> Result<Option<Lag>, String> {
             older_major: true,
         }));
     }
-    // A moving major (`v1`) deliberately chooses compatibility over the
-    // bridge's minor line; only a project already following minor lines is
-    // automatically advanced within its major.
+    // Only a caller on a moving minor line (`vX.Y`) gets a pin PR, to the
+    // bridge's exact release: Dependabot keeps a ref's precision, so it
+    // never turns a moving ref into an exact one. An exact pin is
+    // Dependabot's to update; a moving major (`v1`) is refused by the PR
+    // checks and moved by hand.
     let minor = pin.rev.strip_prefix('v').is_some_and(|v| {
         let mut parts = v.split('.');
         matches!(
@@ -403,7 +411,7 @@ pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
         Some(item) => item,
         None => {
             let description = format!(
-                "## Goal\nThe repository's SPL-ASDLC callers and process page follow the bridge's {} minor line.\n\n## Acceptance criteria\n- [x] Every SPL-ASDLC caller under `.github/workflows/` pins `{}`.\n- [x] `.spl-asdlc/process.md` is the unchanged page shipped by that line.\n\n## Business rules\nNone.\n\n## Release note\nInternal tooling improvements.\n\n<!-- {} -->",
+                "## Goal\nThe repository's SPL-ASDLC callers and process page pin the bridge's exact release {}.\n\n## Acceptance criteria\n- [x] Every SPL-ASDLC caller under `.github/workflows/` pins `{}`.\n- [x] `.spl-asdlc/process.md` is the unchanged page shipped by that release.\n\n## Business rules\nNone.\n\n## Release note\nInternal tooling improvements.\n\n<!-- {} -->",
                 lag.line, lag.line, marker
             );
             let item = NewItem {
@@ -465,7 +473,7 @@ pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
     }
     let title = format!("chore: move SPL-ASDLC to {} ({})", lag.line, ticket.key);
     let body = format!(
-        "Moves every workflow caller and the process page to the bridge's minor line.\n\n{}\n\nlivela://item/{}",
+        "Moves every workflow caller from a moving minor line to the bridge's exact release, with its process page. Later updates arrive by Dependabot.\n\n{}\n\nlivela://item/{}",
         ticket.url, ticket.id
     );
     let pull = t.act(
@@ -487,6 +495,161 @@ pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
         ));
     }
     false
+}
+
+/// The head branches Dependabot gives its `github-actions` updates.
+const DEPENDABOT_BRANCH: &str = "dependabot/github_actions/";
+
+/// The method's process page, in its repository and in a project.
+const PROCESS_SOURCE: &str = "docs/agents/process.md";
+const PROCESS_PAGE: &str = ".spl-asdlc/process.md";
+
+/// An immutable pin: an exact release `vX.Y.Z` or a full commit SHA
+/// (BR-ASDLC-023).
+pub fn is_exact(rev: &str) -> bool {
+    let release = rev.strip_prefix('v').is_some_and(|v| {
+        let parts: Vec<&str> = v.split('.').collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    });
+    let sha = rev.len() == 40 && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    release || sha
+}
+
+/// Complete each open Dependabot PR that moves the method's pin
+/// (ASDLC-G5QB). Dependabot rewrites the `uses:` refs only; the PR checks
+/// also want the process page of the new version and the
+/// `spl-asdlc-version` input equal to it. The bridge writes both on
+/// Dependabot's branch, as its App, so the PR then takes the path of any
+/// PR. Idempotent: a branch already complete is left alone, and a branch
+/// Dependabot recreates is completed again at the next tick.
+pub fn complete_updates(t: &Tick, log: &mut ActionLog, report: &mut Report) {
+    let pulls = match t.github.open_pulls(&t.repo, None) {
+        Ok(pulls) => pulls,
+        Err(e) => return t.unreadable(report, "method update", e),
+    };
+    let updates: Vec<PullRequest> = pulls
+        .into_iter()
+        .filter(|p| {
+            !p.cross_repository
+                && p.head_ref.starts_with(DEPENDABOT_BRANCH)
+                && p.author
+                    .as_ref()
+                    .is_some_and(|a| same_app("dependabot", &a.login))
+        })
+        .collect();
+    if updates.is_empty() {
+        return;
+    }
+    let default = match t.github.default_branch(&t.repo) {
+        Ok(v) => v,
+        Err(e) => return t.unreadable(report, "method update", e),
+    };
+    let base = match workflows(t, &default) {
+        Ok(files) => pin::resolve(&files).ok(),
+        Err(e) => return t.unreadable(report, "method update", e),
+    };
+    for pull in updates {
+        let files = match workflows(t, &pull.head_ref) {
+            Ok(files) => files,
+            Err(e) => {
+                t.unreadable(report, "method update", e);
+                continue;
+            }
+        };
+        let pin = match pin::resolve(&files) {
+            Ok(pin) => pin,
+            Err(pin::PinError::NoCaller) => continue,
+            Err(e) => {
+                report
+                    .notes
+                    .push(format!("method update PR #{}: {e}", pull.number));
+                continue;
+            }
+        };
+        if base.as_ref() == Some(&pin) || !is_exact(&pin.rev) {
+            continue;
+        }
+        complete_update(t, log, report, &pull, &pin, base.as_ref(), files);
+    }
+}
+
+fn complete_update(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    pull: &PullRequest,
+    pin: &Pin,
+    base: Option<&Pin>,
+    files: Vec<(String, String)>,
+) -> bool {
+    // A SHA pin names no version an input accepts: its input stays.
+    if let Some(old) = base.filter(|_| pin.rev.starts_with('v')) {
+        for (path, text) in files {
+            let next = text.replace(
+                &format!("spl-asdlc-version: {}", old.rev),
+                &format!("spl-asdlc-version: {}", pin.rev),
+            );
+            if next != text
+                && t.act(
+                    log,
+                    report,
+                    "method update",
+                    "complete method update",
+                    json!({"pull": pull.number, "path": path, "version": pin.rev}),
+                    || {
+                        t.github
+                            .put_file(
+                                &t.repo,
+                                &pull.head_ref,
+                                &path,
+                                &next,
+                                &format!(
+                                    "chore: name SPL-ASDLC {} in the workflow inputs",
+                                    pin.rev
+                                ),
+                            )
+                            .map_err(|e| e.to_string())
+                    },
+                )
+                .is_none()
+            {
+                return false;
+            }
+        }
+    }
+    let page = match t.github.file(&pin.repo, PROCESS_SOURCE, &pin.rev) {
+        Ok(page) => page,
+        Err(e) => {
+            t.unreadable(report, "method update", e);
+            return false;
+        }
+    };
+    let current = t.github.file(&t.repo, PROCESS_PAGE, &pull.head_ref);
+    if matches!(current, Ok(ref text) if *text == page) {
+        return true;
+    }
+    t.act(
+        log,
+        report,
+        "method update",
+        "update process page",
+        json!({"pull": pull.number, "version": pin.rev}),
+        || {
+            t.github
+                .put_file(
+                    &t.repo,
+                    &pull.head_ref,
+                    PROCESS_PAGE,
+                    &page,
+                    &format!("chore: refresh SPL-ASDLC {} process page", pin.rev),
+                )
+                .map_err(|e| e.to_string())
+        },
+    )
+    .is_some()
 }
 
 fn write_files(
@@ -829,5 +992,95 @@ mod tests {
             })
             .expect("the bridge writes the pin update");
         assert!(reset < first_file);
+    }
+
+    #[test]
+    fn only_an_exact_release_or_a_full_sha_is_an_immutable_pin() {
+        assert!(is_exact("v1.21.3"));
+        assert!(is_exact("0123456789abcdef0123456789abcdef01234567"));
+        for moving in ["v1", "v1.21", "main", "v1.21.x", "v1..3", "0123abcd"] {
+            assert!(!is_exact(moving), "{moving}");
+        }
+    }
+
+    /// A Dependabot PR that moves the pin gets the new version's process page
+    /// and input from the bridge; a complete one gets nothing (ASDLC-G5QB).
+    #[test]
+    fn a_dependabot_method_update_is_completed_once() {
+        let repo = RepoSlug::parse("example-org/acme").unwrap();
+        let method = RepoSlug::parse("example-org/spl-asdlc").unwrap();
+        let branch = "dependabot/github_actions/example-org/spl-asdlc-1.22.0";
+        let path = ".github/workflows/release-cut.yml";
+        let caller = |rev: &str| {
+            format!(
+                "on: workflow_dispatch\njobs:\n  cut:\n    uses: example-org/spl-asdlc/.github/workflows/asdlc-release-cut.yml@{rev}\n    with:\n      spl-asdlc-version: v1.21.0\n"
+            )
+        };
+        let github = FakeGitHub::new();
+        let mut pull = pull_request(9);
+        pull.head_ref = branch.into();
+        pull.cross_repository = false;
+        pull.author = Some(Actor {
+            login: format!("{}[bot]", "dependabot"),
+            is_bot: true,
+        });
+        let mut other = pull_request(10);
+        other.head_ref = "dependabot/github_actions/actions/checkout-5".into();
+        other.cross_repository = false;
+        other.author = pull.author.clone();
+        {
+            let mut state = github.state.borrow_mut();
+            state.default_branch.insert(repo.clone(), "main".into());
+            state.open_pulls.insert(repo.clone(), Ok(vec![pull, other]));
+            for (at, rev) in [("main", "v1.21.0"), (branch, "v1.22.0")] {
+                state
+                    .files
+                    .insert((repo.clone(), at.into(), path.into()), Ok(caller(rev)));
+                state.files.insert(
+                    (repo.clone(), at.into(), ".spl-asdlc/process.md".into()),
+                    Ok("old page".into()),
+                );
+            }
+            state.files.insert(
+                (method, "v1.22.0".into(), "docs/agents/process.md".into()),
+                Ok("new page".into()),
+            );
+        }
+        let config = crate::config::spec_example::config();
+        let tracker = FakeTracker::new("ABC");
+        let signal = Recorder::default();
+        let tick = Tick {
+            config: &config,
+            repo: repo.clone(),
+            github: &github,
+            tracker: &tracker,
+            signal: &signal,
+            github_login: "example-app".into(),
+            now: Timestamp::parse("2026-12-01T12:00:00Z").unwrap(),
+            deadline: None,
+            dry_run: false,
+            method_texts: Default::default(),
+            low_quota: false,
+        };
+        let mut log = ActionLog::in_memory();
+        let mut report = Report::default();
+
+        complete_updates(&tick, &mut log, &mut report);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        let writes = github.writes();
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert!(writes.iter().all(|w| w.contains(branch)), "{writes:?}");
+        let state = github.state.borrow();
+        let file = |p: &str| {
+            state.files[&(repo.clone(), branch.to_string(), p.to_string())]
+                .clone()
+                .unwrap()
+        };
+        assert!(file(path).contains("spl-asdlc-version: v1.22.0"));
+        assert_eq!(file(".spl-asdlc/process.md"), "new page");
+        drop(state);
+
+        complete_updates(&tick, &mut log, &mut report);
+        assert_eq!(github.writes().len(), 2);
     }
 }

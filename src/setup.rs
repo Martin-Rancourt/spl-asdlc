@@ -1,6 +1,6 @@
 //! The files of a project's setup PR, from a host's answers
 //! (`docs/setup/README.md`): the configuration's shape, the workflow
-//! callers pinned at the minor line of the embedded version, the process
+//! callers pinned at the exact embedded version, the process
 //! page of that version and the agent file. The host opens the PR with its
 //! own GitHub identity: the setup PR is the person's, and its workflow files
 //! need "Workflows: write" (`docs/setup/github-app.md`). The App, its
@@ -15,7 +15,7 @@
 use serde::Serialize;
 
 use crate::config::{DEFAULT_PATH, TrackerKind, is_angle_key, is_product_name};
-use crate::embed::{VERSION, minor_line};
+use crate::embed::VERSION;
 use crate::github::RepoSlug;
 
 /// What the host asks the person before the setup PR.
@@ -148,7 +148,7 @@ pub fn files(answers: &Answers) -> Result<SetupPr, String> {
     {
         return Err(format!("\"{}\" is not a GitHub App slug", a.app_slug));
     }
-    let line = minor_line(VERSION);
+    let line = format!("v{VERSION}");
     let mut files = vec![SetupFile {
         path: DEFAULT_PATH.to_string(),
         content: config(a),
