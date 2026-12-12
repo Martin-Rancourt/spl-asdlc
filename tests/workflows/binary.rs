@@ -140,5 +140,8 @@ fn the_fetch_step_of_each_reusable_workflow_refuses_a_release_whose_author_is_no
             "{file} ({id}): resolve_release passes over another publisher's release"
         );
     }
+    // The copies' behaviour runs a bash script and a fake `gh`: Unix only,
+    // like the module that holds it.
+    #[cfg(unix)]
     crate::release_cut::a_release_not_the_apps_or_unattested_never_runs();
 }
