@@ -6248,3 +6248,267 @@ fn the_owners_head_approval_counts_only_when_no_independent_agent_exists() {
         assert_eq!(merged(&w), single);
     }
 }
+
+// ---- rule L3HU: a ticket waiting for its angle reviews is blocked by them ----
+
+impl World {
+    /// A world whose tracker keeps implementation blocks, listed among
+    /// `blocked_by` too when `livela_shaped` (ASDLC-QFSB).
+    fn with_implementation_blocks(livela_shaped: bool) -> World {
+        let mut w = World::new();
+        w.tracker.implementation_blocks = true;
+        w.tracker.implementation_in_blocked_by = livela_shaped;
+        w
+    }
+
+    /// What keeps `key` from being served, as a tracker with implementation
+    /// blocks reads it: a release block of an item not resolved, an
+    /// implementation block of an item before To Deploy. Sorted.
+    fn holding(&self, key: &str) -> Vec<String> {
+        let rel = crate::tracker::Tracker::relations(&self.tracker, key).unwrap();
+        let state = |k: &str| self.tracker.item(k).state;
+        let implementation = |k: &str| rel.blocked_by_implementation.iter().any(|r| r.other == k);
+        let mut out: Vec<String> = rel
+            .blocked_by
+            .iter()
+            .filter(|r| !implementation(&r.other) && !state(&r.other).is_resolved())
+            .chain(rel.blocked_by_implementation.iter().filter(|r| {
+                !matches!(
+                    state(&r.other).status,
+                    Some(Status::ToDeploy | Status::PostDeploy | Status::Done | Status::Canceled)
+                )
+            }))
+            .map(|r| r.other.clone())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Every item that blocks `key`, of either kind, whatever its state.
+    fn related_blockers(&self, key: &str) -> Vec<String> {
+        let rel = crate::tracker::Tracker::relations(&self.tracker, key).unwrap();
+        let mut out: Vec<String> = rel
+            .blocked_by
+            .into_iter()
+            .chain(rel.blocked_by_implementation)
+            .map(|r| r.other)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// The angle sub-items of the PR's round at its current head, sorted.
+fn head_angles(w: &World, ticket: &str, pr: &PullRequest) -> Vec<String> {
+    let scope = texts::round_scope(&pr.url, &pr.head_sha);
+    let mut angles: Vec<String> = children_of(w, ticket)
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                texts::bridge_item(&c.description, c.parent.as_deref()),
+                Some(BridgeItem::Angle { scope: s, .. }) if s == scope
+            )
+        })
+        .map(|c| c.key)
+        .collect();
+    angles.sort();
+    angles
+}
+
+#[test]
+fn a_ticket_is_not_served_while_its_angle_reviews_are_open_and_served_again_once_they_are_done() {
+    use crate::tracker::Tracker;
+    for livela_shaped in [false, true] {
+        let w = World::with_implementation_blocks(livela_shaped);
+        let pr = in_review(&w, 7);
+        let angles = head_angles(&w, "ABC-7", &pr);
+        assert!(!angles.is_empty());
+        // Blocked through the implementation, by the angles only.
+        let implementation: Vec<String> = w
+            .tracker
+            .relations("ABC-7")
+            .unwrap()
+            .blocked_by_implementation
+            .into_iter()
+            .map(|r| r.other)
+            .collect();
+        assert_eq!(implementation, angles, "livela_shaped={livela_shaped}");
+        assert_eq!(
+            w.holding("ABC-7"),
+            angles,
+            "not served while the review is pending"
+        );
+        let relates = w
+            .tracker
+            .writes()
+            .into_iter()
+            .filter(|l| l.contains("BlocksImplementation ABC-7"))
+            .count();
+        assert_eq!(relates, angles.len(), "one block per angle");
+        quiet(&w);
+
+        // The reviews are done: nothing holds the ticket, and the bridge
+        // leaves no relation behind.
+        for a in &angles {
+            w.tracker.set_status(a, Status::Done, None).unwrap();
+        }
+        assert!(w.holding("ABC-7").is_empty(), "served again");
+        let (report, _) = w.tick(false);
+        assert!(report.ok(), "{report:?}");
+        assert!(w.related_blockers("ABC-7").is_empty());
+        quiet(&w);
+    }
+}
+
+#[test]
+fn a_new_round_moves_the_tickets_block_to_its_own_angles_and_leaves_no_relation_behind() {
+    for livela_shaped in [false, true] {
+        let w = World::with_implementation_blocks(livela_shaped);
+        let mut pr = green(pull_request(7));
+        w.ticket("ABC-1", Status::InProgress, &pr);
+        w.open(pr.clone());
+        assert!(w.tick(false).0.ok());
+        let old = head_angles(&w, "ABC-1", &pr);
+        assert_eq!(w.holding("ABC-1"), old);
+        // A conflict sends the PR back: its implementer is served the ticket.
+        pr.mergeable = crate::github::Mergeable::Conflicting;
+        w.open(pr.clone());
+        w.github
+            .state
+            .borrow_mut()
+            .conflict_files
+            .insert((repo(), 7), Ok(vec!["src/lib.rs".into()]));
+        assert!(w.tick(false).0.ok());
+        assert_eq!(
+            w.tracker.item("ABC-1").state.status,
+            Some(Status::InProgress)
+        );
+        assert!(
+            w.related_blockers("ABC-1").is_empty(),
+            "back to its implementer, no review holds it"
+        );
+        // A new head opens a new round: the ticket waits for it alone.
+        pr.mergeable = crate::github::Mergeable::Mergeable;
+        pr.draft = false;
+        pr.head_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into();
+        w.open(pr.clone());
+        assert!(w.tick(false).0.ok());
+        let new = head_angles(&w, "ABC-1", &pr);
+        assert!(new.iter().all(|k| !old.contains(k)));
+        assert_eq!(
+            w.related_blockers("ABC-1"),
+            new,
+            "livela_shaped={livela_shaped}"
+        );
+        assert_eq!(w.holding("ABC-1"), new);
+        quiet(&w);
+    }
+}
+
+#[test]
+fn a_superseded_rounds_block_left_on_the_ticket_is_removed() {
+    use crate::tracker::{RelationKind, Tracker};
+    let w = World::with_implementation_blocks(true);
+    let mut pr = green(pull_request(7));
+    w.ticket("ABC-1", Status::InProgress, &pr);
+    w.open(pr.clone());
+    assert!(w.tick(false).0.ok());
+    let old = head_angles(&w, "ABC-1", &pr);
+    // A new head reaches its round while the old round still blocks the
+    // ticket (a block laid by hand, or one a send-back failed to remove).
+    pr.head_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into();
+    w.tracker
+        .set_status("ABC-1", Status::InProgress, None)
+        .unwrap();
+    w.open(pr.clone());
+    assert!(w.tick(false).0.ok());
+    let new = head_angles(&w, "ABC-1", &pr);
+    for a in &old {
+        assert_eq!(w.tracker.item(a).state.status, Some(Status::Canceled));
+    }
+    assert_eq!(w.related_blockers("ABC-1"), new, "no orphan relation");
+    // An old angle's block laid again by hand goes at the next tick.
+    w.tracker
+        .relate(&old[0], "ABC-1", RelationKind::BlocksImplementation)
+        .unwrap();
+    assert!(w.tick(false).0.ok());
+    assert_eq!(w.related_blockers("ABC-1"), new);
+    quiet(&w);
+}
+
+#[test]
+fn a_block_already_on_the_ticket_is_kept_with_its_kind_and_never_doubled() {
+    use crate::tracker::{RelationKind, Tracker};
+    let w = World::with_implementation_blocks(false);
+    let pr = in_review(&w, 7);
+    let angles = head_angles(&w, "ABC-7", &pr);
+    // A person turned one angle's block into a release block.
+    for r in w
+        .tracker
+        .relations("ABC-7")
+        .unwrap()
+        .blocked_by_implementation
+    {
+        if r.other == angles[0] {
+            w.tracker.unrelate(&r.id).unwrap();
+        }
+    }
+    w.tracker
+        .relate(&angles[0], "ABC-7", RelationKind::Blocks)
+        .unwrap();
+    quiet(&w);
+    let rel = w.tracker.relations("ABC-7").unwrap();
+    assert_eq!(
+        rel.blocked_by
+            .iter()
+            .map(|r| r.other.clone())
+            .collect::<Vec<_>>(),
+        vec![angles[0].clone()],
+        "its kind is kept"
+    );
+    assert!(
+        !rel.blocked_by_implementation
+            .iter()
+            .any(|r| r.other == angles[0]),
+        "never doubled"
+    );
+}
+
+#[test]
+fn a_ticket_sent_back_for_changes_is_no_longer_held_by_its_open_angles() {
+    let w = World::with_implementation_blocks(true);
+    let mut pr = in_review(&w, 7);
+    assert!(!w.holding("ABC-7").is_empty());
+    pr.reviews = vec![review(
+        "coordinator-login",
+        "CHANGES_REQUESTED",
+        &pr.head_sha,
+        "redo",
+    )];
+    w.open(pr);
+    assert!(w.tick(false).0.ok());
+    assert_eq!(
+        w.tracker.item("ABC-7").state.status,
+        Some(Status::InProgress)
+    );
+    assert!(
+        w.related_blockers("ABC-7").is_empty(),
+        "its implementer's turn"
+    );
+    quiet(&w);
+}
+
+#[test]
+fn without_implementation_blocks_the_ticket_gets_no_block_from_its_angles() {
+    let w = World::new();
+    in_review(&w, 7);
+    assert!(w.related_blockers("ABC-7").is_empty());
+    assert!(
+        !w.tracker
+            .writes()
+            .iter()
+            .any(|l| l.contains("ABC-7") && l.starts_with("relate") && l.ends_with("ABC-7"))
+    );
+}
