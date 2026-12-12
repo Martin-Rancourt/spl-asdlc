@@ -1021,7 +1021,7 @@ mod tests {
         pull.head_ref = branch.into();
         pull.cross_repository = false;
         pull.author = Some(Actor {
-            login: "dependabot[bot]".into(),
+            login: format!("{}[bot]", "dependabot"),
             is_bot: true,
         });
         let mut other = pull_request(10);
