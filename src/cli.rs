@@ -698,6 +698,9 @@ fn tick(
             None => ActionLog::in_memory(),
         };
         let mut report = crate::tick::Report::default();
+        if sync_pins {
+            crate::tick::pin_update::complete_updates(&t, &mut log, &mut report);
+        }
         let aligned = !sync_pins || crate::tick::pin_update::reconcile(&t, &mut log, &mut report);
         if aligned {
             let normal = crate::tick::run(&t, &mut log);

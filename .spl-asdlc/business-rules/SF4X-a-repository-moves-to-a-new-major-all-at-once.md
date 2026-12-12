@@ -4,7 +4,7 @@ Status: Enforced
 
 ## Rule
 
-The bridge refuses to cut a cycle in a repository that is only partly migrated to its major: workflow callers that name an older major, or, on a tracker that holds release steps, a step PR (`qa/<candidate>/<angle>`) still open or a verdict file committed on a release branch in flight. The refusal says why, and `doctor` reports the repository as not migrated. It is the one refusal of a cut, the same as for a pin that lags the bridge's minor line (ASDLC-Z4RH). From one major to the next the bridge opens no pin-update PR: the migration is the project's deliberate change (`docs/setup/migrating-to-2.md`).
+The bridge refuses to cut a cycle in a repository that is only partly migrated to its major: workflow callers that name an older major, or, on a tracker that holds release steps, a step PR (`qa/<candidate>/<angle>`) still open or a verdict file committed on a release branch in flight. The refusal says why, and `doctor` reports the repository as not migrated. It is the one refusal of a cut, the same as for callers still on a moving minor line (ASDLC-Z4RH, ASDLC-G5QB). From one major to the next the bridge opens no pin-update PR: the migration is the project's deliberate change (`docs/setup/migrating-to-2.md`).
 
 ## Evidence
 

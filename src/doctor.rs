@@ -1126,28 +1126,40 @@ fn migration_check(
     }
 }
 
-/// Whether the ref the callers name is the minor line of the version the
-/// host embeds: `vX.Y`, or an exact `vX.Y.Z` of that line.
+/// Whether the ref the callers name fits the version the host embeds: its
+/// minor line `vX.Y`, or an exact release `vX.Y.Z` of its major whose minor
+/// line is no newer than its own. An exact release is the pin the method asks for (BR-ASDLC-023):
+/// its updates arrive by Dependabot's PRs, so one behind the host is not a
+/// fault (ASDLC-G5QB).
 fn embedded_check(pin: &Pin, version: &str) -> Check {
     let line = crate::embed::minor_line(version);
     let rev = pin.rev.as_str();
+    let numbers = |v: &str| -> Option<Vec<u64>> {
+        let parts: Option<Vec<u64>> = v.split('.').map(|p| p.parse().ok()).collect();
+        parts.filter(|p| p.len() == 3)
+    };
+    let exact = rev.strip_prefix('v').and_then(numbers);
+    let ours = numbers(version);
     if rev == line {
         check(
             EMBEDDED,
             Verdict::Ok,
-            format!("the callers name {line}, the minor line of the embedded spl-asdlc {version}"),
-        )
-    } else if rev.strip_prefix(line.as_str()).is_some_and(|rest| {
-        rest.strip_prefix('.')
-            .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-    }) {
-        check(
-            EMBEDDED,
-            Verdict::Ok,
             format!(
-                "the callers name {rev}, of {line}, the minor line of the embedded spl-asdlc {version}; {line} would bring the line's fixes"
+                "the callers name {line}, the minor line of the embedded spl-asdlc {version}; pin an exact release instead"
             ),
         )
+    } else if let (Some(pinned), Some(ours)) = (&exact, &ours)
+        && pinned[0] == ours[0]
+        && pinned[1] <= ours[1]
+    {
+        let detail = if pinned[..2] == ours[..2] {
+            format!("the callers name {rev}, of the line of the embedded spl-asdlc {version}")
+        } else {
+            format!(
+                "the callers name {rev}, behind the embedded spl-asdlc {version}; Dependabot's update PR brings them forward"
+            )
+        };
+        check(EMBEDDED, Verdict::Ok, detail)
     } else if let (Some(pinned), Some(ours)) = (
         crate::tick::pin_update::major_of(rev),
         crate::tick::pin_update::major_of(&line),
@@ -1636,7 +1648,7 @@ fn fix_of(name: &str, config: &Config) -> Fix {
             "docs/setup/migrating-to-2.md",
         ),
         EMBEDDED => (
-            "Move every workflow caller of the method to the minor line the host embeds (@vX.Y), in a PR of the project.",
+            "Pin every workflow caller of the method to an exact release of the host's major, of its minor line or an older one (@vX.Y.Z), in a PR of the project, and let Dependabot propose the updates.",
             REPOSITORY,
         ),
         "tracker" => (
@@ -1786,6 +1798,22 @@ mod tests {
         let c = embedded_check(&pin, "2.0.0");
         assert_eq!(c.verdict, Verdict::Invalid);
         assert!(c.detail.starts_with("not migrated:"), "{}", c.detail);
+        let at = |rev: &str| Pin {
+            repo: pin.repo.clone(),
+            rev: rev.into(),
+        };
+        // An exact release of the major, the host's or older, waits for
+        // Dependabot; a newer one is not the bridge's (ASDLC-G5QB).
+        for (rev, verdict) in [
+            ("v2.3.1", Verdict::Ok),
+            ("v2.1.0", Verdict::Ok),
+            ("v2.3", Verdict::Ok),
+            ("v2.4.0", Verdict::Invalid),
+            ("v2.3.2", Verdict::Ok),
+            ("v1.9.0", Verdict::Invalid),
+        ] {
+            assert_eq!(embedded_check(&at(rev), "2.3.1").verdict, verdict, "{rev}");
+        }
 
         let config = config();
         let repo = RepoSlug::parse("example-org/acme").unwrap();
@@ -2226,6 +2254,8 @@ mod tests {
             ("v1.4", Verdict::Ok),
             ("v1.4.0", Verdict::Ok),
             ("v1.4.9", Verdict::Ok),
+            ("v1.3.5", Verdict::Ok),
+            ("v1.5.0", Verdict::Invalid),
             ("v1", Verdict::Invalid),
             ("v1.3", Verdict::Invalid),
             ("v1.40", Verdict::Invalid),

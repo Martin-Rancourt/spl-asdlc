@@ -8,7 +8,7 @@ A repository moves to version 2 all at once. A repository whose workflows name a
 
 - **The release note.** The writer writes the note in the result of the step « Write the release note of <candidate> », as `{"en": "…", "fr": "…"}`, both texts non-empty; the reviewer, when one is configured, approves it in the review step. At the GO the bridge replaces the version's section of the CHANGELOG, and the version's file under `release.changelog_dir` when it is set, by the approved note under the same heading, in **one commit** on the release branch (`chore(release): the release note of vX.Y.Z`), then tags that commit. A pass that finds the note already committed tags it without a second commit. A release branch that moved since the candidate by anything else is never tagged on its tip: the next candidate is.
 - **The QA angles and the verdict.** Each angle writes its report, and the coordinator its verdict, in the result of its step. No `qa/<candidate>/<angle>` branch, no PR, no file under `release.record`.
-- **No automatic pin update across majors.** Within a major, the bridge keeps opening the pin-update PR that moves the callers to its minor line. From one major to the next it opens none: the migration is a deliberate change.
+- **No automatic pin update across majors.** Within a major, updates of an exact pin arrive by Dependabot, and the bridge's pin-update PR only moves callers still on a moving minor line to its exact release. From one major to the next it opens none: the migration is a deliberate change.
 
 ## How to migrate
 
