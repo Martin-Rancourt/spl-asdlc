@@ -1,0 +1,45 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v2.0.0-rc.1",
+  "angle": "security",
+  "item": "ASDLC-7VYQ",
+  "verdict": "hold",
+  "checked": [
+    "Tag v2.0.0-rc.1 (2ae2087) annotation: Release-Class routine, base v1.21.0; branch cut from the tag, an ancestor of release/2026-12-08-18-07-utc",
+    "Release brief on the release item: tickets JA54, 9Q7J, 27KN, 8HTX, K2H4, 9SVH, RM8S, 7RBK and the business rules touched (2W8R, BR-ASDLC-001, BR-ASDLC-022, Q8MV, SF4X); diff v1.21.0..v2.0.0-rc.1 (65 files) as orientation",
+    "src/tracker/steps.rs, src/tracker/livela.rs and src/tracker/livela/socket.rs: release-step contract (create_release_step, release_steps, StepWrite author and author_kind)",
+    "src/tick/release_steps.rs: who counts as a step's author (refusal, owners, counted), read(), check_before_tag(); src/tick/release.rs step_round, on_go and commit_note",
+    "src/tick/release_note.rs: Approved::parse, committed_files, note_paths; the note committed on the release branch at the GO with no PR",
+    "Livela core at origin/main (a601046a), as the tracker the steps live in: crates/livela-core/src/store/release_steps.rs (give_step_result, create_release_step), store.rs set_field of result and the absence of any assignee guard on release_step items, store/verdict_requests.rs (screen verdict signed as the owner)",
+    "Rule 2W8R as rewritten in this candidate and V7QD as at v1.21.0 (a verdict PR counts only from a release coordinator or with one's approval), to compare who may give the GO before and after",
+    ".github/workflows/: every caller pinned to v1.21; asdlc-release-publish.yml no longer reads a verdict file from git (the GO now rests on the bridge's tracker read alone); uses: of external actions",
+    ".spl-asdlc/angles/security.md notes and its checks: scripts/check-no-instance-names.sh run on the candidate (exit 0, forbidden words not set locally); cargo test --locked run on the candidate (result in the PR body)"
+  ],
+  "findings": [
+    {
+      "id": "security-1",
+      "blocking": true,
+      "class": "A release-step result counts on the strength of a tracker field that any tracker writer can set (the step's current assignee), so whoever can write in the tracker gives the release's GO",
+      "variants": [
+        "consolidation step: src/tick/release_steps.rs refusal() accepts the verdict of the step's current assignee, of any kind; reassigning the consolidation step to oneself then writing a `go` verdict gives the GO",
+        "angle steps: the same check accepts a report from whoever is the angle step's current assignee; a forged empty `go` report marks the angle Merged",
+        "release-note step: the note written by the note step's current assignee is committed by the bridge into CHANGELOG.md (and changelog_dir) at the GO, with no PR and no review",
+        "unassigned steps (no release.coordinator_assignee, an angle or note assignee unknown to the tracker): created for any agent, so any agent that takes one (status In Progress assigns it) becomes the author that counts"
+      ],
+      "summary": "In 2.0 a step's result counts when its author is the step's assignee read live at each pass, and any Livela participant can reassign a step and write its result, so one agent alone can give a candidate its GO, tag and publish",
+      "anchor": "src/tick/release_steps.rs:68 refusal() (first branch: step.item.assignee == write author, any author_kind) and owners(); used by read() for angle, note and consolidation steps; Livela core crates/livela-core/src/store/release_steps.rs give_step_result",
+      "evidence": "Read on v2.0.0-rc.1. refusal() returns None (counts) as soon as the write's author id equals step.item.assignee, the assignee the bridge reads from the tracker at that pass; author_kind is only checked for the owners list. The Livela core (origin/main a601046a) has no ACL per item and no guard on a release_step's assignee: update_item assignee is open to any participant, and give_step_result checks only the schema, never the author. Attacker: any Livela participant of the instance (an agent, or an agent driven by injected content). Path: update_item(security angle step, assignee=self) + give_step_result(valid report, findings [], go); update_item(consolidation step, assignee=self) + give_step_result(verdict go); same for the note step when configured. At the next pass read() marks the angle Merged, takes the verdict Go, check_before_tag() passes, on_go() commits the note and tags; asdlc-release-publish.yml in 2.0 no longer reads any verdict from git, so nothing else checks it, and the moving v2.x tag reaches every caller. At v1.21.0 the same GO needed a verdict PR whose author is a configured release coordinator or approved by one (V7QD), or a tracker comment from a person (2W8R): an identity pinned outside the tracker or a human. Protection relied on: none configured on this path (Livela has no per-item ACL; review.angles = [] in .spl-asdlc/config.toml). Obvious direction: pin who may write each step at its creation (the configured assignee or role, kept by the bridge or as a step field the tracker refuses to change), and never derive the counted author from a field the attacker can write.",
+      "testable": true,
+      "proposed_test": "tick::release_tests: a step reassigned after its creation to another agent, which then writes a go report or verdict, does not count (the angle stays Offered, the verdict Missing, nothing is tagged), for the angle, consolidation and release-note steps and for an unassigned step"
+    },
+    {
+      "id": "security-2",
+      "blocking": false,
+      "summary": "The release note the bridge commits at the GO goes straight onto the release branch with no PR, so no guard (check-no-instance-names, BR-ASDLC-001) ever scans its text",
+      "anchor": "src/tick/release.rs commit_note() / src/tick/release_note.rs Approved::parse and committed_files()",
+      "evidence": "Read on v2.0.0-rc.1. Approved::parse accepts any non-empty `en` and `fr` strings (no size limit, no scan); Livela's check_release_note checks the same shape only. committed_files writes them as they are into CHANGELOG.md and the changelog_dir file, and commit_note commits that on the release branch, then the GO tags it. In v1.21 the note reached the branch through a PR whose `guards` check ran scripts/check-no-instance-names.sh. A note that names an agent, a participant id, an email or a tracker URL lands in the repository and the published crate. Needs a careless or hostile note writer, hence non-blocking. Obvious direction: run the same instance-name scan (and a size bound) on the step's note before committing it.",
+      "testable": true,
+      "proposed_test": "release_note: a note step result carrying an identifier form that check-no-instance-names refuses is not committed and is told on the step"
+    }
+  ]
+}

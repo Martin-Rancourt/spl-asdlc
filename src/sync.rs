@@ -40,6 +40,7 @@ use crate::lock::TickLock;
 use crate::method::checks::{self, CheckState};
 use crate::method::contract::Verdict;
 use crate::method::release::shape::Shape;
+use crate::method::vocabulary::Status;
 use crate::quota::Pace;
 use crate::tick::link::link_action_url;
 use crate::tracker::{Checks, PrReviews, PrStatus, Tracker};
@@ -375,6 +376,19 @@ fn run(
     // bounded number per pass: each is read in turn however many there are.
     let mut followed_read = 0;
     if stop.is_none() {
+        // A settled PR must not become a permanent GitHub poll. Decide from
+        // the tracker facts we already mirrored: an updated PR is still
+        // discovered by `updated_pull_rows`, so a reopen or a newly linked
+        // PR re-enters the normal path without polling every old PR.
+        let settled: Vec<String> = memory
+            .followed
+            .keys()
+            .filter(|url| !done.contains(*url) && !needs_github(tracker, url))
+            .cloned()
+            .collect();
+        for url in settled {
+            memory.followed.remove(&url);
+        }
         let all: Vec<(String, u64)> = memory
             .followed
             .iter()
@@ -513,6 +527,38 @@ fn run(
         ok: !stuck && saved && tally.failures.is_empty(),
         message,
     }
+}
+
+/// Whether a followed PR can still change a ticket's GitHub facts.
+///
+/// Tracker errors fail closed: the PR stays followed. Resolved tickets need
+/// nothing, and Post Deploy needs only its tracker contract once every linked
+/// PR has already been recorded closed or released. A merely merged PR stays
+/// followed until a publication turns that fact into `Released`.
+fn needs_github(tracker: &dyn Tracker, pr_url: &str) -> bool {
+    let Ok(keys) = tracker.items_linked_to_pr(pr_url) else {
+        return true;
+    };
+    // It may be followed because handling (including laying its link) failed.
+    // With no tracker link yet there is no settled fact from which to drop it.
+    if keys.is_empty() {
+        return true;
+    }
+    keys.into_iter().any(|key| {
+        let Ok(item) = tracker.get(&key) else {
+            return true;
+        };
+        if item.archived || item.state.is_resolved() {
+            return false;
+        }
+        if item.state.status != Some(Status::PostDeploy) {
+            return true;
+        }
+        !matches!(
+            tracker.pr_status(&key, pr_url),
+            Ok(Some(PrStatus::Released(_) | PrStatus::Closed))
+        )
+    })
 }
 
 /// Why a pass stopped before the end of its work.

@@ -383,6 +383,81 @@ fn a_followed_pr_is_read_until_its_tickets_are_resolved() {
 }
 
 #[test]
+fn post_deploy_tickets_do_not_read_their_settled_prs_again() {
+    let t = FakeTracker::default();
+    let g = github();
+    let log = log("post-deploy-settled");
+    let mut followed = BTreeMap::new();
+    for number in 1..=120 {
+        let key = format!("ABC-{number}");
+        let url = named(number, "old").url;
+        t.seed(&key, "T", COMPLETE, Status::PostDeploy, &[]);
+        t.link_pr(&key, &url, "old").unwrap();
+        t.record_pr_status(&key, &url, &PrStatus::Released("acme-v1.0.0".into()))
+            .unwrap();
+        followed.insert(url, number);
+    }
+    save(
+        &memory_path(&log),
+        &Memory {
+            followed,
+            ..Memory::default()
+        },
+    )
+    .unwrap();
+    let writes = t.writes().len();
+
+    let out = sync(&t, &g, &log);
+
+    assert!(out.ok, "{out:?}");
+    assert!(g.state.borrow().sync_reads.is_empty(), "no PR batch read");
+    assert!(load(&memory_path(&log)).unwrap().followed.is_empty());
+    assert_eq!(t.writes().len(), writes, "tracker-only decision, no write");
+}
+
+#[test]
+fn an_open_pr_and_an_unpublished_merge_stay_followed() {
+    let t = FakeTracker::default();
+    let g = github();
+    let log = log("post-deploy-actionable");
+    let open_pr = named(7, "open");
+    let merged_pr = named(8, "merged");
+    for (key, pr, status) in [
+        ("ABC-7", &open_pr, PrStatus::Open(Checks::Passing)),
+        ("ABC-8", &merged_pr, PrStatus::Merged),
+    ] {
+        t.seed(key, "T", COMPLETE, Status::PostDeploy, &[]);
+        t.link_pr(key, &pr.url, "pr").unwrap();
+        t.record_pr_status(key, &pr.url, &status).unwrap();
+    }
+    save(
+        &memory_path(&log),
+        &Memory {
+            followed: BTreeMap::from([
+                (open_pr.url.clone(), open_pr.number),
+                (merged_pr.url.clone(), merged_pr.number),
+            ]),
+            ..Memory::default()
+        },
+    )
+    .unwrap();
+    open(&g, vec![open_pr.clone()]);
+    merged(&g, vec![merged_pr.clone()]);
+    g.state
+        .borrow_mut()
+        .updated_pulls
+        .insert(repo(), Ok(Vec::new()));
+
+    let out = sync(&t, &g, &log);
+
+    assert!(out.ok, "{out:?}");
+    assert_eq!(
+        g.state.borrow().sync_reads,
+        [vec![open_pr.number, merged_pr.number]]
+    );
+}
+
+#[test]
 fn a_spent_budget_stops_the_pass_says_so_and_the_next_resumes() {
     let t = FakeTracker::default();
     t.seed("ABC-12", "T", COMPLETE, Status::InProgress, &[]);

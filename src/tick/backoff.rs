@@ -24,7 +24,9 @@ use crate::action_log::{ActionLog, BACKOFF, REFUSED};
 use crate::github::{PullRequest, Timestamp, WriteError};
 use crate::method::texts;
 
-use super::merge::say_once;
+use crate::tracker::Decision;
+
+use super::merge::{for_tracker, say_once, say_once_on_item};
 use super::{Report, Tick};
 
 /// The first delay after a refusal, in seconds: one hour.
@@ -40,6 +42,9 @@ pub struct Gate<'a> {
     pub kind: &'static str,
     pub target: String,
     pub head: &'a str,
+    /// The ticket the PR implements, when it has one: a refusal for good
+    /// waits for a person, so it is asked on the ticket too (ASDLC-PPSS).
+    pub ticket: Option<&'a str>,
 }
 
 impl<'a> Gate<'a> {
@@ -49,9 +54,20 @@ impl<'a> Gate<'a> {
             kind,
             target: format!("pr#{}", pr.number),
             head: &pr.head_sha,
+            ticket: None,
         }
     }
+
+    /// The same write, on the PR of this ticket.
+    pub fn of_ticket(mut self, key: &'a str) -> Gate<'a> {
+        self.ticket = Some(key);
+        self
+    }
 }
+
+/// The marker kind of the bridge's request on a ticket whose PR's write
+/// GitHub refused for good.
+pub const ASK_KIND: &str = "refused-ask";
 
 /// A refusal a retry cannot change: its status and its normalised message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +251,8 @@ pub fn act<T>(
     );
     if let Some(r) = &refusal {
         tell(t, log, report, pr, gate, r);
+    } else if done.is_some() {
+        settle(t, log, report, pr, gate, None);
     }
     done
 }
@@ -271,6 +289,144 @@ fn tell(
             gate.kind, gate.head, r.status, r.message
         ),
     );
+    ask(t, log, report, pr, gate, r, &remedy);
+}
+
+/// The marker of the request on the ticket for this write, head and answer.
+fn ask_marker(pr: &PullRequest, gate: &Gate, r: &Refusal) -> String {
+    texts::marker(
+        ASK_KIND,
+        &[
+            ("pr", &pr.number.to_string()),
+            ("action", gate.kind),
+            ("head", gate.head),
+            ("reason", &r.reason()),
+        ],
+    )
+}
+
+/// Whether a request is the bridge's for this PR's write, whatever its head
+/// and answer.
+fn asks_for(question: &str, pr: &PullRequest, gate: &Gate) -> bool {
+    let marker = texts::marker(
+        ASK_KIND,
+        &[("pr", &pr.number.to_string()), ("action", gate.kind)],
+    );
+    question.contains(&format!("{} ", texts::token(&marker)))
+}
+
+/// A refusal for good waits for a person (a permission to grant, a rule of
+/// the repository to change), never for the implementer: the ticket, which
+/// stays In Review, asks it as a decision request where the tracker has
+/// them, once per write, head and answer, and in a comment elsewhere
+/// (ASDLC-PPSS). An earlier request of the same write is withdrawn.
+fn ask(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    pr: &PullRequest,
+    gate: &Gate,
+    r: &Refusal,
+    remedy: &str,
+) {
+    let Some(key) = gate.ticket else { return };
+    let text = format!(
+        "GitHub refused the {kind} of PR #{n} ({url}) at `{head}` (HTTP {status}: {message}).{remedy} \
+         Nothing in the ticket or the PR can change this answer: a person with access to the \
+         repository's settings or to the App's permissions has to act. Once that is done, answer \
+         this request; the bridge tries again within a day, or at once on a new head.",
+        kind = gate.kind,
+        n = pr.number,
+        url = pr.url,
+        head = texts::short(gate.head),
+        status = r.status,
+        message = r.message,
+    );
+    let current = ask_marker(pr, gate, r);
+    if !t.tracker.holds_decisions() {
+        say_once_on_item(
+            t,
+            log,
+            report,
+            key,
+            ASK_KIND,
+            &[
+                ("pr", &pr.number.to_string()),
+                ("action", gate.kind),
+                ("head", gate.head),
+                ("reason", &r.reason()),
+            ],
+            &text,
+        );
+        return;
+    }
+    let Some(ours) = settle(t, log, report, pr, gate, Some(&current)) else {
+        return;
+    };
+    if ours
+        .iter()
+        .any(|d| !d.withdrawn && texts::has_marker(&d.question, &current))
+    {
+        return;
+    }
+    let q = for_tracker(t, &format!("{text}\n\n{current}"));
+    t.act(
+        log,
+        report,
+        key,
+        "request refusal decision",
+        json!({"pr": pr.number, "action": gate.kind}),
+        || {
+            t.tracker
+                .request_decision(key, &q)
+                .map_err(|e| e.to_string())
+        },
+    );
+}
+
+/// Withdraw the bridge's open requests for this PR's write but the one that
+/// carries `keep`; on a success (`keep` `None`), every one. Returns the
+/// requests of this write, `None` when they could not be read.
+fn settle(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    pr: &PullRequest,
+    gate: &Gate,
+    keep: Option<&str>,
+) -> Option<Vec<Decision>> {
+    let key = gate.ticket?;
+    if !t.tracker.holds_decisions() {
+        return Some(Vec::new());
+    }
+    let ours: Vec<Decision> = match t.tracker.decisions(key) {
+        Ok(all) => all
+            .into_iter()
+            .filter(|d| d.by_bridge && asks_for(&d.question, pr, gate))
+            .collect(),
+        Err(e) => {
+            t.unreadable(report, key, format!("the decision requests: {e}"));
+            return None;
+        }
+    };
+    for d in ours
+        .iter()
+        .filter(|d| d.is_open() && !keep.is_some_and(|k| texts::has_marker(&d.question, k)))
+    {
+        t.act(
+            log,
+            report,
+            key,
+            "withdraw refusal decision",
+            json!({"pr": pr.number, "request": d.id}),
+            || {
+                t.tracker
+                    .withdraw_decision(key, &d.id)
+                    .map_err(|e| e.to_string())
+            },
+        );
+    }
+    Some(ours)
 }
 
 #[cfg(test)]

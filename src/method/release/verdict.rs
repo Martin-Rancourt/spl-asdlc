@@ -55,6 +55,8 @@ pub struct Judgment {
     pub blocking: bool,
     /// Why: required for a rejected finding, optional for an accepted one.
     pub reason: Option<String>,
+    pub class: Option<String>,
+    pub variants: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +196,8 @@ fn read(
                         None
                     }
                 };
+                let class = report::optional_class(f, &at, false, &mut errors);
+                let variants = report::optional_variants(f, &at, false, &mut errors);
                 let reason = text(f, "reason");
                 let blocking = f.get("blocking").and_then(Value::as_bool);
                 match accepted {
@@ -221,6 +225,8 @@ fn read(
                         accepted,
                         blocking: accepted && blocking == Some(true),
                         reason,
+                        class,
+                        variants,
                     });
                 }
             }
@@ -269,6 +275,8 @@ mod tests {
             anchor: "a".into(),
             evidence: "e".into(),
             testable: false,
+            class: None,
+            variants: Vec::new(),
             proposed_test: None,
         }
     }
@@ -296,6 +304,30 @@ mod tests {
 
     fn check(v: &Value) -> Result<Verdict, Vec<String>> {
         validate(&v.to_string(), "acme-v1.2.0-rc.1", &reports())
+    }
+
+    #[test]
+    fn coordinator_metadata_is_optional_and_validated_when_present() {
+        let mut v = good();
+        assert!(check(&v).is_ok());
+        v["findings"][0]["class"] = json!("Authorization binds the target");
+        v["findings"][0]["variants"] = json!(["other field at src/b.rs:2"]);
+        let verdict = check(&v).unwrap();
+        assert_eq!(
+            verdict.judgments[0].class.as_deref(),
+            Some("Authorization binds the target")
+        );
+        assert_eq!(verdict.judgments[0].variants, ["other field at src/b.rs:2"]);
+        v["findings"][0]["class"] = json!(false);
+        assert!(check(&v).unwrap_err().iter().any(|e| e.contains(".class")));
+        v["findings"][0].as_object_mut().unwrap().remove("class");
+        v["findings"][0]["variants"] = json!(["valid", 42]);
+        assert!(
+            check(&v)
+                .unwrap_err()
+                .iter()
+                .any(|e| e.contains(".variants"))
+        );
     }
 
     #[test]

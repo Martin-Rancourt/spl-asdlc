@@ -1,0 +1,32 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v2.0.0-rc.3",
+  "angle": "security",
+  "item": "ASDLC-YPRH",
+  "verdict": "go",
+  "checked": [
+    "Tag annotation of v2.0.0-rc.3: Release-Class routine, base v1.21.0, surfaces none; v2.0.0-rc.3 is b163b28 and is an ancestor of origin/release/2026-12-08-18-07-utc",
+    "Diff v2.0.0-rc.2..v2.0.0-rc.3 (5 paths): the JU5C fix (#319) in src/tick/release_steps.rs, its scenario test, docs/reference/05-release-cycle.md, and the rc.2 QA records; no workflow, action, Cargo.lock nor dependency changed since rc.2",
+    "rc.2 security-1 (ASDLC-JU5C, blocking) against its class (a step result that approves something not bound to what it approves): read() now reads the note step first, keeps its counted write's time, and review_approves() requires a counted review result with `approved: true` written strictly after that note write; a rejection, a result without `approved`, no note, or an approval older than the note holds notes_ready, and say_stale comments once. Test a_note_review_that_rejects_or_predates_the_note_holds_the_go passes. Fixed.",
+    "rc.1 security-1 (ASDLC-K4WG) still holds at rc.3: refusal() counts only the configured participant (pinned(), read from config each pass) or a person (author_kind Human) who is the step's assignee or an owner; a_step_reassigned_to_another_agent_gives_no_result passes",
+    "Where the review binding's time comes from: StepWrite.at is the Livela fact's ts (livela origin/main 19ee286c, store/release_steps.rs step_results: at = f.ts, ordered by lww_key); writes through the MCP runner are stamped by the server clock. A device able to push raw facts to the synced cloud folder could backdate ts, but it could equally forge `by`, so the binding adds no weakness of its own; not a finding of this project",
+    "commit_note() at the GO: the committed text is the counted note of the same read; a tip found 'already committed' is tagged only when every note file at the tip equals the text computed from the approved note and the compare candidate..tip is Ahead, not cut, and touches only note paths",
+    "Consolidation verdict binding (same class as JU5C, the verdict side): verdict::validate binds the verdict to the (angle, finding id) pairs only; reproduced in a scratch scenario test (reverted, not committed), see security-1",
+    "Step authority for the angle, consolidation, note and review steps: pinned() per kind, Review pinned only for angle `release_note`; owners() = consolidation assignee, release assignee, configured owner, counted only when Human",
+    "cargo test --locked on v2.0.0-rc.3: every suite green (1264 + 241 + smaller suites, workflow tests included)",
+    "scripts/check-no-instance-names.sh on v2.0.0-rc.3: exit 0 (identifier forms; SPL_ASDLC_FORBIDDEN_WORDS unset locally, so the forbidden-words list was not checked here)",
+    "Workflows: no pull_request_target; the workflow_run trigger stays in release-gate-auto-rerun.yml (caller) as at rc.2; self-references pin the moving v1.21 tag by design; unchanged since rc.2",
+    ".spl-asdlc/angles/security.md surfaces re-read; its two checks: cargo test --locked pass, check-no-instance-names pass"
+  ],
+  "findings": [
+    {
+      "id": "security-1",
+      "blocking": false,
+      "summary": "In 2.0 the consolidation verdict is bound to the angle reports only by (angle, finding id): an angle report rewritten after the verdict, with the same ids but other content (a finding turned blocking, a new summary), keeps the verdict's GO, is tagged and published, and the finding's ticket keeps the old text, so the coordinator never judged what ships",
+      "anchor": "src/tick/release_steps.rs read(): angle reports from counted() (newest counted write), then verdict::validate(w.value, c.tag, &findings); src/method/release/verdict.rs validate() compares only the (angle, id) sets",
+      "evidence": "Met while checking the rc.2 blocker's class (an approval not bound to what it approves) on the consolidation step at v2.0.0-rc.3. Reproduced with a scratch scenario in src/tick/release_tests/release_scenarios.rs (reverted): security report with finding('security-1', false), product clean, give_verdict(go, judged security-1 accepted non-blocking), then the security step's result written again by its assignee with security-1 now \"blocking\":true and summary 'Finding security-1 REWRITTEN: attacker reaches prod secrets', note approved, one tick: s.assert_tagged(\"c1\") passes (note commit, tag, release), and the filed ticket 'Finding security-1 (non-blocking — security)' does not contain the new text. No write time of the angle report is compared with the verdict's. Attacker: none needed beyond the angle's own configured writer or a person owning the release, who could also omit the finding, so no capability is gained; the harm is an honest late correction (a finding found blocking after the verdict) that ships unjudged with a stale ticket. A rewrite that adds or removes a finding id is caught (the verdict becomes invalid, fail-closed). Protection relied on: none for this path (Livela has no per-item ACL; .spl-asdlc/config.toml review.angles = []). In 1.21 a merged angle report was a commit the verdict PR followed. Obvious direction, as JU5C did for the note: count the verdict only when written after every angle report it judged, and say once on the consolidation step when a report changed after it.",
+      "testable": true,
+      "proposed_test": "a_report_rewritten_after_the_verdict_holds_the_go: with a go verdict judging security-1 non-blocking, the security step's result written again (security-1 blocking, new text) gives no note commit, tag nor release until a verdict written after it is given, and the consolidation step says once why"
+    }
+  ]
+}

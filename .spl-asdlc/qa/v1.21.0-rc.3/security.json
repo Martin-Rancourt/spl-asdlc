@@ -1,0 +1,30 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v1.21.0-rc.3",
+  "angle": "security",
+  "item": "ASDLC-HTKZ",
+  "verdict": "hold",
+  "checked": [
+    "Tag annotation v1.21.0-rc.3 (237ab87): Release-Class routine, base v1.20.1; candidate is an ancestor of the release branch tip, nothing after it; diff v1.21.0-rc.1..v1.21.0-rc.3 (9 files) and v1.21.0-rc.2..rc.3 (src/update.rs only) used to orient; project notes .spl-asdlc/angles/security.md applied",
+    "Project checklist: cargo test --locked at the candidate pass (lib 1229 passed, tests/workflows 240 passed, other targets green, 1512 passed / 0 failed in total); scripts/check-no-instance-names.sh pass (exit 0, identifier forms only; SPL_ASDLC_FORBIDDEN_WORDS is a CI secret, not set locally)",
+    "ASDLC-MWMP fix (v1.21.0-rc.1 security-1, PR #296) read in full in src/tick/pin_update.rs: open_pin_pull now refuses an open same-repository PR from chore/spl-asdlc-pin-update whose author is not the bridge (same_login against identity().login(), fail closed when author is missing); reconcile resets the branch to the default branch's commit (reset_branch, force) before writing, both for a pre-existing unclaimed branch and for the bridge's own open PR; files are read from the default branch, never from the PR head. The rc.1 finding no longer reproduces: tests a_preexisting_pin_update_branch_with_foreign_commits_is_reset_or_refused and a_preexisting_unclaimed_pin_branch_is_reset_before_the_bridge_writes_it pass",
+    "Throwaway probe (not committed, file restored with git checkout HEAD): FakeGitHub with a bridge-authored open pin PR and a lagging pin, reconcile run three times; every pass writes reset-branch + put-file again (security-1)",
+    "src/github/rest.rs reset_branch: PATCH /repos/{repo}/git/refs/heads/{branch} with force, branch path-encoded, only called with the constant BRANCH; dry.rs and fake.rs counterparts",
+    "src/cli.rs tick --sync-pins and src/update.rs passes(): the runner reconciles pins first and skips tick::run of a lagging repository, so the bridge never merges the pin PR itself; a plain `spl-asdlc tick` (timer/cron) never reconciles pins",
+    "src/update.rs wait_on_targets + src/relay.rs + docs/setup/webhook-relay.md: any event kind for a served repository (push, pull_request, check_suite, workflow_run…) wakes a full pass at once, with no minimum spacing between event-driven passes; src/update.rs rc.2..rc.3 change is test-only (hints_coalesce_while_a_repository_pass_is_busy)",
+    ".github/workflows/*.yml of this repository pin the spl-asdlc reusable workflows at v1.20 (8 callers): this repository itself lags once the bridge runs 1.21",
+    "Residual reviewed, not reported: a writer can still push onto the bridge's pin branch between the bridge's last write and a human merge (the merger sees the diff, and the next pass resets it); a writer who opens a PR from the fixed branch name stops the bridge's whole pass on that repository with a failure naming the PR (fail closed, visible)",
+    "Previous security reports v1.21.0-rc.1 and consolidation v1.21.0-rc.1 read to avoid duplicates; rc.2 had no security report (gate red, ASDLC-PK9S)"
+  ],
+  "findings": [
+    {
+      "id": "security-1",
+      "blocking": true,
+      "summary": "With a bridge-authored pin-update PR open, every pass now force-resets chore/spl-asdlc-pin-update to the default branch and re-commits the pin edits: the PR head changes on every pass, and with the webhook relay the bridge's own push wakes the next pass at once, a self-sustaining loop of force-pushes, commits, CI runs and REST calls until a human merges a PR whose head never stays still.",
+      "anchor": "src/tick/pin_update.rs reconcile ('if let Some(pull) = open' branch: reset_branch(BRANCH, base) then write_files) and write_files (put_file whenever the edited text differs from the default branch's, which it always does while the pin lags); src/update.rs wait_on_targets (any event wakes a pass, no spacing)",
+      "evidence": "Read in code at v1.21.0-rc.3 and reproduced with a throwaway FakeGitHub probe: bridge-authored open PR #42 from the pin branch, lagging pin v1.20, reconcile run three times; each pass records 'reset-branch ... chore/spl-asdlc-pin-update at base' then 'put-file ... .github/workflows/pr-title.yml (chore: move SPL-ASDLC to v1.21)' (and, on GitHub, the process page again, since the reset brings back the default branch's). At rc.1 an open PR's branch already carried the edit, so write_files wrote nothing on later passes; the MWMP fix (PR #296) made the reset unconditional. Context: the rollout of this very release triggers it, since every served repository pinned on v1.20 lags once the bridge runs 1.21 (this repository's 8 callers pin @v1.20). While lagging, the runner skips tick::run for the repository (no merge pass, no GO, no cut), so the pin PR must be merged by a person; its required checks restart on every pass and, with the relay configured (ASDLC-NXDS, same release), the push / pull_request / check events of the bridge's own write wake an immediate new pass, so the checks may never finish and the repository's bridge work stays held. Cost side: unbounded App REST writes and Actions runs per served repository. No attacker is needed; graded blocking because it is the regression of a blocker's fix and hits every served repository on deploy, the coordinator may lower it. Obvious fix: reset only when the branch head is not the bridge's own last commit (or carries commits the bridge did not write), and write nothing when the branch already holds the edited files.",
+      "testable": true,
+      "proposed_test": "an_open_bridge_pin_pr_already_up_to_date_is_not_rewritten_on_the_next_pass: FakeGitHub with a bridge-authored open pin PR whose branch already holds the edited callers and process page; a second reconcile performs no reset-branch and no put-file, while a foreign commit on that branch is still reset"
+    }
+  ]
+}

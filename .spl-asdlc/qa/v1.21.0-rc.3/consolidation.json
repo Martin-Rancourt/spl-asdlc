@@ -1,0 +1,16 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v1.21.0-rc.3",
+  "item": "ASDLC-SD2T",
+  "verdict": "hold",
+  "between_angles": "Security is the only configured release angle (.spl-asdlc/config.toml contains one [[release.angles]] entry, key security), so there is no second angle report whose assumptions can conflict. I compared the complete v1.20.1..v1.21.0-rc.3 change set and the rc.1..rc.3 fixes with the report's checked scope, then checked the boundaries around pin reconciliation that no separate angle owns: runner wake-up and availability, pull-request merge progress, workflow churn and release gating. Security-1 covers those boundaries with the event-driven runner path, the held repository pass and repeated CI/API cost; release CI and packaging remain the gate's responsibility. No additional concern was found unowned or between angles.",
+  "findings": [
+    {
+      "angle": "security",
+      "id": "security-1",
+      "decision": "accepted",
+      "blocking": true,
+      "reason": "Accepted as blocking. The report faithfully identifies the unconditional reset of an already bridge-authored open pin branch, the subsequent rewrite from the lagging default branch, and the event-driven runner path that immediately wakes another pass. The finding is directly visible in v1.21.0-rc.3 and its reproduction demonstrates repeated reset and file writes. Every repository following the previous minor line enters this path during rollout; repeated head changes can continually restart required checks, prevent the human-required pin PR from reaching a stable mergeable head, hold all later bridge work for that repository, and generate unbounded GitHub API and Actions activity. This is a release-wide availability and cost regression in the fix for the rc.1 blocker, so the candidate must not ship until an already up-to-date bridge branch is left unchanged while foreign changes are still reset or refused."
+    }
+  ]
+}

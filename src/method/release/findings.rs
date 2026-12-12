@@ -137,6 +137,16 @@ pub fn finding_ticket(
         what = inert(&finding.summary),
         anchor = code(&finding.anchor),
     )];
+    if finding.blocking {
+        for variant in &finding.variants {
+            criteria.push(format!(
+                "- [ ] The variant no longer reproduces: {}",
+                inert(variant)
+            ));
+        }
+        criteria
+            .push("- [ ] The PR states the invariant it enforces and where it is enforced.".into());
+    }
     if let Some(test) = &finding.proposed_test {
         criteria.push(format!(
             "- [ ] The test `{}` exists and passes in CI.",
@@ -152,9 +162,26 @@ pub fn finding_ticket(
     } else {
         "It does not hold the release: it is logged for later, to refine and schedule like any ticket."
     };
+    let class_goal = if finding.blocking {
+        format!(
+            " Fix the whole finding's class: {}. The invariant holds on every path, including the listed variants.",
+            finding
+                .class
+                .as_deref()
+                .map(inert)
+                .unwrap_or_else(|| format!("the invariant broken by {}", inert(&finding.summary)))
+        )
+    } else {
+        String::new()
+    };
+    let non_goal = if finding.blocking {
+        "Anything outside the finding's class."
+    } else {
+        "Anything the finding does not name."
+    };
     body.push_str(&format!(
-        "## Goal\nFix the {grade} finding `{id}` of the {angle} review of `{candidate}`. {goal}\n\n\
-         ## Non-goals\n- Anything the finding does not name.\n\n\
+        "## Goal\nFix the {grade} finding `{id}` of the {angle} review of `{candidate}`.{class_goal} {goal}\n\n\
+         ## Non-goals\n- {non_goal}\n\n\
          ## Acceptance criteria\n{criteria}\n\n\
          ## Business rules\n{ABSENCE_DECLARATION}\n\n\
          ## Context\n- Angle PR: {angle_pr_url}\n- Report: `{report_path}`, finding `{id}`\n- {keep}\n\n{marker}",

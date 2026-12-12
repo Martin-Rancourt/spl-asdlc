@@ -1,0 +1,23 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v2.0.0-rc.1",
+  "item": "ASDLC-X37W",
+  "verdict": "hold",
+  "between_angles": "Security is the only configured release angle at the candidate (.spl-asdlc/config.toml contains one [[release.angles]] entry, key security), so no second report can own or contradict a boundary. I compared the complete v1.21.0..v2.0.0-rc.1 change set (65 files) with the report's checked scope, then read the boundaries that no separate functional angle owns: release-step authorization in the tracker, the bridge's counted result and GO computation, direct release-note commits, and the publish workflow's reliance on that GO. The report covers the new release-step and note paths and identifies both gaps at those boundaries. I also checked the adjacent gate boundary: build, lint, tests and packaging remain release-CI concerns, but a green gate cannot distinguish an authorized result from one accepted after reassignment and cannot scan note text committed only at the GO. No additional concern was found unowned or between angles.",
+  "findings": [
+    {
+      "angle": "security",
+      "id": "security-1",
+      "decision": "accepted",
+      "blocking": true,
+      "reason": "Accepted as blocking. The report faithfully documents the shared authorization defect, its angle, consolidation, note and unassigned-step variants, the writable tracker field on which acceptance depends, the end-to-end path to tag and publish, and a regression test. The candidate replaces the prior externally pinned coordinator or human authorization boundary with the step's current assignee, while Livela permits participants to change that assignee and submit a result. Because the publish workflow no longer independently reads an authorized verdict from Git, one agent can manufacture every prerequisite of the GO; the candidate must not ship until result authority is pinned independently of mutable assignment."
+    },
+    {
+      "angle": "security",
+      "id": "security-2",
+      "decision": "accepted",
+      "blocking": false,
+      "reason": "Accepted as non-blocking. The report faithfully identifies the direct commit path, the absence of the prior PR guard, the unbounded non-empty text validation and a regression test. This can publish instance identifiers or oversized text when the note writer is careless or hostile, but it requires such note content and does not by itself let an otherwise unauthorized writer produce a release; it should be fixed after the blocking authorization boundary."
+    }
+  ]
+}

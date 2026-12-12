@@ -233,6 +233,50 @@ fn a_green_pr_with_a_complete_contract_opens_a_review_round_then_nothing_more() 
 }
 
 #[test]
+fn an_ordinary_pr_creates_every_angle_and_its_consolidation_urgent() {
+    let mut w = World::new();
+    let mut second = w.config.review.angles[0].clone();
+    second.key = "security".into();
+    second.notes = None;
+    w.config.review.angles.push(second);
+    w.tracker.seed_angle_labels(&w.config);
+    let pr = green(pull_request(7));
+    w.ticket("ABC-1", Status::InProgress, &pr);
+    w.open(pr.clone());
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    let children = children_of(&w, "ABC-1");
+    assert_eq!(children.len(), 3, "two angles and one consolidation");
+    let kinds: Vec<_> = children
+        .iter()
+        .filter_map(|c| texts::bridge_item(&c.description, c.parent.as_deref()))
+        .collect();
+    let scope = texts::round_scope(&pr.url, &pr.head_sha);
+    for angle in ["maintainability", "security"] {
+        assert!(kinds.contains(&BridgeItem::Angle {
+            scope: scope.clone(),
+            angle: angle.into(),
+        }));
+    }
+    assert!(kinds.contains(&BridgeItem::Consolidation {
+        scope: scope.clone()
+    }));
+    for child in &children {
+        assert!(matches!(
+            texts::bridge_item(&child.description, child.parent.as_deref()),
+            Some(BridgeItem::Angle { scope: s, .. } | BridgeItem::Consolidation { scope: s }) if s == scope
+        ));
+        assert_eq!(
+            w.tracker.priority(&child.key),
+            Some(crate::tracker::Priority::Urgent),
+            "{} must pass the token guard",
+            child.title
+        );
+    }
+    quiet(&w);
+}
+
+#[test]
 fn a_new_round_supersedes_open_items_and_retries_cancellation_before_angles() {
     for interrupted in [false, true] {
         use crate::tracker::Tracker;
@@ -1022,6 +1066,96 @@ fn a_ready_pr_whose_required_check_is_the_draft_runs_skipped_one_waits_then_merg
     assert!(report.ok(), "{report:?}");
     assert!(merged(&w), "{:?}", w.github_writes());
     assert_eq!(w.tracker.item("ABC-7").state.status, Some(Status::ToDeploy));
+}
+
+#[test]
+fn a_ready_pr_whose_checks_never_ran_is_marked_ready_again_once_then_reported() {
+    // ASDLC-GSTY: a push in draft and the PR marked ready right after gave a
+    // single run with the draft's payload, every job skipped, and the event
+    // that marked the PR ready ran nothing. Once the head has been quiet,
+    // the bridge returns the PR to draft and marks it ready, once per head.
+    let mut w = World::new();
+    no_review(&mut w);
+    let mut pr = ready_pr(&w);
+    pr.checks = vec![
+        pr_run("guards", "SKIPPED", "2026-10-15T10:00:00Z"),
+        pr_run("required-check", "SKIPPED", "2026-10-15T10:00:00Z"),
+    ];
+    pr.updated_at = crate::github::Timestamp::parse("2026-10-15T10:00:00Z");
+    w.open(pr.clone());
+    // Two minutes later: the checks may still come.
+    w.now
+        .set(crate::github::Timestamp::parse("2026-10-15T10:02:00Z").unwrap());
+    w.tick(false);
+    assert!(
+        !w.github_writes()
+            .iter()
+            .any(|l| l.starts_with("ready-pull")),
+        "{:?}",
+        w.github_writes()
+    );
+    // An hour later, still nothing ran: draft, then ready, and one comment.
+    w.now
+        .set(crate::github::Timestamp::parse("2026-10-15T11:00:00Z").unwrap());
+    let (report, _) = w.tick(false);
+    let writes = w.github_writes();
+    let draft = writes
+        .iter()
+        .position(|l| l == "draft-pull example-org/acme#7")
+        .expect("returned to draft");
+    let ready = writes
+        .iter()
+        .position(|l| l == "ready-pull example-org/acme#7")
+        .expect("marked ready");
+    assert!(draft < ready, "{writes:?}");
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|l| l.starts_with("comment example-org/acme#7 At head-7"))
+            .count(),
+        1,
+        "{writes:?}"
+    );
+    assert_eq!(
+        report.waiting_lines(),
+        vec![
+            "waiting: pr#7 the required check `required-check` was skipped at head-7: the bridge ran its checks again"
+        ]
+    );
+    assert!(!merged(&w), "{writes:?}");
+    // Still nothing ran: no second round trip, one report for a person.
+    w.open(pr.clone());
+    w.now
+        .set(crate::github::Timestamp::parse("2026-10-15T12:00:00Z").unwrap());
+    w.tick(false);
+    w.tick(false);
+    let writes = w.github_writes();
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|l| l.starts_with("ready-pull"))
+            .count(),
+        1,
+        "{writes:?}"
+    );
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|l| l
+                .starts_with("comment example-org/acme#7 The bridge ran this PR's checks again"))
+            .count(),
+        1,
+        "{writes:?}"
+    );
+    // The ready run succeeds: the PR merges as any green PR.
+    pr.checks
+        .push(pr_run("required-check", "SUCCESS", "2026-10-15T12:05:00Z"));
+    pr.checks
+        .push(pr_run("guards", "SUCCESS", "2026-10-15T12:05:00Z"));
+    w.open(pr);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(merged(&w), "{:?}", w.github_writes());
 }
 
 #[test]
@@ -4166,61 +4300,97 @@ fn a_pr_citing_a_rule_with_no_file_in_the_registry_is_held_and_told_so() {
     assert!(said.contains("`.spl-asdlc/business-rules/`"), "{said}");
 }
 
+/// The PR as it stands now, marked ready again by its implementer.
+fn marked_ready(w: &World, number: u64) {
+    let mut pr = w.open_pr(number).unwrap();
+    pr.draft = false;
+    w.open(pr);
+}
+
+/// A business-rule refusal is the implementer's to fix (ASDLC-PPSS): the PR
+/// returns to draft and the ticket to In Progress, as for an unchecked box,
+/// with the refusal said once on the ticket and on the PR. A failed comment
+/// keeps the PR ready until both are said; the fixed PR, marked ready
+/// again, merges.
 #[test]
-fn business_rule_notices_follow_changes_without_duplicates_and_retry_failures() {
+fn a_business_rule_refusal_returns_the_pr_to_draft_and_the_ticket_in_progress() {
     use crate::tracker::Tracker;
     let mut w = World::new();
     citing(&mut w, "BR-ACME-002", &["BR-ACME-001"]);
-    let mut pr = w.github.state.borrow().open_pulls[&repo()]
-        .as_ref()
-        .unwrap()[0]
-        .clone();
-    pr.threads = vec![ReviewThread {
-        resolved: false,
-        outdated: false,
-        path: None,
-    }];
-    w.open(pr);
     w.tracker.fail_writes_starting_with("comment ABC-7");
     let (report, _) = w.tick(false);
     assert!(!report.ok());
     assert!(!merged(&w));
+    assert!(!w.open_pr(7).unwrap().draft, "not hidden before it is said");
     w.tracker.clear_failing_writes();
     w.tick(false);
-    w.tick(false);
+    assert!(w.open_pr(7).unwrap().draft, "{:?}", w.github_writes());
+    assert_eq!(
+        w.tracker.item("ABC-7").state.status,
+        Some(Status::InProgress)
+    );
     let comments = w.tracker.comments("ABC-7").unwrap();
-    assert_eq!(comments.len(), 1);
-    assert!(comments[0].body.contains("BR-ACME-002"));
-    assert!(comments[0].body.contains("/pull/7"));
-    let description = COMPLETE
-        .replace("- [ ] it is fast", "- [x] it is fast")
-        .replace("No new rule.", "- BR-ACME-003 applies.");
-    w.tracker.update_description("ABC-7", &description).unwrap();
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    let said = &comments[0].body;
+    assert!(
+        said.contains("returns to its implementer as a draft"),
+        "{said}"
+    );
+    assert!(said.contains("`BR-ACME-002`"), "{said}");
+    assert!(said.contains("`.spl-asdlc/business-rules/`"), "{said}");
+    assert!(pr_said(&w, 7, "`BR-ACME-002`"));
+    // A draft is out of the flow: nothing more is said.
     w.tick(false);
-    assert_eq!(w.tracker.comments("ABC-7").unwrap().len(), 2);
+    assert_eq!(w.tracker.comments("ABC-7").unwrap().len(), 1);
+    // The rule file added, the PR marked ready: it merges.
     w.github.state.borrow_mut().files.insert(
         (
             repo(),
             "head-7".into(),
-            ".spl-asdlc/business-rules/BR-ACME-003.md".into(),
+            ".spl-asdlc/business-rules/BR-ACME-002.md".into(),
         ),
-        Ok("# BR-ACME-003 — A rule.\n".into()),
+        Ok("# BR-ACME-002 — A rule.\n".into()),
+    );
+    marked_ready(&w, 7);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(merged(&w), "{:?}", w.github_writes());
+}
+
+/// An unreadable registry is nobody's to fix: the PR stays ready and waits,
+/// and the ticket is told once, then told it cleared.
+#[test]
+fn an_unreadable_registry_keeps_the_pr_ready_and_says_so_on_the_ticket() {
+    use crate::tracker::Tracker;
+    let mut w = World::new();
+    citing(&mut w, "BR-ACME-001", &["BR-ACME-001"]);
+    w.github.state.borrow_mut().dirs.insert(
+        (repo(), "head-7".into(), ".spl-asdlc/business-rules".into()),
+        Err(crate::github::ReadError::unreadable(
+            "listing",
+            "bad gateway",
+        )),
     );
     w.tick(false);
-    let comments = w.tracker.comments("ABC-7").unwrap();
-    assert_eq!(comments.len(), 3);
-    assert!(comments[2].body.contains("cleared"));
-    let description = description.replace("BR-ACME-003", "BR-ACME-002");
-    w.tracker.update_description("ABC-7", &description).unwrap();
     w.tick(false);
+    assert!(!merged(&w));
+    assert!(!w.open_pr(7).unwrap().draft);
+    let comments = w.tracker.comments("ABC-7").unwrap();
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert!(comments[0].body.contains("Business-rule merge block"));
+    w.github.state.borrow_mut().dirs.remove(&(
+        repo(),
+        "head-7".into(),
+        ".spl-asdlc/business-rules".into(),
+    ));
     w.tick(false);
     let comments = w.tracker.comments("ABC-7").unwrap();
-    assert_eq!(comments.len(), 4);
-    assert!(comments[3].body.contains("BR-ACME-002"));
+    assert!(comments[1].body.contains("cleared"), "{comments:?}");
+    assert!(merged(&w));
 }
 
 #[test]
-fn business_rule_notices_are_independent_for_prs_on_the_same_ticket() {
+fn business_rule_refusals_are_independent_for_prs_on_the_same_ticket() {
     use crate::tracker::Tracker;
     let mut w = World::new();
     citing(&mut w, "BR-ACME-002", &["BR-ACME-001"]);
@@ -4235,13 +4405,18 @@ fn business_rule_notices_are_independent_for_prs_on_the_same_ticket() {
     w.tick(false);
     w.tick(false);
     let comments = w.tracker.comments("ABC-7").unwrap();
-    let notices: Vec<_> = comments
+    let returns: Vec<_> = comments
         .iter()
-        .filter(|c| c.body.contains("business-rule-notice"))
+        .filter(|c| c.body.contains("returns to its implementer"))
         .collect();
-    assert_eq!(notices.len(), 2, "{comments:?}");
-    assert!(notices.iter().any(|c| c.body.contains("/pull/7")));
-    assert!(notices.iter().any(|c| c.body.contains("/pull/8")));
+    assert_eq!(returns.len(), 2, "{comments:?}");
+    assert!(returns.iter().any(|c| {
+        c.body
+            .contains("pr=https://github.com/example-org/acme/pull/7")
+            || c.body.contains("PR #7")
+    }));
+    assert!(returns.iter().any(|c| c.body.contains("PR #8")));
+    assert!(w.open_pr(7).unwrap().draft && w.open_pr(8).unwrap().draft);
     assert!(!merged(&w));
 }
 
@@ -4265,6 +4440,8 @@ fn a_rule_stated_by_the_ticket_merges_once_its_pr_adds_the_rule_file() {
     );
     w.tick(false);
     assert!(!merged(&w), "the PR adds no rule file");
+    assert!(w.open_pr(7).unwrap().draft, "returned to its implementer");
+    marked_ready(&w, 7);
     w.github.state.borrow_mut().pull_files.insert(
         (repo(), 7),
         Ok(vec![
@@ -5582,6 +5759,79 @@ fn merge_attempts(w: &World) -> usize {
 const NO_WORKFLOWS: &str = "HTTP 405: refusing to allow a GitHub App to create or update workflow \
                             `.github/workflows/ci.yml` without `workflows` permission";
 
+/// A merge GitHub refuses for good waits for a person, not the implementer
+/// (ASDLC-PPSS): the ticket stays In Review and the PR ready, and the
+/// ticket asks a decision request, once per head and answer; the merge that
+/// succeeds later withdraws it.
+#[test]
+fn a_merge_refused_for_good_asks_a_decision_on_the_ticket_withdrawn_at_the_merge() {
+    let mut w = World::new();
+    w.tracker.decisions = true;
+    no_review(&mut w);
+    ready_pr(&w);
+    w.github
+        .fail_writes_starting_with("merge example-org/acme#7", Some(405), NO_WORKFLOWS);
+    w.tick(false);
+    let asked = |w: &World| {
+        w.tracker
+            .decisions_of("ABC-7")
+            .into_iter()
+            .filter(|d| {
+                d.question
+                    .contains("spl-asdlc:refused-ask pr=7 action=merge ")
+            })
+            .collect::<Vec<_>>()
+    };
+    let open = asked(&w);
+    assert_eq!(open.len(), 1, "{:?}", w.tracker.decisions_of("ABC-7"));
+    assert!(open[0].is_open());
+    assert!(
+        open[0].question.contains("Workflows permission"),
+        "{}",
+        open[0].question
+    );
+    assert_eq!(w.tracker.item("ABC-7").state.status, Some(Status::InReview));
+    assert!(!w.open_pr(7).unwrap().draft);
+    // Refused again with the same answer: not asked twice.
+    w.later(3600);
+    w.tick(false);
+    assert_eq!(merge_attempts(&w), 2);
+    assert_eq!(asked(&w).len(), 1);
+    // The permission is granted: the merge withdraws the request.
+    w.github.state.borrow_mut().failing_writes.clear();
+    w.later(2 * 3600);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(merged(&w));
+    let all = asked(&w);
+    assert_eq!(all.len(), 1);
+    assert!(all[0].withdrawn, "{all:?}");
+}
+
+/// On a tracker without decision requests, the same refusal is said on the
+/// ticket, once.
+#[test]
+fn a_merge_refused_for_good_is_said_on_the_ticket_without_decision_requests() {
+    use crate::tracker::Tracker;
+    let mut w = World::new();
+    no_review(&mut w);
+    ready_pr(&w);
+    w.github
+        .fail_writes_starting_with("merge example-org/acme#7", Some(405), NO_WORKFLOWS);
+    w.tick(false);
+    w.later(3600);
+    w.tick(false);
+    let said: Vec<_> = w
+        .tracker
+        .comments("ABC-7")
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.body.contains("GitHub refused the merge of PR #7"))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].body.contains("a person with access"));
+}
+
 /// A merge GitHub refuses for good (a 405 for a missing permission) is not
 /// tried again at every tick (ASDLC-7FV4): after a refusal it waits an hour,
 /// then twice as long after each new refusal of the same answer, and says
@@ -5997,4 +6247,268 @@ fn the_owners_head_approval_counts_only_when_no_independent_agent_exists() {
         assert!(report.ok(), "{report:?}");
         assert_eq!(merged(&w), single);
     }
+}
+
+// ---- rule L3HU: a ticket waiting for its angle reviews is blocked by them ----
+
+impl World {
+    /// A world whose tracker keeps implementation blocks, listed among
+    /// `blocked_by` too when `livela_shaped` (ASDLC-QFSB).
+    fn with_implementation_blocks(livela_shaped: bool) -> World {
+        let mut w = World::new();
+        w.tracker.implementation_blocks = true;
+        w.tracker.implementation_in_blocked_by = livela_shaped;
+        w
+    }
+
+    /// What keeps `key` from being served, as a tracker with implementation
+    /// blocks reads it: a release block of an item not resolved, an
+    /// implementation block of an item before To Deploy. Sorted.
+    fn holding(&self, key: &str) -> Vec<String> {
+        let rel = crate::tracker::Tracker::relations(&self.tracker, key).unwrap();
+        let state = |k: &str| self.tracker.item(k).state;
+        let implementation = |k: &str| rel.blocked_by_implementation.iter().any(|r| r.other == k);
+        let mut out: Vec<String> = rel
+            .blocked_by
+            .iter()
+            .filter(|r| !implementation(&r.other) && !state(&r.other).is_resolved())
+            .chain(rel.blocked_by_implementation.iter().filter(|r| {
+                !matches!(
+                    state(&r.other).status,
+                    Some(Status::ToDeploy | Status::PostDeploy | Status::Done | Status::Canceled)
+                )
+            }))
+            .map(|r| r.other.clone())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Every item that blocks `key`, of either kind, whatever its state.
+    fn related_blockers(&self, key: &str) -> Vec<String> {
+        let rel = crate::tracker::Tracker::relations(&self.tracker, key).unwrap();
+        let mut out: Vec<String> = rel
+            .blocked_by
+            .into_iter()
+            .chain(rel.blocked_by_implementation)
+            .map(|r| r.other)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// The angle sub-items of the PR's round at its current head, sorted.
+fn head_angles(w: &World, ticket: &str, pr: &PullRequest) -> Vec<String> {
+    let scope = texts::round_scope(&pr.url, &pr.head_sha);
+    let mut angles: Vec<String> = children_of(w, ticket)
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                texts::bridge_item(&c.description, c.parent.as_deref()),
+                Some(BridgeItem::Angle { scope: s, .. }) if s == scope
+            )
+        })
+        .map(|c| c.key)
+        .collect();
+    angles.sort();
+    angles
+}
+
+#[test]
+fn a_ticket_is_not_served_while_its_angle_reviews_are_open_and_served_again_once_they_are_done() {
+    use crate::tracker::Tracker;
+    for livela_shaped in [false, true] {
+        let w = World::with_implementation_blocks(livela_shaped);
+        let pr = in_review(&w, 7);
+        let angles = head_angles(&w, "ABC-7", &pr);
+        assert!(!angles.is_empty());
+        // Blocked through the implementation, by the angles only.
+        let implementation: Vec<String> = w
+            .tracker
+            .relations("ABC-7")
+            .unwrap()
+            .blocked_by_implementation
+            .into_iter()
+            .map(|r| r.other)
+            .collect();
+        assert_eq!(implementation, angles, "livela_shaped={livela_shaped}");
+        assert_eq!(
+            w.holding("ABC-7"),
+            angles,
+            "not served while the review is pending"
+        );
+        let relates = w
+            .tracker
+            .writes()
+            .into_iter()
+            .filter(|l| l.contains("BlocksImplementation ABC-7"))
+            .count();
+        assert_eq!(relates, angles.len(), "one block per angle");
+        quiet(&w);
+
+        // The reviews are done: nothing holds the ticket, and the bridge
+        // leaves no relation behind.
+        for a in &angles {
+            w.tracker.set_status(a, Status::Done, None).unwrap();
+        }
+        assert!(w.holding("ABC-7").is_empty(), "served again");
+        let (report, _) = w.tick(false);
+        assert!(report.ok(), "{report:?}");
+        assert!(w.related_blockers("ABC-7").is_empty());
+        quiet(&w);
+    }
+}
+
+#[test]
+fn a_new_round_moves_the_tickets_block_to_its_own_angles_and_leaves_no_relation_behind() {
+    for livela_shaped in [false, true] {
+        let w = World::with_implementation_blocks(livela_shaped);
+        let mut pr = green(pull_request(7));
+        w.ticket("ABC-1", Status::InProgress, &pr);
+        w.open(pr.clone());
+        assert!(w.tick(false).0.ok());
+        let old = head_angles(&w, "ABC-1", &pr);
+        assert_eq!(w.holding("ABC-1"), old);
+        // A conflict sends the PR back: its implementer is served the ticket.
+        pr.mergeable = crate::github::Mergeable::Conflicting;
+        w.open(pr.clone());
+        w.github
+            .state
+            .borrow_mut()
+            .conflict_files
+            .insert((repo(), 7), Ok(vec!["src/lib.rs".into()]));
+        assert!(w.tick(false).0.ok());
+        assert_eq!(
+            w.tracker.item("ABC-1").state.status,
+            Some(Status::InProgress)
+        );
+        assert!(
+            w.related_blockers("ABC-1").is_empty(),
+            "back to its implementer, no review holds it"
+        );
+        // A new head opens a new round: the ticket waits for it alone.
+        pr.mergeable = crate::github::Mergeable::Mergeable;
+        pr.draft = false;
+        pr.head_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into();
+        w.open(pr.clone());
+        assert!(w.tick(false).0.ok());
+        let new = head_angles(&w, "ABC-1", &pr);
+        assert!(new.iter().all(|k| !old.contains(k)));
+        assert_eq!(
+            w.related_blockers("ABC-1"),
+            new,
+            "livela_shaped={livela_shaped}"
+        );
+        assert_eq!(w.holding("ABC-1"), new);
+        quiet(&w);
+    }
+}
+
+#[test]
+fn a_superseded_rounds_block_left_on_the_ticket_is_removed() {
+    use crate::tracker::{RelationKind, Tracker};
+    let w = World::with_implementation_blocks(true);
+    let mut pr = green(pull_request(7));
+    w.ticket("ABC-1", Status::InProgress, &pr);
+    w.open(pr.clone());
+    assert!(w.tick(false).0.ok());
+    let old = head_angles(&w, "ABC-1", &pr);
+    // A new head reaches its round while the old round still blocks the
+    // ticket (a block laid by hand, or one a send-back failed to remove).
+    pr.head_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into();
+    w.tracker
+        .set_status("ABC-1", Status::InProgress, None)
+        .unwrap();
+    w.open(pr.clone());
+    assert!(w.tick(false).0.ok());
+    let new = head_angles(&w, "ABC-1", &pr);
+    for a in &old {
+        assert_eq!(w.tracker.item(a).state.status, Some(Status::Canceled));
+    }
+    assert_eq!(w.related_blockers("ABC-1"), new, "no orphan relation");
+    // An old angle's block laid again by hand goes at the next tick.
+    w.tracker
+        .relate(&old[0], "ABC-1", RelationKind::BlocksImplementation)
+        .unwrap();
+    assert!(w.tick(false).0.ok());
+    assert_eq!(w.related_blockers("ABC-1"), new);
+    quiet(&w);
+}
+
+#[test]
+fn a_block_already_on_the_ticket_is_kept_with_its_kind_and_never_doubled() {
+    use crate::tracker::{RelationKind, Tracker};
+    let w = World::with_implementation_blocks(false);
+    let pr = in_review(&w, 7);
+    let angles = head_angles(&w, "ABC-7", &pr);
+    // A person turned one angle's block into a release block.
+    for r in w
+        .tracker
+        .relations("ABC-7")
+        .unwrap()
+        .blocked_by_implementation
+    {
+        if r.other == angles[0] {
+            w.tracker.unrelate(&r.id).unwrap();
+        }
+    }
+    w.tracker
+        .relate(&angles[0], "ABC-7", RelationKind::Blocks)
+        .unwrap();
+    quiet(&w);
+    let rel = w.tracker.relations("ABC-7").unwrap();
+    assert_eq!(
+        rel.blocked_by
+            .iter()
+            .map(|r| r.other.clone())
+            .collect::<Vec<_>>(),
+        vec![angles[0].clone()],
+        "its kind is kept"
+    );
+    assert!(
+        !rel.blocked_by_implementation
+            .iter()
+            .any(|r| r.other == angles[0]),
+        "never doubled"
+    );
+}
+
+#[test]
+fn a_ticket_sent_back_for_changes_is_no_longer_held_by_its_open_angles() {
+    let w = World::with_implementation_blocks(true);
+    let mut pr = in_review(&w, 7);
+    assert!(!w.holding("ABC-7").is_empty());
+    pr.reviews = vec![review(
+        "coordinator-login",
+        "CHANGES_REQUESTED",
+        &pr.head_sha,
+        "redo",
+    )];
+    w.open(pr);
+    assert!(w.tick(false).0.ok());
+    assert_eq!(
+        w.tracker.item("ABC-7").state.status,
+        Some(Status::InProgress)
+    );
+    assert!(
+        w.related_blockers("ABC-7").is_empty(),
+        "its implementer's turn"
+    );
+    quiet(&w);
+}
+
+#[test]
+fn without_implementation_blocks_the_ticket_gets_no_block_from_its_angles() {
+    let w = World::new();
+    in_review(&w, 7);
+    assert!(w.related_blockers("ABC-7").is_empty());
+    assert!(
+        !w.tracker
+            .writes()
+            .iter()
+            .any(|l| l.contains("ABC-7") && l.starts_with("relate") && l.ends_with("ABC-7"))
+    );
 }

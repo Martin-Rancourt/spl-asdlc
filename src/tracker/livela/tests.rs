@@ -50,6 +50,10 @@ pub(crate) struct MemStore {
     /// Whether it removes no web link, as a runner that does not offer it
     /// yet (ASDLC-85SU).
     keeps_links: bool,
+    /// Whether it holds release steps (ASDLC-RM8S), and those created, by
+    /// release id.
+    steps: bool,
+    step_items: Vec<(String, LivelaStep)>,
 }
 
 impl Default for MemStore {
@@ -76,6 +80,8 @@ impl Default for MemStore {
             decisions: Vec::new(),
             humans: None,
             keeps_links: false,
+            steps: false,
+            step_items: Vec::new(),
         }
     }
 }
@@ -431,6 +437,51 @@ impl LivelaStore for MemStore {
     fn holds_decisions(&self) -> bool {
         self.decides
     }
+    fn holds_release_steps(&self) -> bool {
+        self.steps
+    }
+    fn create_release_step(
+        &mut self,
+        release: &str,
+        step: &StepSpec,
+        title: &str,
+        description: &str,
+        assignee: Option<&str>,
+    ) -> Result<String, String> {
+        if !self.steps {
+            return Err("no release steps".into());
+        }
+        let project = self.items.get(release).ok_or("no release")?.projects[0].clone();
+        let id = self.create_ticket(
+            &project,
+            title,
+            description,
+            &[],
+            assignee,
+            Some(release),
+            None,
+            "Ready",
+        )?;
+        let short_id = self.items[&id].short_id.clone();
+        self.step_items.push((
+            release.to_string(),
+            LivelaStep {
+                id: id.clone(),
+                short_id,
+                step: step.clone(),
+                writes: Vec::new(),
+            },
+        ));
+        Ok(id)
+    }
+    fn release_steps(&self, release: &str) -> Result<Vec<LivelaStep>, String> {
+        Ok(self
+            .step_items
+            .iter()
+            .filter(|(r, _)| r == release)
+            .map(|(_, st)| st.clone())
+            .collect())
+    }
     fn decisions(&self, id: &str) -> Result<Vec<LivelaDecision>, String> {
         Ok(self
             .decisions
@@ -490,6 +541,23 @@ impl LivelaStore for MemStore {
 type Shared = Rc<RefCell<MemStore>>;
 
 impl LivelaStore for Shared {
+    fn holds_release_steps(&self) -> bool {
+        self.borrow().holds_release_steps()
+    }
+    fn create_release_step(
+        &mut self,
+        release: &str,
+        step: &StepSpec,
+        title: &str,
+        description: &str,
+        assignee: Option<&str>,
+    ) -> Result<String, String> {
+        self.borrow_mut()
+            .create_release_step(release, step, title, description, assignee)
+    }
+    fn release_steps(&self, release: &str) -> Result<Vec<LivelaStep>, String> {
+        self.borrow().release_steps(release)
+    }
     fn bridge_participant(&mut self) -> Result<String, String> {
         self.borrow_mut().bridge_participant()
     }
@@ -1515,6 +1583,77 @@ fn a_decision_reads_its_answer_and_whose_it_is() {
     );
 }
 
+/// ASDLC-RM8S: a release step is created under its release, signed by the
+/// bridge, and reads back with each write of its result, its author named
+/// and its kind kept.
+#[test]
+fn a_release_step_reads_back_with_its_writes_and_their_authors() {
+    let t = td(MemStore {
+        steps: true,
+        ..MemStore::default()
+    });
+    assert!(t.holds_release_steps());
+    let release = t
+        .create_item(&new_item("v1.0.0", Status::InProgress))
+        .unwrap();
+    let step = t
+        .create_release_step(
+            &release.key,
+            &NewStep {
+                spec: StepSpec::angle("security", "v1.0.0-rc.1"),
+                title: "QA security v1.0.0-rc.1".into(),
+                description: "Protocol".into(),
+                assignee: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(step.parent.as_deref(), Some(release.key.as_str()));
+    {
+        let mut s = t.store.borrow_mut();
+        assert!(
+            s.facts.iter().any(|(by, _)| by != "runner"),
+            "the step is signed by the bridge"
+        );
+        s.participants.insert("p-owner".into(), "Owner".into());
+        s.step_items[0].1.writes.push(LivelaStepWrite {
+            value: serde_json::json!({"ok": true}),
+            author: "p-owner".into(),
+            author_kind: Some(AuthorKind::Human),
+            at: 7,
+        });
+    }
+    let steps = t.release_steps(&release.key).unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].item.key, step.key);
+    assert_eq!(steps[0].spec, StepSpec::angle("security", "v1.0.0-rc.1"));
+    assert_eq!(steps[0].writes[0].author.name, "Owner");
+    assert_eq!(steps[0].writes[0].author_kind, Some(AuthorKind::Human));
+    assert_eq!(steps[0].result(), Some(&serde_json::json!({"ok": true})));
+}
+
+/// A runner older than release steps holds none and refuses to create one.
+#[test]
+fn a_runner_without_release_steps_refuses_them() {
+    let t = td(MemStore::default());
+    assert!(!t.holds_release_steps());
+    let release = t
+        .create_item(&new_item("v1.0.0", Status::InProgress))
+        .unwrap();
+    assert!(
+        t.create_release_step(
+            &release.key,
+            &NewStep {
+                spec: StepSpec::consolidation("v1.0.0-rc.1"),
+                title: "Verdict".into(),
+                description: String::new(),
+                assignee: None,
+            },
+        )
+        .is_err()
+    );
+    assert!(t.release_steps(&release.key).unwrap().is_empty());
+}
+
 /// ASDLC-F6D6: a log entry lives apart from an item's comments, and never
 /// answers an open decision request.
 #[test]
@@ -1854,6 +1993,50 @@ pub(crate) mod over_the_socket {
         assert_eq!(item.logs.len(), 1);
         assert_eq!(item.logs[0].2, "moved on");
         assert!(item.comments.is_empty(), "a log never joins the comments");
+    }
+
+    /// ASDLC-RM8S: a release step is created and read back through the
+    /// runner's socket, with its spec and the writes of its result.
+    #[test]
+    fn a_release_step_travels_the_socket() {
+        let store: Served = Arc::new(Mutex::new(MemStore {
+            steps: true,
+            ..MemStore::default()
+        }));
+        let path = serve(&store, 1);
+        let t = Livela::new(
+            SocketStore::connect(&path).unwrap(),
+            "TD",
+            StatusTable::identity(),
+        );
+        assert!(t.holds_release_steps());
+        let release = t
+            .create_item(&new_item("v1.0.0", Status::InProgress))
+            .unwrap();
+        let step = t
+            .create_release_step(
+                &release.key,
+                &NewStep {
+                    spec: StepSpec::release_note("v1.0.0-rc.1"),
+                    title: "Release note".into(),
+                    description: String::new(),
+                    assignee: None,
+                },
+            )
+            .unwrap();
+        store.lock().unwrap().step_items[0]
+            .1
+            .writes
+            .push(LivelaStepWrite {
+                value: serde_json::json!({"en": "x", "fr": "y"}),
+                author: "p-agent".into(),
+                author_kind: Some(AuthorKind::Agent),
+                at: 1,
+            });
+        let steps = t.release_steps(&release.key).unwrap();
+        assert_eq!(steps[0].item.key, step.key);
+        assert_eq!(steps[0].spec, StepSpec::release_note("v1.0.0-rc.1"));
+        assert_eq!(steps[0].writes[0].author_kind, Some(AuthorKind::Agent));
     }
 
     /// ASDLC-EVS8, the test `socket: a write request naming another

@@ -30,7 +30,7 @@ use crate::method::review::{self, Approval, BranchState, ReviewFacts};
 use crate::method::texts::{self, BridgeItem, protocol};
 use crate::method::ticket_state::{self, Facts, OpenPr};
 use crate::method::vocabulary::{Status, TICKETLESS_LABEL, angle_label};
-use crate::tracker::{Comment, Item, ItemKind, NewItem, RelationKind};
+use crate::tracker::{Comment, Item, ItemKind, NewItem, Priority, RelationKind};
 
 use super::identity;
 use super::link::{self, Linked};
@@ -670,6 +670,14 @@ fn one(
         return None;
     }
     if ci != CheckState::Green {
+        // A ready head with no real verification and nothing running: the
+        // event that marked the PR ready ran nothing (ASDLC-GSTY). The
+        // bridge sends it again, once per head.
+        if let Some(why) = super::ci_rerun::lost(&pr, &required.contexts, &ci, t.now) {
+            let reason = super::ci_rerun::rerun(t, log, report, &pr, &why);
+            t.wait(report, &pr, reason);
+            return None;
+        }
         let head = texts::short(&pr.head_sha);
         let missing = checks::missing_required(&pr.checks, &required.contexts);
         let why = match ci {
@@ -734,7 +742,9 @@ fn one(
     if business_rules::needs_registry(&ticket.description, files.as_deref()) {
         let registry = business_rules::read_registry(t.github, &t.repo, &pr.head_sha);
         let gate = business_rules::evaluate(&ticket.description, &registry, files.as_deref());
-        if !gate.ok() {
+        if gate.unreadable.is_some() {
+            // Nobody has anything to fix: the next tick reads the registry
+            // again, and the PR stays in the flow.
             t.wait(report, &pr, "the business-rule guard refuses it");
             say_once(
                 t,
@@ -755,6 +765,23 @@ fn one(
                 &pr,
                 &ticket.key,
                 Some(&business_rules::refusal(&gate, &ticket.key)),
+            );
+            return None;
+        }
+        if !gate.ok() {
+            // A rule file to add or an id to fix is the implementer's: the
+            // PR returns to draft and the ticket to In Progress, as for an
+            // unchecked box, so that it never waits In Review unseen
+            // (ASDLC-PPSS).
+            hand_back(
+                t,
+                log,
+                report,
+                &pr,
+                &ticket,
+                status,
+                open,
+                ReturnReason::BusinessRules(business_rules::refusal(&gate, &ticket.key)),
             );
             return None;
         }
@@ -791,7 +818,7 @@ fn one(
                 &object,
                 "update branch",
                 json!({"head": pr.head_sha, "base": pr.base_ref}),
-                &super::backoff::Gate::pr("update branch", &pr),
+                &super::backoff::Gate::pr("update branch", &pr).of_ticket(&ticket.key),
                 &pr,
                 || t.github.update_branch(&t.repo, pr.number, &pr.head_sha),
             );
@@ -929,6 +956,13 @@ fn one(
             let (canceled, _) = drop_unasked(t, log, report, &pr, children, &plan);
             open_angles.retain(|k| !canceled.contains(k));
         }
+    }
+    // A round opened before the rule, an angle done, a relation lost: the
+    // ticket is blocked by the open angles of its round, no other (rule
+    // L3HU). A failed write is retried at the next tick and does not hold
+    // the PR: its open angles hold the merge anyway.
+    if read_children.is_some() {
+        block_ticket(t, log, report, &ticket.key, &pr, &open_angles);
     }
 
     if let Some(children) = &read_children {
@@ -1129,7 +1163,7 @@ fn send_back(
     if status != Some(Status::InReview) || another || !open.known {
         return;
     }
-    t.act(
+    if t.act(
         log,
         report,
         &format!("pr#{} {}", pr.number, ticket.key),
@@ -1140,7 +1174,13 @@ fn send_back(
                 .set_status(&ticket.key, Status::InProgress, None)
                 .map_err(|e| e.to_string())
         },
-    );
+    )
+    .is_some()
+    {
+        // Back to its implementer: no angle review holds it any more
+        // (rule L3HU).
+        block_ticket(t, log, report, &ticket.key, pr, &[]);
+    }
 }
 
 /// A PR with no angle (spec 04 §11): no round, no sub-item, no approval (a
@@ -1331,7 +1371,7 @@ pub fn merge(
             return false;
         }
     }
-    let gate = super::backoff::Gate::pr("merge", pr);
+    let gate = super::backoff::Gate::pr("merge", pr).of_ticket(&c.ticket.key);
     let merged = super::backoff::act(t, log, report, &object, &action, inputs, &gate, pr, || {
         match t
             .github
@@ -2173,6 +2213,21 @@ fn enter_review(
     if !supersede_rounds(t, log, report, pr, &children, &replacements) {
         return;
     }
+    // The ticket waits for this round's angles, not for a superseded one's
+    // (rule L3HU); a relation not written holds the round's opening, so the
+    // next tick writes it again.
+    let waits: Vec<String> = angle_keys
+        .iter()
+        .filter(|k| {
+            !children
+                .iter()
+                .any(|c| c.key == **k && c.state.is_resolved())
+        })
+        .cloned()
+        .collect();
+    if !block_ticket(t, log, report, &ticket.key, pr, &waits) {
+        return;
+    }
     let mut round = texts::review_round_comment(
         &pr.url,
         &pr.head_sha,
@@ -2259,7 +2314,7 @@ fn create(
             description: for_tracker(t, body),
             labels: Vec::new(),
             status: Status::Ready,
-            priority: None,
+            priority: Some(Priority::Urgent),
             assignee,
             parent: Some(parent.to_string()),
             // A step of the PR's review, not a piece of the product: no
@@ -2514,6 +2569,134 @@ fn repair_rounds(
             .collect();
         block_consolidation(t, log, report, &child.key, &angles);
     }
+}
+
+/// The ticket of a PR waiting for its angle reviews is blocked by them
+/// (rule L3HU): `want`, the open angle sub-items of the PR's current round,
+/// block the ticket through their implementation, so that no agent is served
+/// the ticket while the review is pending; the block frees itself once the
+/// angle item is resolved. Every other block of the ticket by an angle
+/// sub-item of this PR (a superseded round, an angle done, a ticket sent back
+/// to its implementer with `want` empty) is removed, so that no relation is
+/// left behind. A block already there, whatever its kind, is kept as it is.
+/// Only on a tracker that keeps implementation blocks. `false` when a
+/// relation could not be read or written: reported, retried at the next tick.
+fn block_ticket(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    ticket: &str,
+    pr: &PullRequest,
+    want: &[String],
+) -> bool {
+    if !t.tracker.implementation_blocks() {
+        return true;
+    }
+    let prefix = format!("{}@", pr.url);
+    let angles: Vec<String> = match t.tracker.children(ticket) {
+        Ok(children) => children
+            .iter()
+            .filter(|c| {
+                matches!(
+                    texts::bridge_item(&c.description, c.parent.as_deref()),
+                    Some(BridgeItem::Angle { scope, .. }) if scope.starts_with(&prefix)
+                )
+            })
+            .map(|c| c.key.clone())
+            .collect(),
+        Err(e) => {
+            t.unreadable(report, ticket, format!("the ticket's children: {e}"));
+            return false;
+        }
+    };
+    let relations = match t.tracker.relations(ticket) {
+        Ok(r) if r.cut => {
+            t.unreadable(
+                report,
+                ticket,
+                "the relation list is cut: whether its angle reviews block it cannot be told",
+            );
+            return false;
+        }
+        Ok(r) => r,
+        Err(e) => {
+            t.unreadable(report, ticket, format!("relations: {e}"));
+            return false;
+        }
+    };
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let mut all = true;
+    // A tracker may list an implementation block among `blocked_by` too
+    // (Livela, ASDLC-QFSB): it is removed once, through its `blocked_by`
+    // entry, the one such a tracker removes.
+    let mut removed: Vec<&str> = Vec::new();
+    for r in relations.blocked_by.iter().chain(
+        relations
+            .blocked_by_implementation
+            .iter()
+            .filter(|i| !relations.blocked_by.iter().any(|b| is(&b.other, &i.other))),
+    ) {
+        let stale = angles.iter().any(|a| is(a, &r.other)) && !want.iter().any(|w| is(w, &r.other));
+        if !stale || removed.contains(&r.id.as_str()) {
+            continue;
+        }
+        removed.push(&r.id);
+        all &= t
+            .act(
+                log,
+                report,
+                ticket,
+                &format!(
+                    "remove the block of {} (its angle review no longer waits)",
+                    r.other
+                ),
+                json!({"angle": r.other, "pr": pr.url}),
+                || t.tracker.unrelate(&r.id).map_err(|e| e.to_string()),
+            )
+            .is_some();
+    }
+    for angle in want {
+        if relations
+            .blocked_by
+            .iter()
+            .chain(&relations.blocked_by_implementation)
+            .any(|r| is(&r.other, angle))
+        {
+            continue;
+        }
+        let mut blockers_of = |x: &str| -> Result<Vec<String>, String> {
+            t.tracker
+                .relations(x)
+                .map(|r| {
+                    r.blocked_by
+                        .into_iter()
+                        .chain(r.blocked_by_implementation)
+                        .map(|r| r.other)
+                        .collect()
+                })
+                .map_err(|e| e.to_string())
+        };
+        if let Err(e) = findings::may_block(angle, ticket, &mut blockers_of) {
+            t.unreadable(report, angle, format!("{angle} cannot block {ticket}: {e}"));
+            all = false;
+            continue;
+        }
+        all &= t
+            .act(
+                log,
+                report,
+                angle,
+                &format!("relate BlocksImplementation {ticket}"),
+                json!({"ticket": ticket, "pr": pr.url}),
+                || {
+                    t.tracker
+                        .relate(angle, ticket, RelationKind::BlocksImplementation)
+                        .map_err(|e| e.to_string())
+                },
+            )
+            .is_some();
+    }
+    all
 }
 
 /// The angle sub-items of this PR's round still open (BR-ASDLC-018): the
@@ -2868,7 +3051,7 @@ fn refresh_or_return(
         &object,
         "refresh failed CI",
         json!({"head": pr.head_sha, "base": base}),
-        &super::backoff::Gate::pr("update branch", pr),
+        &super::backoff::Gate::pr("update branch", pr).of_ticket(&ticket.key),
         pr,
         || t.github.update_branch(&t.repo, pr.number, &pr.head_sha),
     )
@@ -2927,7 +3110,23 @@ enum ReturnReason {
     Conflict,
     Checks,
     RefreshLimit,
+    /// Ticket boxes left unchecked.
     Contract(String),
+    /// The business-rule guard's refusal: a rule file to add or a cited id
+    /// to fix (ASDLC-PPSS).
+    BusinessRules(String),
+}
+
+impl ReturnReason {
+    /// A return the ticket's own work explains: the ticket goes back In
+    /// Progress whatever its other PRs, and the text says what is missing.
+    fn ticket_work(&self) -> Option<(&str, &'static str)> {
+        match self {
+            ReturnReason::Contract(why) => Some((why, "unchecked ticket boxes")),
+            ReturnReason::BusinessRules(why) => Some((why, "business-rule refusal")),
+            _ => None,
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2941,8 +3140,8 @@ fn hand_back(
     open: &OpenPrs,
     reason: ReturnReason,
 ) {
-    let why = if let ReturnReason::Contract(missing) = &reason {
-        missing.clone()
+    let why = if let Some((missing, _)) = reason.ticket_work() {
+        missing.to_string()
     } else if matches!(reason, ReturnReason::Conflict) {
         let files = match t.github.conflict_files(&t.repo, pr) {
             Ok(f) if !f.is_empty() => f,
@@ -3023,17 +3222,24 @@ fn hand_back(
     {
         return;
     }
-    if matches!(reason, ReturnReason::Contract(_)) && status != Some(Status::InProgress) {
-        if !set_state(
-            t,
-            log,
-            report,
-            &ticket.key,
-            ticket,
-            Status::InProgress,
-            json!({"pr": pr.url, "reason": "unchecked ticket boxes"}),
-        ) {
+    if let Some((_, label)) = reason.ticket_work() {
+        if status != Some(Status::InProgress)
+            && !set_state(
+                t,
+                log,
+                report,
+                &ticket.key,
+                ticket,
+                Status::InProgress,
+                json!({"pr": pr.url, "reason": label}),
+            )
+        {
             return;
+        }
+        // Back to its implementer: no angle review holds it any more
+        // (rule L3HU).
+        if status == Some(Status::InReview) {
+            block_ticket(t, log, report, &ticket.key, pr, &[]);
         }
     } else {
         send_back(
@@ -3154,7 +3360,7 @@ pub fn say_once_on_item(
 }
 
 /// Whether one of the bridge's own comments on the PR carries the marker.
-fn pr_said(t: &Tick, number: u64, marker: &str) -> Result<bool, String> {
+pub(super) fn pr_said(t: &Tick, number: u64, marker: &str) -> Result<bool, String> {
     let comments = t
         .github
         .issue_comments(&t.repo, number)

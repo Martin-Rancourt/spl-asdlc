@@ -1,0 +1,16 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v1.21.0-rc.1",
+  "item": "ASDLC-GQSK",
+  "verdict": "hold",
+  "between_angles": "Security is the only configured release angle at the candidate (.spl-asdlc/config.toml has one [[release.angles]] entry, key security), so there is no second report with which to compare assumptions. I compared the complete v1.20.1..v1.21.0-rc.1 change set (43 files) with the security report's checked scope, then checked the boundary the report explicitly left to other angles: availability and merge behavior while pin reconciliation holds the tick. The fail-closed availability behavior is intentional, but the merge-policy cross-check changes security-1's impact: the method supports projects with no PR review, and this repository itself has review.angles = [], so no reviewer is guaranteed to inspect the foreign commits before the bridge auto-merges a green pin-update PR whose ticket boxes it pre-checked. That unowned cross-angle assumption makes the accepted finding blocking. Release CI and packaging remain the gate's responsibility. No other concern was found unowned or between angles.",
+  "findings": [
+    {
+      "angle": "security",
+      "id": "security-1",
+      "decision": "accepted",
+      "blocking": true,
+      "reason": "Accepted and raised from non-blocking to blocking. The report faithfully identifies the fixed branch name, the missing branch reset and PR-author check, the bridge-authored presentation, the attacker prerequisite, and a regression test. Its non-blocking rationale assumes that a reviewer reads the whole diff, but review is not a required boundary: projects may configure no PR review, as this repository does with review.angles = []. In that supported path, a repository writer can preload the bridge's fixed pin-update branch, after which the bridge opens or refreshes the routine PR under its App identity, supplies a valid pre-checked ticket, and auto-merges it once CI is green. This bypasses the branch protection's intended authorization boundary and can carry arbitrary code into the default branch and a later release, so the candidate must not ship until foreign branch commits and foreign-authored PRs are reset or refused."
+    }
+  ]
+}

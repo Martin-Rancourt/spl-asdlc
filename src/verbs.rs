@@ -254,6 +254,9 @@ pub fn cut_on(
     branch: Option<&str>,
     who: &str,
 ) -> Result<String, String> {
+    if let Some(why) = crate::tick::pin_update::cut_refusal(t)? {
+        return Err(why);
+    }
     let cfg = release_cycle(t);
     let shape = Shape::of(&t.config.product.name, cfg);
     let branches: Vec<String> = t
@@ -785,6 +788,8 @@ pub fn abandon_on(
             );
         }
     }
+    let children = release::release_children(t, &cy.item).map_err(|e| e.to_string())?;
+    release::end_abandoned_steps(t, log, &mut report, &children);
     let body = for_tracker(
         t,
         &format!(

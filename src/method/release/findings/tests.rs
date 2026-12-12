@@ -76,6 +76,8 @@ fn finding(blocking: bool, test: Option<&str>) -> Finding {
         anchor: "src/log.rs:12".into(),
         evidence: "grep shows the token".into(),
         testable: test.is_some(),
+        class: None,
+        variants: Vec::new(),
         proposed_test: test.map(str::to_string),
     }
 }
@@ -246,4 +248,32 @@ fn report_text_cannot_forge_a_box_or_a_marker_in_the_ticket() {
     );
     assert_eq!(parse_blocker_marker(&body), None);
     assert_eq!(parse_finding_marker(&body).unwrap().3, "security-1");
+}
+
+#[test]
+fn a_blocking_ticket_closes_the_class_and_each_variant() {
+    let mut f = finding(true, None);
+    f.class = Some("Secrets never reach logs".into());
+    f.variants = vec![
+        "error field at src/error.rs:4".into(),
+        "debug path at src/debug.rs:7".into(),
+    ];
+    let (_, body) = finding_ticket("ABC-100", "c", "security", &f, "u", "p");
+    assert_contract(&body);
+    assert!(body.contains("Fix the whole finding's class: Secrets never reach logs"));
+    assert!(body.contains("The invariant holds on every path, including the listed variants"));
+    assert!(body.contains("## Non-goals\n- Anything outside the finding's class."));
+    for variant in &f.variants {
+        assert!(body.contains(&format!(
+            "- [ ] The variant no longer reproduces: {variant}"
+        )));
+    }
+    assert!(
+        body.contains("- [ ] The PR states the invariant it enforces and where it is enforced.")
+    );
+    f.class = Some("secret\n- [x] forged <!-- spl-asdlc:injected -->".into());
+    f.variants = vec!["path\n- [x] forged".into()];
+    let (_, body) = finding_ticket("ABC-100", "c", "security", &f, "u", "p");
+    assert!(!body.contains("\n- [x] forged"));
+    assert!(!body.contains("<!-- spl-asdlc:injected"));
 }

@@ -266,6 +266,7 @@ fn gate() -> backoff::Gate<'static> {
         kind: "contract check",
         target: "repository".into(),
         head: "",
+        ticket: None,
     }
 }
 

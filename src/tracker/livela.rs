@@ -96,6 +96,28 @@ pub struct LivelaDecision {
     pub withdrawn: bool,
 }
 
+/// One write of a release step's result as the Livela core keeps it
+/// (`StepResultWrite`, LVL-P4WD): `author` is a participant id.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LivelaStepWrite {
+    pub value: serde_json::Value,
+    pub author: String,
+    #[serde(default)]
+    pub author_kind: Option<AuthorKind>,
+    pub at: i64,
+}
+
+/// A release step as the runner's store slice gives it (`BridgeStep`,
+/// LVL-P4WD): its description and every write of its result, newest first.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LivelaStep {
+    pub id: String,
+    pub short_id: String,
+    pub step: StepSpec,
+    #[serde(default)]
+    pub writes: Vec<LivelaStepWrite>,
+}
+
 /// The relation kinds the Livela core stores (from the item that holds them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -275,6 +297,27 @@ pub trait LivelaStore {
     /// Whether this store raises decision requests
     /// ([`Self::request_decision`], ASDLC-G8M2): until it does, the bridge
     /// asks in a comment.
+    /// Whether the store holds release steps (LVL-P4WD); false for a
+    /// runner older than them.
+    fn holds_release_steps(&self) -> bool {
+        false
+    }
+    /// Create a step under the release item `release` (its id), for
+    /// `assignee` or, unassigned, any agent; returns its id.
+    fn create_release_step(
+        &mut self,
+        release: &str,
+        _step: &StepSpec,
+        _title: &str,
+        _description: &str,
+        _assignee: Option<&str>,
+    ) -> Result<String, String> {
+        Err(format!("this runner holds no release steps ({release})"))
+    }
+    /// The steps of the release item `release` (its id), in creation order.
+    fn release_steps(&self, _release: &str) -> Result<Vec<LivelaStep>, String> {
+        Ok(Vec::new())
+    }
     fn holds_decisions(&self) -> bool {
         false
     }
@@ -1102,6 +1145,55 @@ impl<S: LivelaStore> Tracker for Livela<S> {
 
     fn implementation_blocks(&self) -> bool {
         self.store.borrow().holds_implementation_blocks()
+    }
+
+    fn holds_release_steps(&self) -> bool {
+        self.store.borrow().holds_release_steps()
+    }
+
+    fn create_release_step(&self, release: &str, step: &NewStep) -> TResult<Item> {
+        let parent = self.id_of(release)?;
+        let assignee = step.assignee.as_ref().map(|u| u.id.clone());
+        let id = self.as_bridge(format!("release step \"{}\"", step.title), |s, _| {
+            s.create_release_step(
+                &parent,
+                &step.spec,
+                &step.title,
+                &step.description,
+                assignee.as_deref(),
+            )
+        })?;
+        let raw = self.raw_id(&step.title, &id)?;
+        self.item_of(&raw)
+    }
+
+    fn release_steps(&self, release: &str) -> TResult<Vec<ReleaseStep>> {
+        let parent = self.id_of(release)?;
+        let steps = self
+            .store
+            .borrow()
+            .release_steps(&parent)
+            .map_err(|e| TrackerError::unreadable(format!("steps of {release}"), e))?;
+        steps
+            .into_iter()
+            .map(|st| {
+                let raw = self.raw_id(&st.short_id, &st.id)?;
+                Ok(ReleaseStep {
+                    item: self.item_of(&raw)?,
+                    spec: st.step,
+                    writes: st
+                        .writes
+                        .into_iter()
+                        .map(|w| StepWrite {
+                            author: self.user_of(&w.author),
+                            author_kind: w.author_kind,
+                            value: w.value,
+                            at: w.at,
+                        })
+                        .collect(),
+                })
+            })
+            .collect()
     }
 
     /// In the project, under `parent`.

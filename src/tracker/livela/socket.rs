@@ -39,7 +39,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{LivelaDecision, LivelaItem, LivelaProject, LivelaRelation, LivelaStore};
+use super::{LivelaDecision, LivelaItem, LivelaProject, LivelaRelation, LivelaStep, LivelaStore};
+use crate::tracker::StepSpec;
 
 /// The SPL-ASDLC major this crate speaks on the socket.
 pub const MAJOR: u64 = parse_major(env!("CARGO_PKG_VERSION_MAJOR"));
@@ -273,6 +274,17 @@ pub enum Call {
         request: String,
         by: String,
     },
+    HoldsReleaseSteps,
+    CreateReleaseStep {
+        release: String,
+        step: StepSpec,
+        title: String,
+        description: String,
+        assignee: Option<String>,
+    },
+    ReleaseSteps {
+        release: String,
+    },
 }
 
 impl Call {
@@ -340,6 +352,7 @@ impl Call {
                 | Call::AddImplementationBlock { .. }
                 | Call::RequestDecision { .. }
                 | Call::WithdrawDecision { .. }
+                | Call::CreateReleaseStep { .. }
         )
     }
 }
@@ -562,6 +575,21 @@ fn call<S: LivelaStore + ?Sized>(s: &mut S, call: Call) -> Response {
             question,
         } => answer(s.request_decision(&id, &author, &question)),
         Call::WithdrawDecision { request, by } => answer(s.withdraw_decision(&request, &by)),
+        Call::HoldsReleaseSteps => ok(to_value(s.holds_release_steps())),
+        Call::CreateReleaseStep {
+            release,
+            step,
+            title,
+            description,
+            assignee,
+        } => answer(s.create_release_step(
+            &release,
+            &step,
+            &title,
+            &description,
+            assignee.as_deref(),
+        )),
+        Call::ReleaseSteps { release } => answer(s.release_steps(&release)),
     }
 }
 
@@ -1114,6 +1142,30 @@ impl LivelaStore for SocketStore {
         self.request(Call::WithdrawDecision {
             request: request.into(),
             by: by.into(),
+        })
+    }
+    fn holds_release_steps(&self) -> bool {
+        self.offered(Call::HoldsReleaseSteps)
+    }
+    fn create_release_step(
+        &mut self,
+        release: &str,
+        step: &StepSpec,
+        title: &str,
+        description: &str,
+        assignee: Option<&str>,
+    ) -> Result<String, String> {
+        self.request(Call::CreateReleaseStep {
+            release: release.into(),
+            step: step.clone(),
+            title: title.into(),
+            description: description.into(),
+            assignee: assignee.map(str::to_string),
+        })
+    }
+    fn release_steps(&self, release: &str) -> Result<Vec<LivelaStep>, String> {
+        self.request(Call::ReleaseSteps {
+            release: release.into(),
         })
     }
 }

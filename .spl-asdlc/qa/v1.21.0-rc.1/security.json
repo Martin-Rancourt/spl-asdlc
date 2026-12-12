@@ -1,0 +1,31 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v1.21.0-rc.1",
+  "angle": "security",
+  "item": "ASDLC-3WQH",
+  "verdict": "go",
+  "checked": [
+    "Tag annotation v1.21.0-rc.1 (307ba9f): Release-Class routine, base v1.20.1; diff v1.20.1..v1.21.0-rc.1 (43 files) used to orient, project notes .spl-asdlc/angles/security.md applied",
+    "Project checklist: cargo test --locked at the candidate pass (lib 1227 passed, tests/workflows 240 passed, other targets green, 0 failed); scripts/check-no-instance-names.sh pass (exit 0, identifier forms only; SPL_ASDLC_FORBIDDEN_WORDS is a CI secret, not set locally)",
+    "src/tick/pin_update.rs (ASDLC-Z4RH) read in full: lag() reads the pin from the default branch only, minor-line pins only; reconcile() and write_files() edit only spl-asdlc caller refs and process.md, but reuse an existing branch and any open PR of that branch (security-1)",
+    "src/cli.rs tick --sync-pins and src/update.rs passes(): the runner always reconciles pins first and skips the whole tick of a lagging repository; fail-closed (no merge, no GO while it lags), an availability matter left to the other angles",
+    "src/verbs.rs cut_on: the cut is refused while the pin lags, the refusal names only the pin and the PR number",
+    "src/relay.rs + src/update.rs wait_for_hints/wait_on_targets (ASDLC-NXDS): queue URL and token come from the runner config (apply_queue overrides the served repository's config), https-only URL regex, no redirects, 64 KiB body limit, <=128 events, deny_unknown_fields, events only set a coalesced wake flag, no event field reaches argv or a tick; errors never echo URL, token or body",
+    "src/tick/release.rs note_merged + src/tick/release_note.rs bridge_markers + src/tick/closure.rs (ASDLC-MTSF fix of v1.19.0-rc.1 security-1): a note task now needs to be a child of the release, the marker as a line of its own, and the same marker in a comment by the bridge (livela.rs by_bridge = author id equals the bridge's participant id); a pasted marker in a person's blocker no longer frees the GO nor gets the item closed",
+    "src/sync.rs needs_github + src/tick/sweep.rs shipped_in/stands (ASDLC-4Y87, ASDLC-6B6M): resolved/archived or released Post Deploy tickets drop their PR from the followed set; a retracting tag is never counted as shipped",
+    "src/tick/auto_candidate.rs (ASDLC-P4KZ) and src/tick/release.rs abandoned-cycle handling (ASDLC-A576): read for who can trigger a cut; a cut still needs the fix PR merged into the release branch",
+    ".github/workflows/asdlc-pr-checks.yml, asdlc-pr-guards.yml, asdlc-release-cut.yml, asdlc-release-gate.yml (ASDLC-789V resolve_release): no new ${{ }} interpolation, permission, uses: or trigger in the diff; latest/line now resolve to the newest release by version that carries the runner archive and SHA256SUMS, an exact tag is never skipped. The trust model (SHA256SUMS of the same release, no publisher/attestation check in the workflows) is unchanged and already reported as v1.20.0-rc.1 security-1, not re-reported",
+    "Previous security reports v1.20.0-rc.1, v1.20.1-rc.1, v1.20.1-rc.2 read to avoid duplicates"
+  ],
+  "findings": [
+    {
+      "id": "security-1",
+      "blocking": false,
+      "summary": "The pin-update reconcile reuses a pre-existing `chore/spl-asdlc-pin-update` branch, and any open same-repository PR from that branch whoever opened it, and commits onto it as the App: extra commits a writer put there ride in a PR the bridge opens under its own identity, titled as a routine chore, with a ticket whose acceptance boxes are already checked.",
+      "anchor": "src/tick/pin_update.rs: open_pin_pull (match on head_ref == BRANCH && !cross_repository, no author check), reconcile (branch_exists -> no reset to the default branch's commit; open PR -> write_files onto it), write_files (put_file on BRANCH)",
+      "evidence": "Read in code at v1.21.0-rc.1, not reproduced on a live repository. Attacker: anyone who can push a branch to a served repository (an agent's App with contents write, a collaborator). Before a bridge update to a new minor, they push `chore/spl-asdlc-pin-update` from main plus a commit of their own (a new file under .github/workflows/, a change in src/). On the next pass with a lagging pin, open_pin_pull finds no PR, branch_exists is true so the branch is not created from `base`, write_files overwrites only the caller files read from the default branch and process.md, then create_pull opens `chore: move SPL-ASDLC to vX.Y (<key>)` from that branch, authored by the bridge's App, naming a High-priority ticket `Move SPL-ASDLC to vX.Y` with its two acceptance boxes pre-checked. The attacker's commit is in the PR's diff but presented as the bridge's mechanical change. Same if they open their own PR from that branch first: the bridge refreshes it and names it in the cut refusal. It still goes through the project's review and merge policy, so a reviewer who reads the whole diff catches it: should-fix, not a blocker. Obvious fix: create or force the branch to the default branch's commit before writing (or refuse a branch/PR whose commits are not all the bridge's), and only adopt an open PR the bridge authored.",
+      "testable": true,
+      "proposed_test": "a_preexisting_pin_update_branch_with_foreign_commits_is_reset_or_refused: FakeGitHub with `chore/spl-asdlc-pin-update` holding a commit not on the default branch and a lagging pin; reconcile neither opens a bridge PR carrying that commit nor refreshes an open PR from that branch whose author is not the bridge"
+    }
+  ]
+}

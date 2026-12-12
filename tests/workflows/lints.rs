@@ -211,7 +211,7 @@ fn every_action_is_pinned_by_commit() {
     // This repository's own callers name this product's actions at its
     // published minor line (BR-ASDLC-023), as a project's do.
     let this_product_at_a_line =
-        Regex::new(r"^[A-Za-z0-9-]+/spl-asdlc/actions/[a-z-]+@v[0-9]+\.[0-9]+$").unwrap();
+        Regex::new(r"^[A-Za-z0-9-]+/spl-asdlc/actions/[a-z-]+@v[0-9]+\.[0-9]+\.[0-9]+$").unwrap();
     for f in files() {
         let doc = load(&f);
         for (job, s) in steps(&doc) {

@@ -180,6 +180,10 @@ impl GitHub for DryGitHub<'_> {
         self.intents.push(format!("github {repo}: draft #{number}"));
         Ok(())
     }
+    fn ready_pull(&self, repo: &RepoSlug, number: u64) -> Write<()> {
+        self.intents.push(format!("github {repo}: ready #{number}"));
+        Ok(())
+    }
     fn conflict_files(&self, repo: &RepoSlug, pr: &github::PullRequest) -> Read<Vec<String>> {
         self.inner.conflict_files(repo, pr)
     }
@@ -187,6 +191,11 @@ impl GitHub for DryGitHub<'_> {
         self.intents.push(format!(
             "github {repo}: update branch of #{number} at {head_sha}"
         ));
+        Ok(())
+    }
+    fn reset_branch(&self, repo: &RepoSlug, branch: &str, sha: &str) -> Write<()> {
+        self.intents
+            .push(format!("github {repo}: reset branch {branch} to {sha}"));
         Ok(())
     }
     fn delete_branch(&self, repo: &RepoSlug, branch: &str) -> Write<()> {
@@ -285,6 +294,21 @@ impl GitHub for DryGitHub<'_> {
     ) -> Write<String> {
         self.intents.push(format!(
             "github {repo}: write {path} on {branch} ({message})"
+        ));
+        Ok("dry-run-commit".to_string())
+    }
+    fn commit_files(
+        &self,
+        repo: &RepoSlug,
+        branch: &str,
+        parent: &str,
+        files: &[(String, String)],
+        message: &str,
+    ) -> Write<String> {
+        let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        self.intents.push(format!(
+            "github {repo}: commit {} on {branch} over {parent} ({message})",
+            paths.join(", ")
         ));
         Ok("dry-run-commit".to_string())
     }

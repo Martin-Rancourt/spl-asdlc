@@ -4,6 +4,8 @@ Status: Enforced
 
 ## Rule
 
+A release-step result names only its tracker item and candidate; author identity stays in the tracker's write metadata and never enters the repository.
+
 No name of a product, agent, person, organisation member or installation that uses the method appears anywhere in the repository (code, docs, tests, workflows, fixtures), and no identifier of an installation does either: e-mail addresses, `/home/<user>` or `/Users/<user>` paths, 9+-digit account or chat ids, hexadecimal uids, GitHub App bot logins. Allowed: product values that hold for every install (this product's repository slug and crate name), and the names of the integrations the method supports as adapters or hosts (trackers such as Linear, Jira or Livela; runtimes such as AgentForge, Claude Code or Codex; hosts such as GitHub). The line is: an integration is named, an installation is not.
 
 ## Evidence

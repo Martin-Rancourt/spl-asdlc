@@ -349,6 +349,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Method callers use an immutable version
+        if: steps.skip.outputs.skipped != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          while IFS= read -r match; do
+            ref="${match##*@}"
+            if [[ "$ref" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+              continue
+            fi
+            echo "::error title=Moving spl-asdlc ref::$match names a branch or moving tag. Pin an exact vX.Y.Z release (recommended) or a full commit SHA; Dependabot can then propose updates by pull request."
+            failed=1
+          done < <(grep -rhoE '[A-Za-z0-9_.-]+/spl-asdlc/[^[:space:]#]+@[A-Za-z0-9_./-]+' .github/workflows 2>/dev/null || true)
+          exit "$failed"
+
       - name: Does anything beyond prose change?
         id: code
         if: steps.skip.outputs.skipped != 'true'
@@ -455,7 +471,7 @@ jobs:
           HEAD_SHA: ${{ inputs.head-sha }}
           PAGE: ${{ inputs.process-page }}
           # The git blob id of docs/agents/process.md at this commit.
-          PINNED_BLOB: 672c6d8b774c4c15ee8bfd4e2a22a38d9728dd32
+          PINNED_BLOB: 327f857495ca6b1a06cb754ec060fe2e3669a508
         shell: bash
         run: |
           set -euo pipefail

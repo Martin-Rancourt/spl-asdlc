@@ -834,6 +834,51 @@ fn git_ref(v: &Value, prefix: &str) -> Option<GitRef> {
     })
 }
 
+impl RestGitHub {
+    /// Convert an open PR to a draft (`draft`) or mark it ready for review,
+    /// and check that GitHub confirms the new state.
+    fn set_draft(&self, repo: &RepoSlug, number: u64, draft: bool) -> Write<()> {
+        let what = if draft {
+            format!("draft of PR #{number}")
+        } else {
+            format!("ready for review of PR #{number}")
+        };
+        let data = self.graphql(repo, &what,
+            "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id}}}",
+            json!({"owner": repo.owner, "name": repo.name, "number": number}))
+            .map_err(|e| WriteError { what: what.clone(), status: None, detail: e.to_string() })?;
+        let id = data["repository"]["pullRequest"]["id"]
+            .as_str()
+            .ok_or_else(|| WriteError {
+                what: what.clone(),
+                status: None,
+                detail: "no PR node id".into(),
+            })?;
+        let mutation = if draft {
+            "convertPullRequestToDraft"
+        } else {
+            "markPullRequestReadyForReview"
+        };
+        let result = self.write(repo, &what, "POST", "/graphql", Some(json!({
+            "query": format!("mutation($id:ID!){{{mutation}(input:{{pullRequestId:$id}}){{pullRequest{{isDraft}}}}}}"),
+            "variables": {"id": id}
+        })), &[200])?;
+        if result["data"][mutation]["pullRequest"]["isDraft"] == draft {
+            Ok(())
+        } else {
+            Err(WriteError {
+                what,
+                status: None,
+                detail: if draft {
+                    "GitHub did not confirm draft conversion".into()
+                } else {
+                    "GitHub did not confirm the PR is ready for review".into()
+                },
+            })
+        }
+    }
+}
+
 impl GitHub for RestGitHub {
     fn identity(&self) -> Read<Identity> {
         match &self.credentials {
@@ -1800,32 +1845,13 @@ impl GitHub for RestGitHub {
     }
 
     fn draft_pull(&self, repo: &RepoSlug, number: u64) -> Write<()> {
-        let what = format!("draft of PR #{number}");
-        let data = self.graphql(repo, &what,
-            "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id}}}",
-            json!({"owner": repo.owner, "name": repo.name, "number": number}))
-            .map_err(|e| WriteError { what: what.clone(), status: None, detail: e.to_string() })?;
-        let id = data["repository"]["pullRequest"]["id"]
-            .as_str()
-            .ok_or_else(|| WriteError {
-                what: what.clone(),
-                status: None,
-                detail: "no PR node id".into(),
-            })?;
-        let result = self.write(repo, &what, "POST", "/graphql", Some(json!({
-            "query": "mutation($id:ID!){convertPullRequestToDraft(input:{pullRequestId:$id}){pullRequest{isDraft}}}",
-            "variables": {"id": id}
-        })), &[200])?;
-        if result["data"]["convertPullRequestToDraft"]["pullRequest"]["isDraft"] == true {
-            Ok(())
-        } else {
-            Err(WriteError {
-                what,
-                status: None,
-                detail: "GitHub did not confirm draft conversion".into(),
-            })
-        }
+        self.set_draft(repo, number, true)
     }
+
+    fn ready_pull(&self, repo: &RepoSlug, number: u64) -> Write<()> {
+        self.set_draft(repo, number, false)
+    }
+
     fn conflict_files(&self, repo: &RepoSlug, pr: &PullRequest) -> Read<Vec<String>> {
         let token = self
             .token(repo)
@@ -1842,6 +1868,18 @@ impl GitHub for RestGitHub {
             &format!("/repos/{repo}/pulls/{number}/update-branch"),
             Some(json!({"expected_head_sha": head_sha})),
             &[202],
+        )
+        .map(|_| ())
+    }
+
+    fn reset_branch(&self, repo: &RepoSlug, branch: &str, sha: &str) -> Write<()> {
+        self.write(
+            repo,
+            &format!("reset of branch {branch}"),
+            "PATCH",
+            &format!("/repos/{repo}/git/refs/heads/{}", encode(branch, true)),
+            Some(json!({"sha": sha, "force": true})),
+            &[200],
         )
         .map(|_| ())
     }
@@ -2091,6 +2129,64 @@ impl GitHub for RestGitHub {
             &[200, 201],
         )?;
         Ok(str_of(&v["commit"], "sha"))
+    }
+
+    fn commit_files(
+        &self,
+        repo: &RepoSlug,
+        branch: &str,
+        parent: &str,
+        files: &[(String, String)],
+        message: &str,
+    ) -> Write<String> {
+        let base = self.write(
+            repo,
+            &format!("the commit {parent}"),
+            "GET",
+            &format!("/repos/{repo}/git/commits/{}", encode(parent, true)),
+            None,
+            &[200],
+        )?;
+        let base_tree = str_of(&base["tree"], "sha");
+        let entries: Vec<Value> = files
+            .iter()
+            .map(|(path, content)| {
+                json!({"path": path, "mode": "100644", "type": "blob", "content": content})
+            })
+            .collect();
+        let tree = self.write(
+            repo,
+            &format!("the tree of a commit on {branch}"),
+            "POST",
+            &format!("/repos/{repo}/git/trees"),
+            Some(json!({"base_tree": base_tree, "tree": entries})),
+            &[201],
+        )?;
+        let commit = self.write(
+            repo,
+            &format!("a commit on {branch}"),
+            "POST",
+            &format!("/repos/{repo}/git/commits"),
+            Some(json!({"message": message, "tree": str_of(&tree, "sha"), "parents": [parent]})),
+            &[201],
+        )?;
+        let sha = str_of(&commit, "sha");
+        if sha.is_empty() {
+            return Err(WriteError {
+                what: format!("a commit on {branch}"),
+                status: Some(201),
+                detail: "GitHub returned no commit sha".to_string(),
+            });
+        }
+        self.write(
+            repo,
+            &format!("{branch} moved to {sha}"),
+            "PATCH",
+            &format!("/repos/{repo}/git/refs/heads/{}", encode(branch, true)),
+            Some(json!({"sha": sha, "force": false})),
+            &[200],
+        )?;
+        Ok(sha)
     }
 
     fn create_pull(

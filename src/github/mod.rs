@@ -164,9 +164,15 @@ pub trait GitHub {
     /// Merge the base into the head (REST `update-branch`), pinned to the head.
     /// Return an open PR to draft after an implementation failure.
     fn draft_pull(&self, repo: &RepoSlug, number: u64) -> Write<()>;
+    /// Mark a draft PR ready for review: GitHub sends a new
+    /// `ready_for_review` event, which runs the PR's workflows again.
+    fn ready_pull(&self, repo: &RepoSlug, number: u64) -> Write<()>;
     /// Exact unmerged paths from a read-only merge preview.
     fn conflict_files(&self, repo: &RepoSlug, pr: &PullRequest) -> Read<Vec<String>>;
     fn update_branch(&self, repo: &RepoSlug, number: u64, head_sha: &str) -> Write<()>;
+    /// Force `branch` to `sha`, discarding commits that are not reachable
+    /// from that commit. Only deterministic bridge-owned branches use this.
+    fn reset_branch(&self, repo: &RepoSlug, branch: &str, sha: &str) -> Write<()>;
     fn delete_branch(&self, repo: &RepoSlug, branch: &str) -> Write<()>;
     fn create_branch(&self, repo: &RepoSlug, branch: &str, sha: &str) -> Write<()>;
     /// Create the annotated tag `tag` on the commit `sha`, under the
@@ -199,6 +205,19 @@ pub trait GitHub {
         branch: &str,
         path: &str,
         content: &str,
+        message: &str,
+    ) -> Write<String>;
+    /// One commit on `branch` whose only parent is `parent`, creating or
+    /// replacing each of `files` (`(path, content)`), as the bridge's App:
+    /// Git data API blobs, tree and commit, then the branch moved without
+    /// force, so that a branch that moved since `parent` refuses it. Returns
+    /// the commit. Every file lands in the same commit (ASDLC-7RBK).
+    fn commit_files(
+        &self,
+        repo: &RepoSlug,
+        branch: &str,
+        parent: &str,
+        files: &[(String, String)],
         message: &str,
     ) -> Write<String>;
     /// Open a PR; returns its number.

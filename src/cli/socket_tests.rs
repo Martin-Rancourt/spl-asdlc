@@ -263,7 +263,7 @@ fn a_release_cycle_is_abandoned_through_the_socket() {
     };
     let files = [h.file.clone()];
     // The tick opens the release item of the candidate, in the store.
-    let tick_ran = ran(|o, e| tick(&files, None, false, None, reach, o, e));
+    let tick_ran = ran(|o, e| tick(&files, None, false, false, None, reach, o, e));
     let release_item = || {
         let s = h.store.lock().unwrap();
         s.items("project-td", Some("release/acme-v1.2.0"), None)

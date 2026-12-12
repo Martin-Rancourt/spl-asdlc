@@ -24,6 +24,10 @@ struct Stored {
     kind: ItemKind,
     /// Its decision requests, oldest first.
     decisions: Vec<Decision>,
+    /// A release step's description, `None` for any other item.
+    step: Option<StepSpec>,
+    /// A release step's result writes, newest first.
+    step_writes: Vec<StepWrite>,
 }
 
 #[derive(Default)]
@@ -64,6 +68,9 @@ pub struct FakeTracker {
     /// Whether it holds decision requests (false by default, as Linear);
     /// true plays Livela.
     pub decisions: bool,
+    /// Whether it holds release steps (false by default, as Linear); true
+    /// plays Livela (ASDLC-RM8S).
+    pub release_steps: bool,
     /// Whether it keeps blocks freed at the blocker's merge (false by
     /// default, as Linear); true plays a Livela that keeps them.
     pub implementation_blocks: bool,
@@ -97,6 +104,7 @@ impl FakeTracker {
             projects: Some(Vec::new()),
             milestones: false,
             decisions: false,
+            release_steps: false,
             implementation_blocks: false,
             implementation_in_blocked_by: false,
             unlinking: true,
@@ -145,6 +153,33 @@ impl FakeTracker {
                 priority: None,
                 kind: ItemKind::Ticket,
                 decisions: Vec::new(),
+                step: None,
+                step_writes: Vec::new(),
+            },
+        );
+    }
+
+    /// Someone writes a release step's result, as through the tracker's
+    /// own tool: no write of the bridge is recorded. Newest first.
+    pub fn give_step_result(
+        &self,
+        key: &str,
+        author: &User,
+        author_kind: Option<AuthorKind>,
+        value: serde_json::Value,
+    ) {
+        let mut s = self.state.borrow_mut();
+        s.next += 1;
+        let at = s.next as i64;
+        let st = s.items.get_mut(key).expect("a release step");
+        assert!(st.step.is_some(), "{key} is not a release step");
+        st.step_writes.insert(
+            0,
+            StepWrite {
+                value,
+                author: author.clone(),
+                author_kind,
+                at,
             },
         );
     }
@@ -481,6 +516,58 @@ impl Tracker for FakeTracker {
 
     fn candidate_milestones(&self) -> bool {
         self.milestones
+    }
+
+    fn holds_release_steps(&self) -> bool {
+        self.release_steps
+    }
+
+    fn create_release_step(&self, release: &str, step: &NewStep) -> TResult<Item> {
+        if !self.release_steps {
+            return Err(TrackerError::refused(&step.title, "no release steps"));
+        }
+        self.read(release)?;
+        self.record(format!("create step {} under {release}", step.title))?;
+        let key = {
+            let mut s = self.state.borrow_mut();
+            s.next += 1;
+            format!("{}-{}", self.team, 1000 + s.next)
+        };
+        self.seed(&key, &step.title, &step.description, Status::Ready, &[]);
+        self.with(&key, |st| {
+            st.item.assignee = step.assignee.clone();
+            st.item.parent = Some(release.to_string());
+            st.kind = ItemKind::Task;
+            st.step = Some(step.spec.clone());
+        })?;
+        Ok(self.item(&key))
+    }
+
+    fn release_steps(&self, release: &str) -> TResult<Vec<ReleaseStep>> {
+        if !self.release_steps {
+            return Ok(Vec::new());
+        }
+        self.read(release)?;
+        let s = self.state.borrow();
+        let mut steps: Vec<(u64, ReleaseStep)> = s
+            .items
+            .values()
+            .filter(|st| st.item.parent.as_deref() == Some(release))
+            .filter_map(|st| {
+                let spec = st.step.clone()?;
+                let n = st.item.key.rsplit('-').next()?.parse().ok()?;
+                Some((
+                    n,
+                    ReleaseStep {
+                        item: st.item.clone(),
+                        spec,
+                        writes: st.step_writes.clone(),
+                    },
+                ))
+            })
+            .collect();
+        steps.sort_by_key(|(n, _)| *n);
+        Ok(steps.into_iter().map(|(_, st)| st).collect())
     }
 
     fn create_milestone(&self, parent: &str, title: &str, description: &str) -> TResult<Item> {
@@ -843,5 +930,75 @@ impl Tracker for FakeTracker {
                 d.withdrawn = true;
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    /// ASDLC-RM8S: the fake holds release steps as Livela does, in
+    /// creation order, each with its writes newest first.
+    #[test]
+    fn the_fake_holds_release_steps_in_creation_order() {
+        let t = FakeTracker {
+            release_steps: true,
+            ..FakeTracker::default()
+        };
+        t.seed("ABC-1", "v1.0.0", "", Status::InProgress, &[]);
+        let new = |spec: StepSpec| NewStep {
+            title: format!("{:?}", spec.kind),
+            spec,
+            description: String::new(),
+            assignee: None,
+        };
+        let a = t
+            .create_release_step("ABC-1", &new(StepSpec::angle("qa", "v1.0.0-rc.1")))
+            .unwrap();
+        let c = t
+            .create_release_step("ABC-1", &new(StepSpec::consolidation("v1.0.0-rc.1")))
+            .unwrap();
+        let owner = User {
+            id: "u-owner".into(),
+            name: "owner".into(),
+        };
+        t.give_step_result(
+            &c.key,
+            &owner,
+            Some(AuthorKind::Human),
+            serde_json::json!(1),
+        );
+        t.give_step_result(
+            &c.key,
+            &owner,
+            Some(AuthorKind::Human),
+            serde_json::json!(2),
+        );
+        let steps = t.release_steps("ABC-1").unwrap();
+        assert_eq!(
+            steps.iter().map(|s| s.item.key.clone()).collect::<Vec<_>>(),
+            vec![a.key, c.key]
+        );
+        assert_eq!(steps[1].result(), Some(&serde_json::json!(2)));
+        assert_eq!(steps[1].writes.len(), 2);
+    }
+
+    #[test]
+    fn a_fake_without_release_steps_refuses_them() {
+        let t = FakeTracker::default();
+        t.seed("ABC-1", "v1.0.0", "", Status::InProgress, &[]);
+        assert!(!t.holds_release_steps());
+        assert!(
+            t.create_release_step(
+                "ABC-1",
+                &NewStep {
+                    spec: StepSpec::consolidation("v1.0.0-rc.1"),
+                    title: "Verdict".into(),
+                    description: String::new(),
+                    assignee: None,
+                },
+            )
+            .is_err()
+        );
     }
 }

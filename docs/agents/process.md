@@ -104,7 +104,7 @@ Every project has one. It takes the tickets in To Deploy, already on the default
 1. **Cut.** A person dispatches the cut workflow on the default branch: it creates the release branch, writes the version and the CHANGELOG, and tags the first candidate. The bridge opens the release issue, assigned to the owner.
 2. **Release CI.** The candidate's tag runs the project's release suites. When it is red, the bridge opens an urgent gate-fix ticket in Ready: implement it as any ticket, with the release branch as the base.
 3. **QA**, when present. Angles review the candidate, each on its own angle branch with a report, which the bridge merges with no approval; once every report is merged, the coordinator judges each finding in a committed verdict, `go` or `hold`. An accepted blocking finding becomes an urgent fix ticket on the release branch, an accepted non-blocking one a ticket for later; a rejected one, with its reason, none.
-4. **GO.** It is computed by the bridge from the facts, never declared: the latest candidate's CI green, every QA angle report merged, the coordinator's verdict `go`, no blocking finding open. The bridge then tags and publishes the release.
+4. **GO.** It is computed by the bridge from the facts, never declared: the latest candidate's CI green, every QA angle report merged, the coordinator's verdict `go`, no blocking finding open. The bridge then commits the release note approved in its step on the release branch, in one commit, tags that commit and publishes the release; no PR carries the note.
 5. **Publication.** The project's publish workflow deploys the release and merges the release branch back into the default branch.
 6. **Closure.** The bridge judges each ticket of the release: every box ticked, Done; only `## Post deploy` boxes left, Post Deploy, where the ticket is validated in production ("Validate a ticket in Post Deploy"); anything else open, back to In Progress.
 
@@ -112,7 +112,7 @@ Each fix merged to the release branch makes the next candidate: the coordinator 
 
 ## Drafts are out of the flow
 
-The bridge ignores a draft PR entirely: it moves no ticket for it, opens no review for it, never merges it, does not read its CI. No CI runs on a draft. A person takes a PR out of the flow by putting it in draft, and back in by marking it ready.
+The bridge ignores a draft PR entirely: it moves no ticket for it, opens no review for it, never merges it, does not read its CI. No CI runs on a draft. A person takes a PR out of the flow by putting it in draft, and back in by marking it ready. When a ready PR's head has no real verification and nothing runs on it for a while (its `required-check` skipped, or no required check reported), the event that marked it ready ran nothing: the bridge returns the PR to draft and marks it ready once for that head, with a comment, so that its CI runs; if nothing runs after that either, it says so on the PR for a person to check the PR workflow. That round trip is the bridge's: it moves no ticket.
 
 ## What you never do by hand
 

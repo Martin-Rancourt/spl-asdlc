@@ -13,6 +13,9 @@ pub mod conformance;
 pub mod fake;
 pub mod linear;
 pub mod livela;
+pub mod steps;
+
+pub use steps::{AuthorKind, NewStep, ReleaseStep, StepKind, StepSpec, StepWrite};
 
 use std::fmt;
 
@@ -632,6 +635,27 @@ pub trait Tracker {
             format!("withdraw decision {request} on {key}"),
             "this tracker has no decision requests",
         ))
+    }
+
+    /// Whether the tracker holds release steps (ASDLC-RM8S): a child item
+    /// of a release, of a release-step kind, whose result is a field checked
+    /// on write and kept with each author. Without them, the bridge cannot
+    /// run a release's QA on this tracker.
+    fn holds_release_steps(&self) -> bool {
+        false
+    }
+    /// Create a step under the release item `release` (its key); returns
+    /// the step's item.
+    fn create_release_step(&self, release: &str, step: &NewStep) -> TResult<Item> {
+        Err(TrackerError::refused(
+            format!("release step {} under {release}", step.title),
+            "this tracker has no release steps",
+        ))
+    }
+    /// The steps of the release item `release`, in creation order, each
+    /// with every write of its result; none on a tracker that holds none.
+    fn release_steps(&self, _release: &str) -> TResult<Vec<ReleaseStep>> {
+        Ok(Vec::new())
     }
 
     /// Whether the tracker groups a release candidate's QA items in a

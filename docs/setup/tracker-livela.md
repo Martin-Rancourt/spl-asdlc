@@ -361,3 +361,5 @@ What it reads: PRs updated after its durable checkpoint, oldest first, at most 5
 
 The checkpoint is the list's update time of the last PR handled, written after each one: a pass stopped by its time budget or by a GitHub error keeps what it did, and the next pass resumes after it. A pass the budget stopped after some work is a step of a catch-up and reports OK; one that could do nothing within it fails. A PR whose link or status fails no longer holds the checkpoint back: it is read again with the followed PRs until it goes through. The pass's failures are on its one line, after its counts.
 
+A followed PR is read again only while a tracker item can still need a GitHub fact: an open PR, or a merged PR whose release has not yet been recorded. Once every linked item is resolved, or is in Post Deploy with that PR recorded closed or released, the sync drops it from the followed set without a GitHub call. The updated-PR checkpoint remains the re-entry path: reopening that PR, or linking a new PR, makes GitHub list the update and the sync handles it normally. The post-deploy pass itself reads only the tracker contract and its `## Post deploy` boxes.
+

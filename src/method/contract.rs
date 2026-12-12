@@ -182,6 +182,15 @@ pub fn missing_from_contract(description: &str) -> Vec<String> {
             "the `## Business rules` section is empty: an empty section is not a declaration (write `{}` when there is none)",
             super::business_rules::ABSENCE_DECLARATION
         ));
+    } else if let Some((statement, cause)) =
+        super::business_rules::attempted_invalid_id(description)
+    {
+        // ASDLC-K2H4: a mistyped id is reported here, with its cause, as
+        // soon as it is written, instead of blocking the merge later with
+        // a misleading "no rule file" message.
+        missing.push(format!(
+            "the `## Business rules` statement “{statement}” names an invalid rule id: {cause}"
+        ));
     }
     missing
 }

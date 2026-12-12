@@ -12,6 +12,7 @@
 
 pub mod auto_candidate;
 pub mod backoff;
+pub mod ci_rerun;
 pub mod closure;
 pub mod contract_check;
 pub mod contract_decision;
@@ -21,9 +22,11 @@ pub mod merge;
 pub mod merge_back;
 pub mod method_texts;
 pub mod pause;
+pub mod pin_update;
 pub mod post_deploy;
 pub mod release;
 pub mod release_note;
+pub mod release_steps;
 pub mod retract;
 pub mod several_tickets;
 pub mod sweep;

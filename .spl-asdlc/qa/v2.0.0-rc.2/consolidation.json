@@ -1,0 +1,16 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v2.0.0-rc.2",
+  "item": "ASDLC-CXY2",
+  "verdict": "hold",
+  "between_angles": "Security is the only configured release angle at the candidate (.spl-asdlc/config.toml holds one [[release.angles]] entry, key security, and [review] angles = []), so no second report can own or contradict a boundary. I compared the full v2.0.0-rc.1..v2.0.0-rc.2 change set (7 files: the rc.1 QA records, CHANGELOG.md, docs/reference/livela-contract.md, src/method/texts.rs, src/tick/release_steps.rs, src/tick/release_tests/release_scenarios.rs) with the report's checked scope: the fix of rc.1 security-1 (ASDLC-K4WG) is covered, and the step texts in src/method/texts.rs and the Livela contract now say the same authorization rule as the code (configured writer, or a person who is the assignee, coordinator or owner). I then read the one boundary no functional angle owns: what the bridge does with each release step's result once counted. In release_steps::read the angle reports, the verdict and the note are each parsed and validated, but the release-note review step is only counted, never parsed nor bound to the note it reviewed: that is security-1, found and documented by the security angle. The rc.1 non-blocking security-2 (no guard on the note text committed at the GO) is still present, already judged and not re-filed. Build, lint, tests and packaging stay the gate's. No other concern was found unowned or between angles.",
+  "findings": [
+    {
+      "angle": "security",
+      "id": "security-1",
+      "decision": "accepted",
+      "blocking": true,
+      "reason": "Accepted as blocking. I read release_steps::read at v2.0.0-rc.2: for the review step of the note the loop only asks counted() for a counted non-null write and then continues, so the value is never parsed and no write time is compared with the note's; the report's reproduction follows directly. A configured note review is the only control on text that the GO commits to CHANGELOG.md and publishes as the GitHub release, with no text guard either (rc.1 security-2); in 1.21 the approval was bound to the note's PR head, so 2.0 regresses a configured control to a no-op, and a reviewer's rejection publishes the note anyway. The report captures it faithfully: summary, anchor at the exact loop and step creation, evidence with the reproduced scenario and its GitHub writes, and a three-case proposed test."
+    }
+  ]
+}

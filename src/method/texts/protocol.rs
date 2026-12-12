@@ -321,7 +321,7 @@ mod tests {
     fn the_report_schema_is_embedded_whole() {
         let s = report_schema();
         assert!(s.starts_with("#### Schema"), "{s}");
-        assert!(s.contains("\"schema\": \"spl-asdlc/qa-report/2\""), "{s}");
+        assert!(s.contains("\"schema\": \"spl-asdlc/qa-report/3\""), "{s}");
         assert!(s.contains("#### Rules"), "{s}");
         assert!(s.contains("`checked` is never empty"), "{s}");
         assert!(!s.contains("## Prompts"), "{s}");
@@ -355,9 +355,9 @@ mod tests {
         );
         assert!(s.contains("### Review a PR from one angle"), "{s}");
         assert!(
-            s.contains(
-                "The method has no notes for the `accessibility` angle at `example-org/spl-asdlc@v1`"
-            ),
+            s.contains(&format!(
+                "The method has no notes for the `accessibility` angle at `{AT}`"
+            )),
             "{s}"
         );
         assert!(!s.contains("docs/agents/angles/accessibility.md"), "{s}");

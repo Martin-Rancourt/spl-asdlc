@@ -1,0 +1,29 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v1.21.0-rc.4",
+  "angle": "security",
+  "item": "ASDLC-D5G9",
+  "verdict": "go",
+  "checked": [
+    "Tag annotation v1.21.0-rc.4 (0133e0b): Release-Class routine, base v1.20.1; the candidate is the release branch tip; diff v1.21.0-rc.3..rc.4 (src/tick/pin_update.rs and the rc.3 QA records) and v1.20.1..rc.4 (51 files) used to orient; project notes .spl-asdlc/angles/security.md applied",
+    "Project checklist: cargo test --locked at the candidate pass (lib 1230 passed, tests/workflows 240 passed, every other target green, 0 failed); scripts/check-no-instance-names.sh pass (exit 0, identifier forms only; SPL_ASDLC_FORBIDDEN_WORDS is a CI secret, not set locally)",
+    "ASDLC-S4YH fix (v1.21.0-rc.3 security-1, PR #301) read in full: open_pull_is_current leaves the bridge's open pin PR alone only when every edited caller on the pin branch equals edited(default text), the branch's process page equals the shipped page, and the PR's file list (renames counted with both paths, pulls/N/files paginated) is exactly the expected set; any read error falls back to reset + rewrite. With base = default branch the reset + write converges in one pass (diff from the fresh merge-base is exactly the written files), so the rc.3 self-wake loop no longer reproduces; test an_open_bridge_pin_pr_already_up_to_date_is_not_rewritten_on_the_next_pass passes",
+    "Foreign writes on the pin branch: a changed expected file, an extra file, a rename out of or into the set, a missing file are all detected and reset; what survives without reset is a commit that leaves the PR's tree diff unchanged (empty commit, message only, file mode); picked_from and other commit-message reads are on release-branch history only (src/tick/release.rs), not on the default branch the pin PR merges into, so no consequence found",
+    "Throwaway probe (not committed, file restored with git checkout HEAD): copy of the new test with the open pin PR's base_ref set to another branch and its file list carrying one diverged path; three reconcile passes each write reset-branch + put-file (security-1)",
+    "open_pin_pull: still refuses an open same-repository PR from the pin branch not authored by the bridge (fail closed); lag() and reconcile() read it the same way",
+    "Webhook relay path (src/update.rs wait_on_targets, src/relay.rs) re-read for the residual: any event of a served repository wakes a pass at once, so any non-converging reconcile is a loop",
+    "Residual reviewed, not reported (not security): a process page changed on the default branch after the pin PR opened leaves the PR 'current' but conflicting; a person resolves it",
+    "Previous security reports v1.21.0-rc.1 and v1.21.0-rc.3 and the rc.3 consolidation read to avoid duplicates; release workflows, binaries.yml and release-publish.yml unchanged since rc.3"
+  ],
+  "findings": [
+    {
+      "id": "security-1",
+      "blocking": false,
+      "summary": "open_pull_is_current never checks that the bridge's open pin PR still targets the default branch: once a writer retargets it to a diverged branch, the PR's file list never equals the expected set, so every pass resets the pin branch to the default branch's commit and rewrites it, and with the webhook relay the bridge's own push wakes the next pass: the rc.3 self-sustaining loop comes back from one PR edit.",
+      "anchor": "src/tick/pin_update.rs open_pull_is_current (expected set computed from the default branch's workflows and pull.base_ref's process page, compared with pull_files) and reconcile ('if let Some(pull) = open' branch: reset_branch(BRANCH, default commit) then write_files); open_pin_pull (no base_ref check)",
+      "evidence": "Read in code at v1.21.0-rc.4 and reproduced with a throwaway FakeGitHub probe: the new test's bridge-authored PR #42 with base_ref 'stale' and a file list carrying one path from the diverged base; three reconcile passes each record 'reset-branch ... chore/spl-asdlc-pin-update at trusted-base' then 'put-file ... .github/workflows/pr-title.yml'. On GitHub the PR diff is computed against merge-base(head, base): after the bridge resets the branch to the default branch's commit, every default-branch commit absent from the other base stays in the diff, so the check can never pass. Attacker: a repository writer (changing a PR's base needs write access); one edit, no further action. Impact: per served repository, a force-push + commit + CI run per pass, immediately re-woken by the relay, and the repository's bridge work held while it lags (the same availability/cost effect the coordinator held rc.3 for), plus a pin PR that would merge into the wrong branch. Needs write access, hence non-blocking. Obvious fix: treat an open pin PR whose base is not the default branch as not the bridge's (refuse it, or close and reopen) instead of refreshing it.",
+      "testable": true,
+      "proposed_test": "an_open_pin_pr_retargeted_off_the_default_branch_is_refused_not_rewritten: FakeGitHub with a bridge-authored open pin PR whose base_ref is not the default branch; reconcile performs no reset-branch and no put-file on repeated passes and reports the PR"
+    }
+  ]
+}

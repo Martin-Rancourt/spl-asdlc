@@ -1,6 +1,6 @@
 # How spl-asdlc itself is developed
 
-This repository runs the SPL-ASDLC method on itself, like any project, at a published, pinned version: the bridge that serves it embeds a released `spl-asdlc`, and every workflow caller names that release's minor line (`@v1.9` today), never this commit nor `main` (BR-ASDLC-023). The procedure is the method's: `.spl-asdlc/process.md`, around which `AGENTS.md` adds this repository's own instructions.
+This repository runs the SPL-ASDLC method on itself, like any project, at a published, pinned version: the bridge that serves it embeds a released `spl-asdlc`, and every workflow caller names an exact release, never this commit nor `main` (BR-ASDLC-023). The procedure is the method's: `.spl-asdlc/process.md`, around which `AGENTS.md` adds this repository's own instructions.
 
 ## Changes
 
