@@ -24,6 +24,7 @@ pub mod method_texts;
 pub mod pause;
 pub mod pin_update;
 pub mod post_deploy;
+pub mod publication_alert;
 pub mod release;
 pub mod release_note;
 pub mod release_steps;
