@@ -180,9 +180,9 @@ mod tests {
 
     #[test]
     fn the_marker_names_the_pr_and_the_head_and_reads_back() {
-        let m = marker(7, "0123456789abcdef");
+        let m = marker(7, "abc1234def567890");
         assert!(
-            m.contains("spl-asdlc:review-stranded pr=7 head=0123456789ab "),
+            m.contains("spl-asdlc:review-stranded pr=7 head=abc1234def56 "),
             "{m}"
         );
         assert!(of_pr(&m, 7));
