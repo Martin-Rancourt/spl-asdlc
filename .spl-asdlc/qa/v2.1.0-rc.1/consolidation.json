@@ -1,0 +1,30 @@
+{
+  "schema": "spl-asdlc/qa-verdict/1",
+  "candidate": "v2.1.0-rc.1",
+  "item": "ASDLC-2T65",
+  "verdict": "go",
+  "between_angles": "Security is the only configured release angle at the candidate (.spl-asdlc/config.toml contains one [[release.angles]] entry, key security), and security.json is the only merged angle report, so no second report can own or contradict a boundary. I compared the complete v2.0.0..v2.1.0-rc.1 change set (62 paths) with the report's checked scope, then checked the boundaries no separate functional angle owns: workflow release resolution and provenance versus the updater's reachability rule, repository tag protection versus the new immutable-pin migration, relay and tracker inputs versus merge and release authorization, and dependency advisories versus the bridge's actual network and signing paths. The report covers those boundaries and documents all three residual concerns faithfully; build, lint, tests and packaging remain release-gate concerns. No additional concern was found unowned or between angles.",
+  "findings": [
+    {
+      "angle": "security",
+      "id": "security-1",
+      "decision": "accepted",
+      "blocking": false,
+      "reason": "Accepted as non-blocking. The report faithfully documents the missing source-commit reachability check in every reusable workflow, contrasts it with the updater's barrier, gives an end-to-end exploit path and names a regression test. Exploitation requires control of the repository App installation token (or an equivalent trusted release author), so it does not block this candidate, but the workflows and updater should enforce the same provenance boundary."
+    },
+    {
+      "angle": "security",
+      "id": "security-2",
+      "decision": "accepted",
+      "blocking": false,
+      "reason": "Accepted as non-blocking. The report faithfully identifies every deprecated moving tag, the absent ruleset, the remaining production callers and the resulting workflow-code substitution path. The path requires repository contents write access and does not arise from this candidate's ordinary release flow; the tags should be locked or removed as callers move to immutable pins."
+    },
+    {
+      "angle": "security",
+      "id": "security-3",
+      "decision": "accepted",
+      "blocking": false,
+      "reason": "Accepted as non-blocking. The report names the affected locked crates, advisories, fixed versions where available, dependency paths, runtime exposure and a testable audit control. The affected versions predate this candidate, and no exploitable path through the bridge's GitHub, tracker, relay TLS clients or local JWT signing was demonstrated, so the dependency updates and audit gate can follow without holding the release."
+    }
+  ]
+}

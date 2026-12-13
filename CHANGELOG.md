@@ -1,5 +1,32 @@
 # Changelog
 
+## [2.1.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.0.0...v2.1.0) (2026-12-13)
+
+EN: This release pins exact versions for projects that use this tool, makes the automated pipeline catch and retry stuck pull requests on its own, checks more strictly what it installs, and keeps patches reaching you even outside a regular release.
+
+FR : Cette release épingle des versions exactes pour les projets qui utilisent cet outil, fait que le pipeline automatisé détecte et relance de lui-même les pull requests bloquées, vérifie plus strictement ce qu'il installe, et fait en sorte que les correctifs vous parviennent même hors d'une release régulière.
+
+- EN: Projects now use an exact version of this tool and receive each update as its own pull request, instead of following a version number that could move.
+  FR : Les projets utilisent maintenant une version exacte de cet outil et reçoivent chaque mise à jour par sa propre pull request, au lieu de suivre un numéro de version qui pouvait bouger.
+
+- EN: A pull request waiting on a review round is set aside until the review finishes, instead of being picked up again too soon.
+  FR : Une pull request qui attend une revue est mise de côté jusqu'à la fin de la revue, au lieu d'être reprise trop tôt.
+
+- EN: When a pull request can't be merged because something is missing, it's handed back for a fix right away, with the reason, instead of being left sitting in review.
+  FR : Quand une pull request ne peut pas être fusionnée parce qu'il manque quelque chose, elle est maintenant renvoyée tout de suite pour correction, avec la raison, au lieu de rester en revue sans que rien ne se passe.
+
+- EN: A pull request marked ready that never actually triggered its checks is now noticed within a few minutes and retried automatically, and reported if that still doesn't fix it.
+  FR : Une pull request marquée prête qui n'avait en fait lancé aucune de ses vérifications est maintenant détectée en quelques minutes et relancée automatiquement, et signalée si ça ne suffit pas.
+
+- EN: Patches published outside of a regular release cycle now always reach your projects.
+  FR : Les correctifs publiés hors d'un cycle de release régulier arrivent maintenant toujours à vos projets.
+
+- EN: Installing a release is now checked more strictly, verifying both where it comes from and that its source is genuine before anything runs.
+  FR : L'installation d'une release est maintenant vérifiée plus strictement, en confirmant à la fois son origine et que sa source est authentique avant que quoi que ce soit s'exécute.
+
+- EN: Various internal tooling improvements.
+  FR : Diverses améliorations d'outillage interne.
+
 ## [2.0.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.21.0...v2.0.0) (2026-12-08)
 
 EN: This is a major release, SPL-ASDLC 2.0, with changes to how a repository migrates and how a release gets wrapped up.
