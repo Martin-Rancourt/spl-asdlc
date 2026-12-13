@@ -1,0 +1,53 @@
+{
+  "schema": "spl-asdlc/qa-report/2",
+  "candidate": "v2.1.0-rc.1",
+  "angle": "security",
+  "item": "ASDLC-SK7T",
+  "verdict": "go",
+  "checked": [
+    "Tag annotation of v2.1.0-rc.1: Release-Class routine, reason 'no reviewed path touched', base v2.0.0, surfaces none (expected: review.angles = [] in .spl-asdlc/config.toml); the tag is c8ac304 and equals the head of release/2026-12-13-03-26-utc",
+    "Brief: the 9 embarked tickets and their criteria; diff v2.0.0..v2.1.0-rc.1 (62 paths), read for workflows, src/update.rs, src/relay.rs, relay/worker.mjs, src/tick/pin_update.rs, src/method/pin.rs, Cargo.toml and Cargo.lock",
+    "ASDLC-9CS7 fix in the reusable workflows (asdlc-pr-checks.yml, and the same Fetch step in asdlc-pr-guards, asdlc-release-cut, asdlc-release-gate): resolve_release now passes over a release whose author is not <repo>[bot]; provenance() refuses a foreign author and an archive without a gh attestation of binaries.yml at refs/tags/<release> on a GitHub-hosted runner; staging keeps SHA256SUMS only, with a warning. Author and attestation part fixed; see security-1 for what it does not carry over from ASDLC-J8BB",
+    "ASDLC-J8BB fix in src/update.rs: the attested source commit must be identical to or behind the default branch or a release/ branch (GitHub compare status identical|ahead); module threat model re-read",
+    "Live rulesets of the method's repository: main (deletion, non_fast_forward, pull_request, required_status_checks), release/** (same four rules, no creation restriction), tags v*.*.* (deletion, update, non_fast_forward; no creation rule); no bypass actor on any. Whether the release/** pull_request rule refuses creating a new release/<x> branch at an existing commit was not tested: it would take a push to the production repository",
+    "Live tags: v1, v1.4..v1.21 and v2.0 still exist, matched by no ruleset; staging tag present. Callers in the instance's three production repositories read live through the API: every spl-asdlc reusable workflow still called at @v1.21, required-check at @v1.20 (see security-2)",
+    "ASDLC-GYJQ: release-publish close stage now merges a patch back to the default branch when no other cycle is open, through the same polled path as a merge into an open cycle; the branch-delete shortcut is gone",
+    "ASDLC-G5QB: minor-tag job removed from release-publish.yml; new PR check 'Method callers use an immutable version' (grep of .github/workflows for spl-asdlc/...@ref, exact vX.Y.Z or 40-hex SHA only); .github/dependabot.yml (github-actions); pin_update complete_updates writes only on same-repo dependabot/github_actions/ branches authored by dependabot[bot] and only for an exact pin",
+    "Ticketless authors: review.ticketless_authors = [dependabot]; same_app() matches the configured slug as <slug>[bot] exactly, so a user login 'dependabot-x' is not trusted",
+    "ASDLC-CRXW relay: worker.mjs webhook body capped at 1 MiB and HMAC-verified before parsing, unknown events/repositories ignored, /events and /health require the HMAC-compared bearer before any Durable Object call, /events only as a WebSocket; src/relay.rs: https-only queue URL (valid_url), wss with rustls webpki roots, no redirect followed, token never in errors; node --test relay/worker.test.mjs: 8 pass",
+    "ASDLC-GSTY ci_rerun and ASDLC-PPSS / ASDLC-T39R merge refusals: read for anything a PR body or ticket text could steer (draft toggling, decision requests, blocked-by relations); nothing found",
+    "Dependencies: OSV batch query of the 178 registry crates of Cargo.lock; the 9 crates new in this release (tungstenite 0.28.0 and its tree) have no advisory; advisories on crates already in v2.0.0, see security-3",
+    "Workflows: no pull_request_target; workflow_run stays in the caller of asdlc-release-gate-auto-rerun.yml as before; dtolnay/rust-toolchain bump (#330) is pinned to a full SHA",
+    "cargo test --locked on v2.1.0-rc.1: every suite green (1286 + 238 + smaller suites, workflow tests included)",
+    "scripts/check-no-instance-names.sh on v2.1.0-rc.1: exit 0 (identifier forms; SPL_ASDLC_FORBIDDEN_WORDS unset locally, forbidden-words list not checked)",
+    ".spl-asdlc/angles/security.md surfaces re-read; its two checks: cargo test --locked pass, check-no-instance-names pass"
+  ],
+  "findings": [
+    {
+      "id": "security-1",
+      "blocking": false,
+      "summary": "The reusable workflows' provenance() check (ASDLC-9CS7) pins the attestation to binaries.yml at refs/tags/<release> but does not check the attested source commit is on the default or a release branch, the barrier ASDLC-J8BB added to src/update.rs in the same release",
+      "anchor": ".github/workflows/asdlc-pr-checks.yml provenance() (gh attestation verify --signer-workflow .../binaries.yml --source-ref refs/tags/$release --deny-self-hosted-runners), same function in asdlc-pr-guards.yml, asdlc-release-cut.yml, asdlc-release-gate.yml; compare src/update.rs RELEASE_BRANCHES and the compare commit...branch check",
+      "evidence": "Read at v2.1.0-rc.1. update.rs states it itself: a tag name is not a barrier, whoever may push a tag v<X.Y.Z>, the App's own token included, gets an attestation of binaries.yml at that tag for whatever it points to. The live tag ruleset v*.*.* still has no creation rule. Scenario: a holder of the App installation token (bridge host, or a workflow that mints it without repositories narrowing) pushes a crafted commit to an unprotected branch, tags it v2.1.99 and publishes the release as the App; release-publish.yml runs binaries.yml at that tag and attests the crafted archive. resolve_release (author = App) and provenance (author + attestation at refs/tags/v2.1.99) both pass, so every caller whose spl-asdlc-version is a line v2.1, latest or empty (a branch or SHA ref reads as latest) runs the crafted binary with its job's tokens. The updater refuses the same release; the workflows do not. Needs the App's token, hence non-blocking, the grading of v1.20.0-rc.1 security-2 (ASDLC-J8BB). Obvious fix: read the attestation's source commit (gh attestation verify --format json, or --source-digest) and apply the same compare against the default branch and release/ branches, in the one shared function.",
+      "testable": true,
+      "proposed_test": "tests/workflows: the Fetch spl-asdlc step of each reusable workflow refuses an archive whose attestation names binaries.yml at the release tag but a source commit not reachable from the default branch or a release/ branch"
+    },
+    {
+      "id": "security-2",
+      "blocking": false,
+      "summary": "The deprecated moving tags v1, v1.4..v1.21 and v2.0 are said frozen in the README but no ruleset protects them, while the instance's production callers still run the method at @v1.21 (and required-check at @v1.20)",
+      "anchor": "README.md:31 ('frozen where they are'); live tag ruleset includes only refs/tags/v*.*.*; release-publish.yml minor-tag job removed (ASDLC-G5QB)",
+      "evidence": "Read live on 2026-12-12: git ls-remote lists v1, v1.4..v1.21 (v1 and v1.21 at 0133e0b) and v2.0 (b163b28); the only tag ruleset covers v*.*.* with deletion, update and non_fast_forward. The three production repositories of the instance (read through the API) call every asdlc-*.yml at @v1.21 and actions/required-check at @v1.20. Attacker: any token with contents write on the method's repository (a write collaborator, an agent or App token, leaked or prompt-injected, or a GITHUB_TOKEN of a workflow with contents: write). It force-moves v1.21 to a crafted commit; at their next PR or release run those callers execute the crafted reusable workflows with the secrets and permissions they pass (App private key, release tokens). Before G5QB the tags had to stay movable for the minor-tag job; now nothing moves them, so they can be locked. Needs a write token, hence non-blocking. Obvious fix: a tag ruleset on v* with update and deletion restricted (no bypass), or delete the moving tags once the callers' pin PRs (G5QB follow-ups) are merged.",
+      "testable": false
+    },
+    {
+      "id": "security-3",
+      "blocking": false,
+      "summary": "Cargo.lock keeps crates with published RustSec advisories, all already in v2.0.0: rustls 0.23.45, rustls-webpki 0.103.15, webpki-roots 1.0.9, serde_json 1.0.151, rsa 0.9.10, crypto-bigint 0.5.5, curve25519-dalek 4.1.3",
+      "anchor": "Cargo.lock (rustls and webpki-roots via ureq; rsa, crypto-bigint, curve25519-dalek via jsonwebtoken)",
+      "evidence": "OSV batch query of every registry crate of Cargo.lock at v2.1.0-rc.1. rustls 0.23.45: RUSTSEC-2026-0346/0347/0348/0349 (Debug exposes TLS secrets, brotli cert decompression up to 1 GiB before auth, ServerHello downgrade), fixed 0.23.46. rustls-webpki 0.103.15: RUSTSEC-2026-0382 (distrusted intermediates accepted), fixed 0.103.16. webpki-roots 1.0.9: RUSTSEC-2026-0381 (distrusted emSign intermediates), fixed 1.0.10. serde_json 1.0.151: RUSTSEC-2026-0649/0650/0659 (Value parsing of untrusted input can overflow the stack), fixed 1.0.157. rsa 0.9.10: RUSTSEC-2023-0071 (Marvin, no fix in 0.9). crypto-bigint 0.5.5: RUSTSEC-2026-0387; curve25519-dalek 4.1.3: RUSTSEC-2026-0620 (AVX-512 backend). The bridge talks TLS only to GitHub, the tracker and the relay, and signs its App JWT with rsa locally; no attack path was shown, hence non-blocking. Obvious fix: cargo update -p rustls -p rustls-webpki -p webpki-roots -p serde_json (semver-compatible), and a dependency audit step (cargo audit or cargo deny) in the PR checks.",
+      "testable": true,
+      "proposed_test": "a PR check runs cargo audit (or cargo deny check advisories) on Cargo.lock and fails on an advisory without an explicit, reasoned ignore"
+    }
+  ]
+}
