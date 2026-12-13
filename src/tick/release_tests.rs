@@ -38,6 +38,7 @@ mod merge_back;
 
 /// A patch cycle beside an open cycle (ASDLC-MG26).
 mod patch_cycle;
+mod publication_alert;
 
 /// A later pass under the lighter policy that frees a blocking finding
 /// (ASDLC-DF2Q).
@@ -6783,7 +6784,8 @@ impl World {
         run: WorkflowRun,
         jobs: crate::github::Read<Vec<crate::github::Job>>,
     ) -> World {
-        let w = World::without_angles();
+        let mut w = World::without_angles();
+        w.tracker.decisions = true;
         let r = w.tick();
         assert_eq!(w.go_writes(), go_lines("c1"), "{r:?}");
         let mut s = w.github.state.borrow_mut();

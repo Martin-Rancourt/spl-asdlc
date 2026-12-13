@@ -628,12 +628,17 @@ impl QueueFailures {
     }
 }
 
-/// Queue workers only produce coalesced wake flags. GitHub work stays on the
+/// Waits until `deadline`, the start of the next periodic pass. Queue
+/// workers only produce coalesced wake flags. GitHub work stays on the
 /// supervisor thread; event bodies can never become command arguments.
-fn wait_for_hints(config: &RunnerConfig, exe: &Path, failed: &mut QueueFailures) {
-    let duration = std::time::Duration::from_secs(config.interval_seconds);
+fn wait_for_hints(
+    config: &RunnerConfig,
+    exe: &Path,
+    failed: &mut QueueFailures,
+    deadline: std::time::Instant,
+) {
     if config.queue_url.is_none() {
-        std::thread::sleep(duration);
+        sleep_until(deadline);
         return;
     }
     let mut targets = Vec::new();
@@ -663,7 +668,7 @@ fn wait_for_hints(config: &RunnerConfig, exe: &Path, failed: &mut QueueFailures)
     }
     wait_on_targets(
         targets,
-        duration,
+        deadline,
         failed,
         &|project, wait| {
             crate::relay::pull(
@@ -694,7 +699,7 @@ fn wait_for_hints(config: &RunnerConfig, exe: &Path, failed: &mut QueueFailures)
 
 fn wait_on_targets(
     targets: Vec<(PathBuf, crate::config::Config)>,
-    duration: std::time::Duration,
+    deadline: std::time::Instant,
     failed: &mut QueueFailures,
     pull: &(impl Fn(&crate::config::Config, std::time::Duration) -> Result<bool, String> + Sync),
     run: &mut impl FnMut(PathBuf),
@@ -704,7 +709,6 @@ fn wait_on_targets(
         atomic::{AtomicBool, Ordering},
     };
     use std::time::{Duration, Instant};
-    let deadline = Instant::now() + duration;
     std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut pending = Vec::new();
@@ -786,6 +790,25 @@ fn run_passes(exe: &Path, config: &RunnerConfig) -> Result<(), String> {
     Ok(())
 }
 
+fn sleep_until(deadline: std::time::Instant) {
+    std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+}
+
+/// One period of the runner: the pass, then the wait for the next one. The
+/// period counts from the pass's start, so the next pass starts at
+/// `start + interval`, or at once when the pass took longer; passes never
+/// overlap, since the next one only starts once `wait` returns.
+fn period(
+    interval: std::time::Duration,
+    pass: impl FnOnce() -> Result<(), String>,
+    wait: impl FnOnce(std::time::Instant),
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + interval;
+    pass()?;
+    wait(deadline);
+    Ok(())
+}
+
 /// Supervise short-lived ticks and syncs, checking updates before each
 /// pass. The supervisor itself remains tiny; all bridge work runs in the
 /// installed image.
@@ -794,17 +817,22 @@ pub fn runner(file: &Path) -> Result<(), String> {
     let mut failed = QueueFailures::default();
     loop {
         let config = RunnerConfig::read(file)?;
-        let result = Command::new(&exe)
-            .arg("update")
-            .arg("--major")
-            .arg(config.major.to_string())
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !result.success() {
-            eprintln!("update failed; keeping installed binary");
-        }
-        run_passes(&exe, &config)?;
-        wait_for_hints(&config, &exe, &mut failed);
+        period(
+            std::time::Duration::from_secs(config.interval_seconds),
+            || {
+                let result = Command::new(&exe)
+                    .arg("update")
+                    .arg("--major")
+                    .arg(config.major.to_string())
+                    .status()
+                    .map_err(|e| e.to_string())?;
+                if !result.success() {
+                    eprintln!("update failed; keeping installed binary");
+                }
+                run_passes(&exe, &config)
+            },
+            |deadline| wait_for_hints(&config, &exe, &mut failed, deadline),
+        )?;
     }
 }
 
@@ -812,6 +840,94 @@ pub fn runner(file: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_short_pass_leaves_the_next_one_at_its_start_plus_the_interval() {
+        let interval = Duration::from_millis(300);
+        let started = Instant::now();
+        let mut ended = None;
+        period(
+            interval,
+            || {
+                std::thread::sleep(Duration::from_millis(100));
+                ended = Some(started.elapsed());
+                Ok(())
+            },
+            sleep_until,
+        )
+        .unwrap();
+        let next = started.elapsed();
+        assert!(ended.unwrap() >= Duration::from_millis(100));
+        // Counted from the pass's start, not its end (100 + 300 ms).
+        assert!(next >= interval, "{next:?}");
+        assert!(next < Duration::from_millis(390), "{next:?}");
+    }
+
+    #[test]
+    fn a_pass_longer_than_the_interval_is_followed_at_once() {
+        let interval = Duration::from_millis(100);
+        let started = Instant::now();
+        let mut waited = None;
+        period(
+            interval,
+            || {
+                std::thread::sleep(Duration::from_millis(250));
+                Ok(())
+            },
+            |deadline| {
+                assert!(deadline <= Instant::now(), "the deadline already passed");
+                let before = Instant::now();
+                sleep_until(deadline);
+                waited = Some(before.elapsed());
+            },
+        )
+        .unwrap();
+        assert!(waited.unwrap() < Duration::from_millis(20));
+        assert!(started.elapsed() < Duration::from_millis(330));
+    }
+
+    #[test]
+    fn a_failed_pass_skips_the_wait() {
+        let error = period(
+            Duration::from_secs(60),
+            || Err("spawn".into()),
+            |_| panic!("no wait after a failed pass"),
+        );
+        assert_eq!(error, Err("spawn".into()));
+    }
+
+    #[test]
+    fn a_queue_event_wakes_the_runner_before_the_pass_deadline() {
+        let interval = Duration::from_millis(400);
+        let started = Instant::now();
+        let mut wakes = Vec::new();
+        let pulled = std::sync::atomic::AtomicBool::new(false);
+        period(
+            interval,
+            || {
+                std::thread::sleep(Duration::from_millis(50));
+                Ok(())
+            },
+            |deadline| {
+                wait_on_targets(
+                    vec![("a.toml".into(), crate::config::spec_example::config())],
+                    deadline,
+                    &mut Default::default(),
+                    &|_, _| Ok(!pulled.swap(true, std::sync::atomic::Ordering::SeqCst)),
+                    &mut |file| wakes.push((file, started.elapsed())),
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(wakes.len(), 1);
+        assert!(wakes[0].1 < Duration::from_millis(200), "{:?}", wakes[0].1);
+        // The wake does not move the periodic deadline, counted from the start.
+        let next = started.elapsed();
+        assert!(
+            next >= interval && next < Duration::from_millis(490),
+            "{next:?}"
+        );
+    }
 
     #[test]
     fn relay_wakes_only_its_repository_before_the_periodic_deadline() {
@@ -827,7 +943,7 @@ mod tests {
         let mut wakes = Vec::new();
         wait_on_targets(
             vec![("a.toml".into(), project), ("b.toml".into(), other)],
-            duration,
+            started + duration,
             &mut Default::default(),
             &|p, _| Ok(p.product.repository == repository),
             &mut |file| wakes.push((file, started.elapsed())),
@@ -859,7 +975,7 @@ mod tests {
             for _ in 0..2 {
                 wait_on_targets(
                     vec![("a.toml".into(), crate::config::spec_example::config())],
-                    duration,
+                    Instant::now() + duration,
                     &mut failed,
                     &pull,
                     &mut |_| panic!("no wake"),
@@ -873,7 +989,7 @@ mod tests {
                 failed.0.insert("a.toml".into(), Instant::now());
                 wait_on_targets(
                     vec![("a.toml".into(), crate::config::spec_example::config())],
-                    duration,
+                    Instant::now() + duration,
                     &mut failed,
                     &pull,
                     &mut |_| panic!("no wake"),
@@ -893,7 +1009,7 @@ mod tests {
         let mut runs = 0;
         wait_on_targets(
             vec![("a.toml".into(), crate::config::spec_example::config())],
-            Duration::from_secs(1),
+            Instant::now() + Duration::from_secs(1),
             &mut Default::default(),
             &|_, _| {
                 let call = calls.fetch_add(1, Ordering::SeqCst);
