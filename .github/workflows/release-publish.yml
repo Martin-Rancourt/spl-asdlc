@@ -88,9 +88,12 @@ jobs:
   # are built and tested on every target: a host application embeds
   # spl-asdlc by version (docs/reference/livela-contract.md §3). The token
   # is the secret CARGO_REGISTRY_TOKEN of the environment `crates-io`, whose
-  # deployment rule admits the release tags `v<X.Y.Z>` only, and it reaches
-  # the publish step only. A version crates.io already holds (a rerun, a
-  # version published by hand) publishes nothing.
+  # deployment rules admit release tags `v*.*.*` and `main`: the latter lets
+  # a workflow_dispatch resume a failed publication. The verify job still
+  # proves that the requested tag is the GO release, and this job publishes
+  # only an exact `v<X.Y.Z>`. The token reaches the publish step only. A
+  # version crates.io already holds (a rerun, a version published by hand)
+  # publishes nothing.
   crates-io:
     name: crates-io
     needs: binaries

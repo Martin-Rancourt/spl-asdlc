@@ -26,7 +26,7 @@ If the pinned version cannot serve a fix of its own (the bridge stopped on this 
 
 **The crate on crates.io**: the `crates-io` job of `publish.yml` runs `cargo publish --locked` from the release's tag, once the binaries are built and tested, and publishes nothing for a version crates.io already holds or a tag that is not `v<X.Y.Z>`. It reads its token from the GitHub environment `crates-io`, set up once by the owner:
 - on crates.io (Account settings → API Tokens), a token scoped to the crate `spl-asdlc` with the `publish-update` scope only, and an expiry the owner chooses;
-- in the repository (Settings → Environments), the environment `crates-io`, its deployment rule limited to the tags `v*.*.*` ("Selected branches and tags", a tag rule), and in it the environment secret `CARGO_REGISTRY_TOKEN` holding that token.
+- in the repository (Settings → Environments), the environment `crates-io`, its deployment rules limited to the tags `v*.*.*` and the branch `main` ("Selected branches and tags"): the tag rule admits the normal release event, and `main` admits a `workflow_dispatch` that resumes a missed publication; the workflow's `verify` job still proves that its `release-tag` is the GO release, and the crate job itself accepts only an exact `v<X.Y.Z>`. The environment secret `CARGO_REGISTRY_TOKEN` holds the token.
 
 Without the secret the job fails and says so; the rest of the publication is done. A version that missed crates.io is published by rerunning the `crates-io` job of its `publish` run, once the secret is set. 1.3.2 was published by hand; 1.3.3 and 1.4.0 are not on crates.io.
 
