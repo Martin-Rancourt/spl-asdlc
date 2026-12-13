@@ -3190,7 +3190,7 @@ fn candidate_verdict(
     if let Some(cons) = consolidation {
         // A verdict given in the tracker, committed by the bridge (rule 2W8R).
         let signed = super::tracker_verdict::pass(
-            t, log, report, item, c, branch, cons, states, reports, open, &path,
+            t, log, report, c, branch, cons, states, reports, open, &path,
         );
         match (
             open.iter().find(|p| is_verdict_pr(p, c)),

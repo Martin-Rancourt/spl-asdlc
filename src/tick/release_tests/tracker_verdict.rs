@@ -330,3 +330,77 @@ fn a_verdict_from_anyone_else_or_invalid_is_told_once_and_commits_nothing() {
     assert!(invalid[0].contains("`product-1`"), "{}", invalid[0]);
     assert!(branch_writes(&w).is_empty(), "{:?}", w.github.writes());
 }
+
+/// ASDLC-SSWZ: holding the coordination item's assignee field signs
+/// nothing. A person who is the item's assignee but neither a configured
+/// release coordinator nor `owner.tracker_user` gives a `go` verdict: it is
+/// told once, the bridge commits nothing and the GO stays held.
+#[test]
+fn a_verdict_by_the_items_assignee_who_is_no_configured_coordinator_commits_nothing() {
+    let w = opened();
+    let cons = w.consolidation(CAND).key;
+    angles_merged(&w, None);
+    let insider = crate::tracker::User {
+        id: "u-insider".into(),
+        name: "insider".into(),
+    };
+    w.tracker.state.borrow_mut().users.push(insider.clone());
+    w.tracker.assign(&cons, Some(&insider)).unwrap();
+    assert_eq!(w.tracker.item(&cons).assignee, Some(insider));
+    let go = verdict_json(
+        "go",
+        &[
+            judged("security", "security-1", None),
+            judged("product", "product-1", None),
+        ]
+        .join(","),
+    );
+    w.tracker
+        .human_comment(&cons, "insider", &given(&cons, &go));
+    w.tick();
+    w.tick();
+    let ignored = bridge_comments(&w, &cons, "spl-asdlc:verdict-ignored");
+    assert_eq!(ignored.len(), 1, "{ignored:?}");
+    assert!(
+        ignored[0].contains("assignee is not enough"),
+        "{}",
+        ignored[0]
+    );
+    assert!(branch_writes(&w).is_empty(), "{:?}", w.github.writes());
+    assert!(
+        !w.github.writes().iter().any(|l| l.starts_with("merge")
+            || l.starts_with("create-tag")
+            || l.starts_with("create-release")),
+        "{:?}",
+        w.github.writes()
+    );
+}
+
+/// ASDLC-SSWZ: a release coordinator that `review.coordinator_assignees`
+/// maps to a tracker participant signs the verdict without being assigned
+/// the coordination item.
+#[test]
+fn a_mapped_release_coordinator_signs_the_verdict_without_holding_the_item() {
+    let mut w = opened();
+    w.config.release.coordinators = vec!["coord-login".into()];
+    w.config.review.coordinators = vec!["coord-login".into()];
+    w.config.review.coordinator_assignees =
+        [("coord-login".to_string(), "mapped".to_string())].into();
+    w.tracker
+        .state
+        .borrow_mut()
+        .users
+        .push(crate::tracker::User {
+            id: "u-mapped".into(),
+            name: "mapped".into(),
+        });
+    let cons = w.consolidation(CAND).key;
+    angles_merged(&w, None);
+    w.tracker
+        .human_comment(&cons, "mapped", &given(&cons, &valid_verdict()));
+    w.tick();
+    assert_eq!(
+        w.github.file(&repo(), &path(), &verdict_branch()).unwrap(),
+        committed(&cons, &valid_verdict())
+    );
+}
