@@ -10,9 +10,10 @@
 //! 2. it reads, on the same item, the latest comment opening with the marker
 //!    `spl-asdlc:verdict candidate=<tag>` and carrying a fenced `json` block
 //!    with a verdict (`spl-asdlc/qa-verdict/1`), taken only from a person
-//!    (the tracker says its author is human) who is the item's assignee or
-//!    the release's owner; any other author is told once, on the item, why
-//!    it is ignored;
+//!    (the tracker says its author is human) whom the configuration names:
+//!    the owner or a release coordinator ([`signers`]), never whoever holds
+//!    an item's assignee field; any other author is told once, on the item,
+//!    why it is ignored;
 //! 3. a valid verdict is committed unchanged by the bridge: the branch
 //!    `qa/<candidate>/consolidation` from the release branch's tip, the
 //!    verdict file on it, a PR to the release branch naming the coordination
@@ -152,7 +153,7 @@ pub fn request_comment(candidate: &str, item: &str, findings: &[(String, Finding
     format!(
         "{}\nEvery angle report of `{candidate}` is merged: the findings below wait for the verdict (`docs/reference/06-qa-report.md`, \"The verdict\"). \
          Judge each one once, accepted (blocking or not) or rejected with its reason, and give `go` or `hold`. \
-         The assignee of this item or the release's owner may give it here, in a comment that opens with the line \
+         The configured owner or a configured release coordinator may give it here, in a comment that opens with the line \
          `{}` and carries the verdict (`{}`) in a fenced `json` block: the bridge commits it unchanged in a PR from \
          `qa/{candidate}/consolidation` and merges it as any verdict PR. The coordinator may also commit it in that PR themselves.\n\n```json\n{}\n```",
         request_marker(candidate),
@@ -162,10 +163,39 @@ pub fn request_comment(candidate: &str, item: &str, findings: &[(String, Finding
     )
 }
 
+/// The people who may sign a verdict in the tracker, read from the
+/// configuration at each pass and never from an item's assignee, which
+/// anyone with write access to the tracker can set (ASDLC-SSWZ): the owner
+/// (`owner.tracker_user`), the release's consolidation assignee
+/// (`release.coordinator_assignee`) and every release coordinator that
+/// `review.coordinator_assignees` maps to a tracker participant. A name the
+/// tracker does not know signs nothing.
+pub fn signers(t: &Tick) -> Vec<User> {
+    let release = &t.config.release;
+    let review = &t.config.review;
+    let mapped = release.coordinators.iter().filter_map(|login| {
+        review
+            .coordinator_assignees
+            .get(&crate::github::login_key(login))
+    });
+    let mut out: Vec<User> = Vec::new();
+    for name in std::iter::once(&t.config.owner.tracker_user)
+        .chain(release.coordinator_assignee.iter())
+        .chain(mapped)
+    {
+        if let Ok(u) = t.tracker.user(name) {
+            if !out.iter().any(|o| o.id == u.id) {
+                out.push(u);
+            }
+        }
+    }
+    out
+}
+
 /// Why the author of a verdict comment cannot give the verdict; `None`
-/// when they can: a person (as the tracker says) who is the coordination
-/// item's assignee or one of the release's owners.
-pub fn refusal(comment: &Comment, owners: &[User]) -> Option<String> {
+/// when they can: a person (as the tracker says) who is one of the
+/// configured `signers` ([`signers`]).
+pub fn refusal(comment: &Comment, signers: &[User]) -> Option<String> {
     if !comment.by_person {
         return Some(
             "the tracker does not say its author is a person: a verdict given in the tracker counts only when a person signs it; an agent commits its verdict in its own PR from the verdict branch".into(),
@@ -174,11 +204,11 @@ pub fn refusal(comment: &Comment, owners: &[User]) -> Option<String> {
     let Some(author) = comment.author.as_ref() else {
         return Some("the tracker names no author for it".into());
     };
-    if owners.iter().any(|o| o.id == author.id) {
+    if signers.iter().any(|o| o.id == author.id) {
         return None;
     }
     Some(format!(
-        "{} is neither this item's assignee nor the release's owner, who alone give the verdict here",
+        "{} is neither the configured owner (`owner.tracker_user`) nor a configured release coordinator (`release.coordinator_assignee`, or a `release.coordinators` login mapped by `review.coordinator_assignees`), who alone give the verdict here; being this item's assignee is not enough",
         author.name
     ))
 }
@@ -208,7 +238,6 @@ pub fn pass(
     t: &Tick,
     log: &mut ActionLog,
     report: &mut Report,
-    release_item: &Item,
     c: &Candidate,
     branch: &str,
     cons: &Item,
@@ -269,20 +298,10 @@ pub fn pass(
     if given.is_empty() {
         return Outcome::None;
     }
-    // Who may give it: the coordination item's assignee, the release item's
-    // (its owner) and the configured owner.
-    let mut owners: Vec<User> = cons
-        .assignee
-        .iter()
-        .chain(release_item.assignee.iter())
-        .cloned()
-        .collect();
-    if let Ok(owner) = t.tracker.user(&t.config.owner.tracker_user) {
-        owners.push(owner);
-    }
+    let signers = signers(t);
     let mut latest = None;
     for x in &given {
-        match refusal(x, &owners) {
+        match refusal(x, &signers) {
             None => latest = Some(*x),
             Some(why) => {
                 let m = texts::marker(
@@ -584,24 +603,23 @@ mod tests {
         }
     }
 
-    /// Rule 2W8R: only a person who owns the coordination or the release
-    /// gives the verdict in the tracker.
+    /// Rule 2W8R: only a person the configuration names gives the verdict
+    /// in the tracker; holding an item's assignee field is not enough
+    /// (ASDLC-SSWZ).
     #[test]
-    fn only_a_person_who_owns_the_coordination_or_the_release_gives_the_verdict() {
-        let owners = [User {
+    fn only_a_configured_person_gives_the_verdict() {
+        let signers = [User {
             id: "u-owner".into(),
             name: "owner".into(),
         }];
-        assert_eq!(refusal(&comment(true, "owner"), &owners), None);
+        assert_eq!(refusal(&comment(true, "owner"), &signers), None);
         assert!(
-            refusal(&comment(false, "owner"), &owners)
+            refusal(&comment(false, "owner"), &signers)
                 .unwrap()
                 .contains("person")
         );
-        assert!(
-            refusal(&comment(true, "someone"), &owners)
-                .unwrap()
-                .contains("neither")
-        );
+        let why = refusal(&comment(true, "assignee"), &signers).unwrap();
+        assert!(why.contains("neither"), "{why}");
+        assert!(why.contains("assignee is not enough"), "{why}");
     }
 }
