@@ -2,26 +2,30 @@
 
 ## [2.1.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.0.0...v2.1.0) (2026-12-13)
 
+EN: This release pins exact versions for projects that use this tool, makes the automated pipeline catch and retry stuck pull requests on its own, checks more strictly what it installs, and keeps patches reaching you even outside a regular release.
 
-### Features
+FR : Cette release épingle des versions exactes pour les projets qui utilisent cet outil, fait que le pipeline automatisé détecte et relance de lui-même les pull requests bloquées, vérifie plus strictement ce qu'il installe, et fait en sorte que les correctifs vous parviennent même hors d'une release régulière.
 
-* **bridge:** block a ticket by its open angle reviews while its PR waits for them (ASDLC-T39R) ([#332](https://github.com/Martin-Rancourt/spl-asdlc/issues/332)) ([0708045](https://github.com/Martin-Rancourt/spl-asdlc/commit/07080452ce966596dca0fc2377cf33e910ecbe13))
-* **bridge:** hand a merge refusal back to whoever must act (ASDLC-PPSS) ([#324](https://github.com/Martin-Rancourt/spl-asdlc/issues/324)) ([d209f0a](https://github.com/Martin-Rancourt/spl-asdlc/commit/d209f0ac6cd68f9ff1606b1f52fdfee491f75772))
-* **workflows:** require immutable method versions, updated by Dependabot (ASDLC-G5QB) ([#326](https://github.com/Martin-Rancourt/spl-asdlc/issues/326)) ([60b83f7](https://github.com/Martin-Rancourt/spl-asdlc/commit/60b83f721a3a72ab0af313e16a538e0aefc29bc3))
+- EN: Projects now use an exact version of this tool and receive each update as its own pull request, instead of following a version number that could move.
+  FR : Les projets utilisent maintenant une version exacte de cet outil et reçoivent chaque mise à jour par sa propre pull request, au lieu de suivre un numéro de version qui pouvait bouger.
 
+- EN: A pull request waiting on a review round is set aside until the review finishes, instead of being picked up again too soon.
+  FR : Une pull request qui attend une revue est mise de côté jusqu'à la fin de la revue, au lieu d'être reprise trop tôt.
 
-### Bug Fixes
+- EN: When a pull request can't be merged because something is missing, it's handed back for a fix right away, with the reason, instead of being left sitting in review.
+  FR : Quand une pull request ne peut pas être fusionnée parce qu'il manque quelque chose, elle est maintenant renvoyée tout de suite pour correction, avec la raison, au lieu de rester en revue sans que rien ne se passe.
 
-* **bridge:** run again the CI of a ready PR whose head was never verified (ASDLC-GSTY) ([#325](https://github.com/Martin-Rancourt/spl-asdlc/issues/325)) ([ea1fc59](https://github.com/Martin-Rancourt/spl-asdlc/commit/ea1fc59179ef9f0a056f6c19974d6fca16c351e0))
-* **relay:** hold the queue on a hibernatable WebSocket, not a billed long poll (ASDLC-CRXW) ([#323](https://github.com/Martin-Rancourt/spl-asdlc/issues/323)) ([b6682af](https://github.com/Martin-Rancourt/spl-asdlc/commit/b6682af4d8614e86ec9c3a20ceb61b1b2814f2ef))
-* **release:** keep standalone patches reachable (ASDLC-GYJQ) ([#334](https://github.com/Martin-Rancourt/spl-asdlc/issues/334)) ([bb4f33c](https://github.com/Martin-Rancourt/spl-asdlc/commit/bb4f33c3d11393a4451763fbedc9e9c06f099795))
-* **update:** install a release only when its attested source commit is on a guarded branch (ASDLC-J8BB) ([#333](https://github.com/Martin-Rancourt/spl-asdlc/issues/333)) ([9d0dd57](https://github.com/Martin-Rancourt/spl-asdlc/commit/9d0dd57e62e6396b05f936029104e0c875d6c6b2))
-* **workflows:** check the binary's author and provenance before installing it (ASDLC-9CS7) ([#289](https://github.com/Martin-Rancourt/spl-asdlc/issues/289)) ([f2caaff](https://github.com/Martin-Rancourt/spl-asdlc/commit/f2caaffda870aa7ab1a0f58c97828943465b84c9))
+- EN: A pull request marked ready that never actually triggered its checks is now noticed within a few minutes and retried automatically, and reported if that still doesn't fix it.
+  FR : Une pull request marquée prête qui n'avait en fait lancé aucune de ses vérifications est maintenant détectée en quelques minutes et relancée automatiquement, et signalée si ça ne suffit pas.
 
+- EN: Patches published outside of a regular release cycle now always reach your projects.
+  FR : Les correctifs publiés hors d'un cycle de release régulier arrivent maintenant toujours à vos projets.
 
-### Chores
+- EN: Installing a release is now checked more strictly, verifying both where it comes from and that its source is genuine before anything runs.
+  FR : L'installation d'une release est maintenant vérifiée plus strictement, en confirmant à la fois son origine et que sa source est authentique avant que quoi que ce soit s'exécute.
 
-* **deps:** bump dtolnay/rust-toolchain ([#330](https://github.com/Martin-Rancourt/spl-asdlc/issues/330)) ([74fb49a](https://github.com/Martin-Rancourt/spl-asdlc/commit/74fb49ac7884cc1f85c72fed99e7ef05a3df4f30))
+- EN: Various internal tooling improvements.
+  FR : Diverses améliorations d'outillage interne.
 
 ## [2.0.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v1.21.0...v2.0.0) (2026-12-08)
 
