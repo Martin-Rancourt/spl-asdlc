@@ -508,8 +508,9 @@ jobs:
       # bridge maps the copy back to its PR and its ticket. Then the commits
       # of `carry`, the App's own bookkeeping on the default branch (the
       # release-notes file its caller writes before the cut, ASDLC-7SWR):
-      # each one authored and committed by the App, never a merge, not yet
-      # in production, also with `-x`; no PR merged it, so the bridge
+      # each one authored and committed by the App and verified by GitHub
+      # (written through its API), never a merge, not yet in production,
+      # also with `-x`; no PR merged it, so the bridge
       # counts no ticket from it. Nothing is pushed here; a conflict or a
       # commit that is not the App's refuses the patch.
       - name: Cherry-pick the patch's PRs
@@ -600,6 +601,17 @@ jobs:
               IFS=$'\x1f' read -r an ae cn ce <<< "$(git log -1 --format='%an%x1f%ae%x1f%cn%x1f%ce' "$sha")"
               if [ "$an" != "$app" ] || [ "$cn" != "$app" ] || ! [[ "$ae" =~ $email_re ]] || ! [[ "$ce" =~ $email_re ]]; then
                 refuse "The commit $sha to carry is by '$an <$ae>', committed by '$cn <$ce>', not $app: a patch carries only the App's own commits beside merged PRs. Nothing was pushed."
+              fi
+              # Author and committer are text anyone writes: GitHub's own
+              # verification of the commit (signed by GitHub for the
+              # commits the App's token writes through the API) is what
+              # proves it is the App's (ASDLC-CZBU).
+              if ! gh api "repos/$GH_REPO/commits/$sha" > "$work/commit"; then
+                refuse "Could not read the commit $sha to carry: whether GitHub verified it as the App's cannot be known. Nothing was pushed."
+              fi
+              if [ "$(jq -r '.commit.verification.verified // false' "$work/commit")" != true ]; then
+                reason="$(jq -r '.commit.verification.reason // "unknown"' "$work/commit")"
+                refuse "The commit $sha to carry is not verified by GitHub ($reason): a patch carries only the commits the App wrote through GitHub's API, which GitHub signs. Nothing was pushed."
               fi
               position="$(grep -n -x -F "$sha" "$work/order" | cut -d: -f1)"
               printf '%012d %s\n' "$position" "$sha" >> "$work/carries"

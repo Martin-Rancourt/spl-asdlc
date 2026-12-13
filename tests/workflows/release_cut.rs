@@ -2082,6 +2082,12 @@ fn production() -> (Repo, Scratch, std::collections::BTreeMap<u64, String>) {
 /// A `gh` stub answering `gh api repos/example-org/acme/pulls/<n>` from the
 /// PRs given (number, merged, base, merge commit).
 fn gh_pulls(stubs: &Path, pulls: &[(u64, bool, &str, &str)]) {
+    gh_pulls_and_commits(stubs, pulls, &[]);
+}
+
+/// `gh_pulls`, and `gh api repos/example-org/acme/commits/<sha>` answered
+/// for the commits given (sha, whether GitHub verified it).
+fn gh_pulls_and_commits(stubs: &Path, pulls: &[(u64, bool, &str, &str)], commits: &[(&str, bool)]) {
     let mut cases = String::new();
     for (n, merged, base, sha) in pulls {
         let file = stubs.join(format!("pull-{n}.json"));
@@ -2092,6 +2098,19 @@ fn gh_pulls(stubs: &Path, pulls: &[(u64, bool, &str, &str)]) {
         .unwrap();
         cases.push_str(&format!(
             "  \"api repos/example-org/acme/pulls/{n}\") cat \"{}\" ;;\n",
+            file.display()
+        ));
+    }
+    for (sha, verified) in commits {
+        let file = stubs.join(format!("commit-{sha}.json"));
+        let reason = if *verified { "valid" } else { "unsigned" };
+        std::fs::write(
+            &file,
+            format!(r#"{{"sha":"{sha}","commit":{{"verification":{{"verified":{verified},"reason":"{reason}"}}}}}}"#),
+        )
+        .unwrap();
+        cases.push_str(&format!(
+            "  \"api repos/example-org/acme/commits/{sha}\") cat \"{}\" ;;\n",
             file.display()
         ));
     }
@@ -2422,7 +2441,11 @@ fn a_patch_carries_the_apps_commit_after_its_prs() {
     let (repo, _origin, merged, notes) = production_with_notes();
     ok(&find_patch(&repo, "1.0.1"));
     let stubs = Scratch::new("stubs");
-    gh_pulls(&stubs.0, &[(11, true, "main", &merged[&11])]);
+    gh_pulls_and_commits(
+        &stubs.0,
+        &[(11, true, "main", &merged[&11])],
+        &[(&notes, true)],
+    );
     let r = pick_carrying(&repo, &stubs.0, "11", &notes);
     ok(&r);
     assert_eq!(r.output("pulls").as_deref(), Some("11"));
@@ -2453,7 +2476,11 @@ fn a_patch_carries_the_apps_commit_after_its_prs() {
     repo.git(&["push", "-q", "origin", "main"]);
     ok(&find_patch(&repo, "1.0.1"));
     let stubs = Scratch::new("stubs");
-    gh_pulls(&stubs.0, &[(11, true, "main", &merged[&11])]);
+    gh_pulls_and_commits(
+        &stubs.0,
+        &[(11, true, "main", &merged[&11])],
+        &[(&short, true)],
+    );
     ok(&pick_carrying(&repo, &stubs.0, "11", &short));
 }
 
@@ -2483,7 +2510,12 @@ fn carry_refused(
 ) {
     ok(&find_patch(repo, "1.0.1"));
     let stubs = Scratch::new("stubs");
-    gh_pulls(&stubs.0, &[(11, true, "main", &merged[&11])]);
+    // GitHub verified it: each case refuses it for its own reason.
+    gh_pulls_and_commits(
+        &stubs.0,
+        &[(11, true, "main", &merged[&11])],
+        &[(carry, true)],
+    );
     refused(&pick_carrying(repo, &stubs.0, "11", carry), words);
     assert!(git_in(&origin.0, &["branch", "--list", "release/*"]).is_empty());
     assert!(repo.git(&["status", "--porcelain"]).is_empty());
@@ -2512,6 +2544,36 @@ fn a_patch_refuses_a_commit_not_by_the_app() {
         let sha = commit_by(&repo, author, committer, "chore(changelog): notes");
         repo.git(&["push", "-q", "origin", "main"]);
         carry_refused(&repo, &origin, &merged, &sha, &format!("not {app}"));
+    }
+}
+
+/// release_cut: a carry commit whose author and committer forge the App
+/// identity but whose GitHub verification is unverified is refused, nothing
+/// pushed (ASDLC-CZBU). Author and committer are text anyone writes; only
+/// GitHub's verification proves the App wrote it. A commit GitHub cannot be
+/// asked about is refused too.
+#[test]
+fn a_patch_refuses_a_carried_commit_that_forges_the_apps_identity_unverified() {
+    for verified in [Some(false), None] {
+        let (repo, origin, merged, forged) = production_with_notes();
+        ok(&find_patch(&repo, "1.0.1"));
+        let stubs = Scratch::new("stubs");
+        let commits: Vec<(&str, bool)> =
+            verified.map(|v| (forged.as_str(), v)).into_iter().collect();
+        gh_pulls_and_commits(&stubs.0, &[(11, true, "main", &merged[&11])], &commits);
+        let r = pick_carrying(&repo, &stubs.0, "11", &forged);
+        match verified {
+            Some(_) => refused(&r, "is not verified by GitHub (unsigned)"),
+            None => refused(&r, "Could not read the commit"),
+        }
+        assert!(git_in(&origin.0, &["branch", "--list", "release/*"]).is_empty());
+        assert!(repo.git(&["status", "--porcelain"]).is_empty());
+        assert!(
+            !repo
+                .git(&["log", "--format=%B", "acme-v1.0.0..HEAD"])
+                .contains(&forged),
+            "the forged commit is not carried"
+        );
     }
 }
 
@@ -2562,7 +2624,11 @@ fn the_patch_tag_records_its_carried_commits() {
     ok(&found);
     let branch = found.output("branch").unwrap();
     let stubs = Scratch::new("stubs");
-    gh_pulls(&stubs.0, &[(11, true, "main", &merged[&11])]);
+    gh_pulls_and_commits(
+        &stubs.0,
+        &[(11, true, "main", &merged[&11])],
+        &[(&notes, true)],
+    );
     ok(&pick_carrying(&repo, &stubs.0, "11", &notes));
     let patch = |carried: &str| {
         compute(
