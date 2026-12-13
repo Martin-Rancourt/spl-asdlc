@@ -4,7 +4,7 @@ name: asdlc-pr-guards
 # test suite, and nothing that can release or deploy
 # (.spl-asdlc/requirements/ci.md, REQ-CI-022..034): the "does anything beyond prose
 # change?" detector, the project's extra detectors, the method check of the
-# process page, the check of the branch's name, the status line of the
+# process page, actionlint when a workflow changes, the check of the branch's name, the status line of the
 # business-rule files the PR changes, the errors it brings to the
 # business-rule registry (`spl-asdlc rules check`), the feature flags against
 # `feature-flags.toml` when the repository has one, and its guard commands.
@@ -176,6 +176,65 @@ jobs:
           ref: ${{ inputs.head-sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Refuse invalid GitHub Actions workflows
+        if: steps.skip.outputs.skipped != 'true'
+        env:
+          BASE_SHA: ${{ inputs.base-sha }}
+          HEAD_SHA: ${{ inputs.head-sha }}
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_LINUX_AMD64_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          ACTIONLINT_LINUX_ARM64_SHA256: 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+        shell: bash
+        run: |
+          set -euo pipefail
+          changed="$(mktemp)"
+          work="$(mktemp -d)"
+          trap 'rm -f "$changed"; rm -rf "$work"' EXIT
+
+          if ! git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" > "$changed"; then
+            echo "::error title=actionlint::cannot list the workflows changed between $BASE_SHA and $HEAD_SHA."
+            exit 1
+          fi
+          if ! grep -qE '^\.github/workflows/.*\.ya?ml$' "$changed"; then
+            echo 'No GitHub Actions workflow changed; actionlint is skipped.'
+            exit 0
+          fi
+
+          case "$(uname -m)" in
+            x86_64|amd64) arch=amd64; checksum="$ACTIONLINT_LINUX_AMD64_SHA256" ;;
+            aarch64|arm64) arch=arm64; checksum="$ACTIONLINT_LINUX_ARM64_SHA256" ;;
+            *)
+              echo "::error title=actionlint::unsupported runner architecture '$(uname -m)'."
+              exit 1
+              ;;
+          esac
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_${arch}.tar.gz"
+          curl --fail --location --silent --show-error \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}" \
+            --output "$work/$archive"
+          printf '%s  %s\n' "$checksum" "$work/$archive" | sha256sum --check --status
+          tar -xzf "$work/$archive" -C "$work" actionlint
+
+          # Exercise the exact regression before checking the repository: if
+          # this actionlint ever accepts a missing job dependency, fail closed.
+          if printf '%s\n' \
+            'name: invalid-needs' 'on: push' 'jobs:' '  close:' \
+            '    needs: [minor-tag]' '    runs-on: ubuntu-latest' \
+            '    steps:' '      - run: true' \
+            | "$work/actionlint" -shellcheck= -pyflakes= - >/dev/null 2>&1; then
+            echo '::error title=actionlint::the missing-needs regression was not refused.'
+            exit 1
+          fi
+
+          mapfile -t workflows < <(grep -E '^\.github/workflows/.*\.ya?ml$' "$changed")
+          # ShellCheck and pyflakes belong to project lint jobs. GitHub accepts
+          # custom self-hosted labels and empty workflow_dispatch choices, so
+          # actionlint's stricter portability opinions about those are ignored.
+          "$work/actionlint" -shellcheck= -pyflakes= \
+            -ignore 'label ".+" is unknown\..+\[runner-label\]' \
+            -ignore 'string should not be empty \[syntax-check\]' \
+            "${workflows[@]}"
 
       - name: Method callers use an immutable version
         if: steps.skip.outputs.skipped != 'true'
