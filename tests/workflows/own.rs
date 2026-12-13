@@ -316,10 +316,11 @@ fn the_pr_workflow_is_unfiltered_runs_on_prs_only_and_aggregates_every_job() {
             "fmt".into(),
             "clippy".into(),
             "test".into(),
+            "advisories".into(),
             "portable-test".into(),
         ])
     );
-    for id in ["fmt", "clippy", "test", "portable-test"] {
+    for id in ["fmt", "clippy", "test", "advisories", "portable-test"] {
         assert_eq!(
             needs(&pr["jobs"][id]),
             BTreeSet::from(["guards".into()]),
@@ -330,6 +331,67 @@ fn the_pr_workflow_is_unfiltered_runs_on_prs_only_and_aggregates_every_job() {
     let rule_zero = &pr["jobs"]["rule-zero"];
     assert_eq!(rule_zero["if"].as_str(), Some(NOT_A_DRAFT));
     assert!(rule_zero["needs"].is_badvalue());
+}
+
+#[test]
+fn a_pr_check_runs_cargo_deny_check_advisories_on_cargo_lock_and_fails_on_an_advisory_without_an_explicit_reasoned_ignore()
+ {
+    // ASDLC-47B8: the job runs the audit on the locked dependency tree.
+    let pr = own("pr.yml");
+    let job = &pr["jobs"]["advisories"];
+    let runs: Vec<&str> = job["steps"]
+        .as_vec()
+        .expect("pr.yml has a job `advisories`")
+        .iter()
+        .filter_map(|s| s["run"].as_str())
+        .collect();
+    assert!(
+        runs.contains(&"cargo deny --locked check advisories"),
+        "pr.yml job advisories: {runs:?}"
+    );
+    assert!(
+        job["continue-on-error"].is_badvalue(),
+        "an advisory fails the job"
+    );
+    assert!(
+        needs(&pr["jobs"]["required-check"]).contains("advisories"),
+        "the audit is part of the required check"
+    );
+
+    // The only way past an advisory is an ignore that gives its reason; a
+    // bare id, or an advisory level lowered to a warning, is refused.
+    let text = std::fs::read_to_string(root().join("deny.toml")).unwrap();
+    let deny: toml::Table = toml::from_str(&text).unwrap();
+    let advisories = deny["advisories"]
+        .as_table()
+        .expect("deny.toml [advisories]");
+    for key in ["vulnerability", "unsound", "notice", "severity-threshold"] {
+        assert!(
+            !advisories.contains_key(key),
+            "deny.toml: `{key}` would let an advisory through without an ignore"
+        );
+    }
+    let advisory = Regex::new(r"^RUSTSEC-[0-9]{4}-[0-9]{4}$").unwrap();
+    for entry in advisories
+        .get("ignore")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let entry = entry
+            .as_table()
+            .unwrap_or_else(|| panic!("deny.toml: ignore `{entry}` gives no reason"));
+        let id = entry.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(
+            advisory.is_match(id),
+            "deny.toml: ignore {entry:?} names no advisory"
+        );
+        let reason = entry.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(
+            !reason.trim().is_empty(),
+            "deny.toml: ignore {id} gives no reason"
+        );
+    }
 }
 
 /// Every file of the working tree but the build output and the VCS.
