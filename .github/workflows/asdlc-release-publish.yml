@@ -734,8 +734,8 @@ jobs:
           TARGET="$DEFAULT_BRANCH"
           # The release this close carries: the published tag, or on a replay
           # the highest release tag of the bridge's GO (its `Candidate:` line)
-          # the branch holds, so a replay on a patch branch never takes it
-          # back to the default branch either.
+          # the branch holds, so a replay on a patch branch makes the same
+          # choice as its release run.
           CARRIED="$RELEASE_TAG"
           if [ -z "$CARRIED" ]; then
             fetch_branches
@@ -748,9 +748,11 @@ jobs:
             done < <(git tag --merged "refs/remotes/origin/$BRANCH" --sort=-v:refname)
           fi
           if [ -n "$CARRIED" ] && [ -n "$(patch_from "$CARRIED")" ]; then
-            # A patch never goes back to the default branch. Carry its tag
-            # into the one other cycle in flight; that branch's candidate is
-            # thereby overtaken and the bridge cuts its replacement.
+            # Carry a patch into the one other cycle in flight; that branch's
+            # candidate is thereby overtaken and the bridge cuts its
+            # replacement. With no other cycle, merge it back to the default
+            # branch: after this branch is deleted the patch's source commit
+            # must still be on a guarded branch for runners to install it.
             git for-each-ref --format='%(refname:strip=3)' "refs/remotes/origin/$BRANCH_PREFIX*" |
               grep -Fvx "$BRANCH" > "$work/targets" || true
             count="$(grep -c . "$work/targets" || true)"
@@ -762,8 +764,7 @@ jobs:
               TARGET="$(head -n 1 "$work/targets")"
               echo "Patch release: merge $CARRIED into the open cycle $TARGET; $DEFAULT_BRANCH stays untouched."
             else
-              echo "Patch release with no other cycle open: $DEFAULT_BRANCH stays untouched."
-              TARGET=""
+              echo "Patch release with no other cycle open: merge $CARRIED back into $DEFAULT_BRANCH."
             fi
           fi
           echo "target=$TARGET" >> "$out"
@@ -788,13 +789,6 @@ jobs:
           out="${GITHUB_OUTPUT:-/dev/stdout}"
           summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
           TARGET_BRANCH="${TARGET_BRANCH-$DEFAULT_BRANCH}"
-          if [ -z "$TARGET_BRANCH" ]; then
-            gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH" > /dev/null ||
-              ! gh api "repos/$REPO/git/refs/heads/$BRANCH" > /dev/null 2>&1
-            echo "merged=true" >> "$out"
-            printf -- '- Patch branch `%s` deleted; no other cycle was open and `%s` was not changed.\n' "$BRANCH" "$DEFAULT_BRANCH" >> "$summary"
-            exit 0
-          fi
           DEFAULT_BRANCH="$TARGET_BRANCH"
           if ! [[ "$POLL_INTERVAL" =~ ^[0-9]+$ && "$POLL_TIMEOUT" =~ ^[0-9]+$ ]] \
               || [ "$POLL_INTERVAL" -lt 1 ] || [ "$POLL_TIMEOUT" -lt 1 ] || [ "$POLL_TIMEOUT" -gt 35 ]; then

@@ -966,6 +966,45 @@ fn a_patch_targets_the_other_release_branch_and_never_main() {
 }
 
 #[test]
+fn a_patch_with_no_other_cycle_merges_to_main_and_stays_installable() {
+    let rem = remote_cycle();
+    rem.repo.git(&[
+        "tag",
+        "-f",
+        "-a",
+        "acme-v1.2.0",
+        "-m",
+        "Release-Patch-From: acme-v1.1.0",
+        BRANCH,
+    ]);
+    rem.repo
+        .git(&["push", "-q", "--force", "origin", "acme-v1.2.0"]);
+    let dir = Scratch::new("patch-no-cycle");
+    refs_gh(&dir.0);
+    let r = refs(&dir.0, &rem.repo.dir.0, &[]);
+    assert_eq!(r.code, 0, "{}", r.log);
+    assert_eq!(r.output("branch").as_deref(), Some(BRANCH));
+    assert_eq!(r.output("target").as_deref(), Some("main"));
+    assert!(
+        r.log.contains("merge acme-v1.2.0 back into main"),
+        "{}",
+        r.log
+    );
+
+    // Dry-run the close's merge commit and deletion. The updater's guarded
+    // source check is this ancestry fact after the release branch is gone.
+    rem.repo.git(&["checkout", "-q", "main"]);
+    rem.repo
+        .git(&["merge", "-q", "--no-ff", "-m", "merge patch", BRANCH]);
+    rem.repo.git(&["push", "-q", "origin", "main"]);
+    git_at(rem.origin.0.as_path(), &["branch", "-q", "-D", BRANCH]);
+    rem.repo.git(&["fetch", "-q", "--prune", "origin"]);
+    rem.repo
+        .git(&["merge-base", "--is-ancestor", "acme-v1.2.0", "origin/main"]);
+    assert!(git_at(&rem.origin.0, &["branch", "--list", BRANCH]).is_empty());
+}
+
+#[test]
 fn a_replay_on_a_patch_branch_targets_the_open_cycle_too() {
     let rem = remote_cycle();
     let open = "release/2026-10-02-10-00-utc";
