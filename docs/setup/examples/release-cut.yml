@@ -14,10 +14,12 @@ name: release-cut
 # cherry-picks the merge commits of `pulls` (PRs merged into the default
 # branch), prepares `version` (the next patch) and pushes it with its rc.1,
 # beside any cycle in flight. A project that writes its own release-notes
-# file on the default branch before the cut (one commit pushed with the
-# App's token, before the `release` job) passes that commit's SHA in `carry`:
-# the patch cherry-picks it after the PRs, so the candidate carries the file.
-# Only the App's own commits of the default branch are carried.
+# file on the default branch before the cut (one commit written with the
+# App's token through GitHub's API, such as `PUT repos/<repo>/contents/<path>`,
+# before the `release` job) passes that commit's SHA in `carry`: the patch
+# cherry-picks it after the PRs, so the candidate carries the file. Only the
+# App's own commits of the default branch are carried, and only those GitHub
+# verified: a commit pushed with `git push` is not signed, and is refused.
 #
 # `open` creates the release branch, prepares the release on it with the
 # published `spl-asdlc` binary of the channel `spl-asdlc-version` names
