@@ -427,6 +427,15 @@ fn the_publication_builds_the_binaries_of_the_published_release_without_moving_a
     // sees; the job writes nothing on GitHub.
     let crate_job = &publish["jobs"]["crates-io"];
     assert_eq!(needs(crate_job), BTreeSet::from(["binaries".to_string()]));
+    assert_eq!(
+        needs(&publish["jobs"]["close"]),
+        BTreeSet::from([
+            "binaries".to_string(),
+            "crates-io".to_string(),
+            "verify".to_string(),
+        ]),
+        "the close job waits only for jobs that exist in this workflow"
+    );
     assert_eq!(crate_job["environment"].as_str(), Some("crates-io"));
     assert_eq!(
         keys(&crate_job["permissions"]),
