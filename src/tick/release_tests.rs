@@ -44,6 +44,9 @@ mod publication_alert;
 /// (ASDLC-DF2Q).
 mod lighter_pass_verdict;
 
+/// The release's owner forces the GO (ASDLC-BMWU).
+mod forced_go;
+
 /// Whole release stories, from a candidate cut to the release tag.
 mod release_scenarios;
 

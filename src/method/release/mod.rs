@@ -2,6 +2,7 @@
 
 pub mod closure;
 pub mod findings;
+pub mod forced;
 pub mod gate;
 pub mod go;
 pub mod note;
