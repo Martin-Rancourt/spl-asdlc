@@ -210,6 +210,39 @@ jobs:
           workspaces: ". -> ${{ steps.scratch.outputs.target }}"
       - run: cargo test --locked
 
+  # The dependency audit (ASDLC-47B8): every crate of Cargo.lock against the
+  # RustSec advisory database, which the tool fetches at each run, so an
+  # advisory published since the last PR fails the next one. deny.toml holds
+  # the only way past one: an ignore that gives its reason.
+  advisories:
+    name: advisories
+    needs: guards
+    if: github.event.pull_request.draft == false && needs.guards.outputs.code == 'true'
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && vars.SPL_ASDLC_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # The job's temporary files, and anything Cargo would build, go to the
+      # runner's temp folder, which the runner empties when the job ends,
+      # whatever its outcome (ASDLC-3YRA).
+      - name: Temporary files in the runner's temp
+        id: scratch
+        shell: bash
+        run: |
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --locked check advisories
+
   portable-test:
     name: test (${{ matrix.os }})
     needs: guards
@@ -243,7 +276,7 @@ jobs:
   required-check:
     name: required-check
     if: always() && github.event.pull_request.draft == false
-    needs: [guards, rule-zero, fmt, clippy, test, portable-test]
+    needs: [guards, rule-zero, fmt, clippy, test, advisories, portable-test]
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && vars.SPL_ASDLC_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
     permissions: {}
@@ -256,4 +289,4 @@ jobs:
       - uses: Martin-Rancourt/spl-asdlc/actions/required-check@v2.0.0
         with:
           needs: ${{ toJSON(needs) }}
-          may-skip: fmt,clippy,test,portable-test
+          may-skip: fmt,clippy,test,advisories,portable-test

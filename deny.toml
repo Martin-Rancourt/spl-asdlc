@@ -1,0 +1,14 @@
+# The dependency audit of the PR checks: `cargo deny --locked check advisories`
+# (pr.yml, job `advisories`) reads every crate of Cargo.lock against the
+# RustSec advisory database and fails on any advisory (ASDLC-47B8).
+#
+# An advisory is fixed by updating the crate. When no fix can be taken yet,
+# it is ignored here, one entry per advisory with the reason it does not
+# reach this binary, never without one (tests/workflows/own.rs):
+#   ignore = [{ id = "RUSTSEC-YYYY-NNNN", reason = "..." }]
+
+[advisories]
+# A yanked version is reported, not refused: a yank is not a vulnerability,
+# and it would hold every PR until the lock moves.
+yanked = "warn"
+ignore = []

@@ -26,7 +26,7 @@ crc32fast = "1.5"
 # Inflates the file the bridge reads out of an artifact zip (the gate's
 # evidence pack); already in the tree through ureq's gzip.
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
-jsonwebtoken = { version = "11.1", default-features = false, features = ["use_pem", "rust_crypto"] }
+jsonwebtoken = { version = "12.0", default-features = false, features = ["use_pem", "rust_crypto"] }
 regex = "1.13"
 semver = "1"
 serde = { version = "1.0", features = ["derive"] }
@@ -46,13 +46,13 @@ ureq = { version = "3.4", default-features = false, features = ["rustls", "gzip"
 libc = "0.2"
 
 [dev-dependencies]
-rand = "0.8"
+rand = "0.10"
 # The workflow shape tests parse the shipped YAML (tests/workflows/).
 yaml-rust2 = "0.13"
-rsa = { version = "0.9", features = ["pem"] }
+rsa = "0.10"
 
 # RSA key generation in the App tests is slow without optimisation.
-[profile.dev.package.num-bigint-dig]
+[profile.dev.package.crypto-bigint]
 opt-level = 3
 
 [profile.dev.package.rsa]

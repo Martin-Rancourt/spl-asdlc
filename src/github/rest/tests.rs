@@ -1505,8 +1505,8 @@ fn the_token_never_leaves_the_api_host() {
 
 static TEST_KEY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     use rsa::pkcs1::EncodeRsaPrivateKey;
-    let key = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
-    key.to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
+    let key = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
+    key.to_pkcs1_pem(rsa::pkcs1::LineEnding::LF)
         .unwrap()
         .to_string()
 });
