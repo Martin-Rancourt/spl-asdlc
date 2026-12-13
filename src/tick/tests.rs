@@ -6512,3 +6512,234 @@ fn without_implementation_blocks_the_ticket_gets_no_block_from_its_angles() {
             .any(|l| l.contains("ABC-7") && l.starts_with("relate") && l.ends_with("ABC-7"))
     );
 }
+
+// ---- ASDLC-7YSN: a held PR at a new head always has someone served ----
+
+fn open_thread() -> ReviewThread {
+    ReviewThread {
+        resolved: false,
+        outdated: false,
+        path: Some("package-lock.json".into()),
+    }
+}
+
+fn reopened_comments(w: &World, key: &str) -> usize {
+    crate::tracker::Tracker::comments(&w.tracker, key)
+        .unwrap()
+        .iter()
+        .filter(|c| c.body.contains("spl-asdlc:consolidation-reopened"))
+        .count()
+}
+
+fn stranded_requests(w: &World, key: &str) -> Vec<crate::tracker::Decision> {
+    w.tracker
+        .decisions_of(key)
+        .into_iter()
+        .filter(|d| d.question.contains("spl-asdlc:review-stranded"))
+        .collect()
+}
+
+fn stranded_on_pr(w: &World) -> usize {
+    w.github_writes()
+        .iter()
+        .filter(|l| l.starts_with("comment ") && l.contains("spl-asdlc:review-stranded"))
+        .count()
+}
+
+/// A round whose coordinator requested changes at the first head, with a
+/// blocker thread left open, and closed its consolidation item: the
+/// observed case before the implementer pushes (ASDLC-7YSN).
+fn sent_back_round(w: &World) -> (PullRequest, String) {
+    let mut pr = in_review(w, 7);
+    check_every_box(w, "ABC-7");
+    let (consolidation, _) = round_keys(w, "ABC-7", &pr);
+    pr.reviews = angle_reviews(w, &pr);
+    pr.reviews.push(review(
+        "coordinator-login",
+        "CHANGES_REQUESTED",
+        &pr.head_sha,
+        "confirmed blocker",
+    ));
+    pr.threads = vec![open_thread()];
+    w.tracker.moved_by_someone(&consolidation, Status::Done);
+    (pr, consolidation)
+}
+
+/// The fix pushed at a new head while the ticket is still In Review: the
+/// coordinator's request for changes stands from the older head, and the
+/// consolidation item is closed. It is served again at the new head, once.
+#[test]
+fn a_request_for_changes_from_an_older_head_serves_the_consolidation_again_once() {
+    let w = World::new();
+    let (mut pr, consolidation) = sent_back_round(&w);
+    pr.head_sha = "head-7b".into();
+    w.open(pr.clone());
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert_eq!(w.tracker.item("ABC-7").state.status, Some(Status::InReview));
+    assert_eq!(
+        w.tracker.item(&consolidation).state.status,
+        Some(Status::Ready)
+    );
+    assert_eq!(reopened_comments(&w, &consolidation), 1);
+    assert_eq!(stranded_on_pr(&w), 0, "someone is served: no signal");
+    assert!(!merged(&w));
+    // Open, it is left to its coordinator.
+    quiet(&w);
+}
+
+/// The consolidation served again at this head is closed while the PR is
+/// still held: the bridge does not reopen it twice, it says so on the PR
+/// and on the ticket, once per head.
+#[test]
+fn a_consolidation_closed_again_at_the_same_head_is_signalled_not_left_silent() {
+    let mut w = World::new();
+    w.tracker.decisions = true;
+    let (mut pr, consolidation) = sent_back_round(&w);
+    pr.head_sha = "head-7b".into();
+    w.open(pr.clone());
+    w.tick(false);
+    w.tracker.moved_by_someone(&consolidation, Status::Done);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert_eq!(
+        w.tracker.item(&consolidation).state.status,
+        Some(Status::Done)
+    );
+    assert_eq!(reopened_comments(&w, &consolidation), 1);
+    let rs = stranded_requests(&w, "ABC-7");
+    assert_eq!(rs.len(), 1, "{rs:?}");
+    assert!(rs[0].is_open() && rs[0].by_bridge);
+    assert!(rs[0].question.contains("PR #7"), "{}", rs[0].question);
+    assert!(
+        rs[0].question.contains(&consolidation),
+        "{}",
+        rs[0].question
+    );
+    assert_eq!(stranded_on_pr(&w), 1);
+    quiet(&w);
+    // A new head: the consolidation is served again there, and the
+    // request of the older head is withdrawn once the PR can merge.
+    pr.head_sha = "head-7c".into();
+    pr.reviews = angle_reviews(&w, &pr);
+    pr.reviews
+        .push(review("coordinator-login", "APPROVED", &pr.head_sha, "ok"));
+    pr.threads.clear();
+    w.open(pr);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    let rs = stranded_requests(&w, "ABC-7");
+    assert!(rs.iter().all(|d| !d.is_open()), "{rs:?}");
+}
+
+/// The observed case (ASDLC-7YSN): a round opened under a configuration
+/// that had a review angle, which the project then removed. The fix comes
+/// back ready and green at a new head; the blocker thread of the older head
+/// is still open, so the PR cannot merge on its CI alone. The round's
+/// consolidation is served again, and kept, not canceled as no longer asked.
+#[test]
+fn a_pr_with_no_angle_left_and_an_open_thread_of_an_older_round_serves_its_consolidation() {
+    let mut w = World::new();
+    let (mut pr, consolidation) = sent_back_round(&w);
+    // The coordinator's request was dismissed; the thread stays open.
+    pr.reviews.retain(|r| r.state != "CHANGES_REQUESTED");
+    w.tick(false);
+    no_review(&mut w);
+    crate::tracker::Tracker::set_status(&w.tracker, "ABC-7", Status::InProgress, None).unwrap();
+    pr.head_sha = "head-7b".into();
+    w.open(pr.clone());
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(!merged(&w));
+    assert_eq!(
+        w.tracker.item(&consolidation).state.status,
+        Some(Status::Ready)
+    );
+    assert_eq!(reopened_comments(&w, &consolidation), 1);
+    // Not canceled at the next tick as no longer asked: it is the one
+    // served to handle the thread.
+    quiet(&w);
+    assert_eq!(
+        w.tracker.item(&consolidation).state.status,
+        Some(Status::Ready)
+    );
+    // The coordinator resolves the thread and closes the item: it merges.
+    pr.threads.clear();
+    w.open(pr);
+    w.tracker.moved_by_someone(&consolidation, Status::Done);
+    w.tick(false);
+    assert!(
+        w.github_writes()
+            .contains(&"merge example-org/acme#7 at head-7b squash".to_string()),
+        "{:?}",
+        w.github_writes()
+    );
+}
+
+/// The same, with the consolidation already canceled: nobody can be served,
+/// so the bridge raises one decision request on the ticket per head, and
+/// withdraws it once the thread is resolved and the PR merges.
+#[test]
+fn a_pr_held_by_an_older_round_with_nobody_to_serve_raises_one_request_per_head() {
+    let mut w = World::new();
+    w.tracker.decisions = true;
+    let (mut pr, consolidation) = sent_back_round(&w);
+    pr.reviews.retain(|r| r.state != "CHANGES_REQUESTED");
+    w.tick(false);
+    no_review(&mut w);
+    w.tracker.moved_by_someone(&consolidation, Status::Canceled);
+    crate::tracker::Tracker::set_status(&w.tracker, "ABC-7", Status::InProgress, None).unwrap();
+    pr.head_sha = "head-7b".into();
+    w.open(pr.clone());
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(!merged(&w));
+    let rs = stranded_requests(&w, "ABC-7");
+    assert_eq!(rs.len(), 1, "{rs:?}");
+    assert!(rs[0].question.contains("canceled"), "{}", rs[0].question);
+    assert!(rs[0].question.contains("unresolved review thread"));
+    assert_eq!(stranded_on_pr(&w), 1);
+    quiet(&w);
+    assert_eq!(stranded_requests(&w, "ABC-7").len(), 1);
+    // A new head, still held: the older request is withdrawn, a new one raised.
+    pr.head_sha = "head-7c".into();
+    w.open(pr.clone());
+    w.tick(false);
+    let rs = stranded_requests(&w, "ABC-7");
+    assert_eq!(rs.len(), 2, "{rs:?}");
+    assert!(rs[0].withdrawn && rs[1].is_open(), "{rs:?}");
+    // Resolved: the PR merges on its CI and the request is withdrawn.
+    pr.threads.clear();
+    w.open(pr);
+    w.tick(false);
+    assert!(stranded_requests(&w, "ABC-7").iter().all(|d| !d.is_open()));
+    assert!(
+        w.github_writes()
+            .contains(&"merge example-org/acme#7 at head-7c squash".to_string()),
+        "{:?}",
+        w.github_writes()
+    );
+}
+
+/// A tracker without decision requests hears of it once per head in a
+/// comment on the ticket.
+#[test]
+fn without_decision_requests_a_pr_nobody_can_serve_is_said_on_the_ticket() {
+    let mut w = World::new();
+    let (mut pr, consolidation) = sent_back_round(&w);
+    pr.reviews.retain(|r| r.state != "CHANGES_REQUESTED");
+    w.tick(false);
+    no_review(&mut w);
+    w.tracker.moved_by_someone(&consolidation, Status::Canceled);
+    crate::tracker::Tracker::set_status(&w.tracker, "ABC-7", Status::InProgress, None).unwrap();
+    pr.head_sha = "head-7b".into();
+    w.open(pr);
+    w.tick(false);
+    let said = crate::tracker::Tracker::comments(&w.tracker, "ABC-7")
+        .unwrap()
+        .iter()
+        .filter(|c| c.body.contains("spl-asdlc:review-stranded"))
+        .count();
+    assert_eq!(said, 1);
+    quiet(&w);
+}

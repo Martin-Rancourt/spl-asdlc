@@ -911,7 +911,7 @@ fn one(
         if !drop_unasked(t, log, report, &pr, &children, &plan).1 {
             return None;
         }
-        return unreviewed(t, report, pr, ticket, &plan, branch);
+        return unreviewed(t, log, report, pr, ticket, &plan, branch, &children);
     }
     // Items may exist after an interrupted opening, before its round comment.
     // Complete that opening before taking the normal In Review path.
@@ -983,13 +983,23 @@ fn one(
     let approval = review::pr_approval(&pr, &coordinators);
     if let Approval::ChangesRequested { by } = &approval {
         if changes_at_head.is_none() {
-            t.wait(
-                report,
-                &pr,
-                format!(
-                    "{by} requested changes on an older head and has not reviewed {head} since"
-                ),
+            let held = format!(
+                "{by} requested changes on an older head and has not reviewed {head} since"
             );
+            t.wait(report, &pr, held.clone());
+            // The head moved since: the implementer's turn is over, the
+            // coordinator's comes back (ASDLC-7YSN).
+            if open_angles.is_empty() {
+                serve_or_signal(
+                    t,
+                    log,
+                    report,
+                    &pr,
+                    &ticket.key,
+                    read_children.as_deref(),
+                    &held,
+                );
+            }
             return None;
         }
         t.wait(report, &pr, changes_wait(by));
@@ -1004,9 +1014,15 @@ fn one(
         }
         other => {
             if open_angles.is_empty() {
-                if let Some(children) = &read_children {
-                    reopen_consolidation(t, log, report, &pr, &ticket.key, children);
-                }
+                serve_or_signal(
+                    t,
+                    log,
+                    report,
+                    &pr,
+                    &ticket.key,
+                    read_children.as_deref(),
+                    &format!("it waits on a coordinator's approval at `{head}`"),
+                );
             }
             if open_angles.is_empty()
                 && plan.holds.is_empty()
@@ -1065,7 +1081,17 @@ fn one(
     match review::unresolved_threads(&pr) {
         Some(0) => {}
         Some(n) => {
-            t.wait(report, &pr, format!("{n} unresolved review thread(s)"));
+            let held = format!("{n} unresolved review thread(s) hold its merge");
+            t.wait(report, &pr, held.clone());
+            serve_or_signal(
+                t,
+                log,
+                report,
+                &pr,
+                &ticket.key,
+                read_children.as_deref(),
+                &held,
+            );
             return None;
         }
         None => {
@@ -1077,6 +1103,7 @@ fn one(
         t.wait(report, &pr, format!("it is behind {}", pr.base_ref));
         return None;
     }
+    super::stranded_review::clear(t, log, report, &pr, &ticket.key);
     Some(Candidate {
         pr,
         ticket,
@@ -1190,19 +1217,30 @@ fn send_back(
 /// thread is open and its branch is current; its ticket went In Review when
 /// the PR was opened, as any. A coordinator's standing request for changes
 /// still holds it.
+#[allow(clippy::too_many_arguments)]
 fn unreviewed(
     t: &Tick,
+    log: &mut ActionLog,
     report: &mut Report,
     pr: PullRequest,
     ticket: Item,
     plan: &review::ReviewPlan,
     branch: BranchState,
+    children: &[Item],
 ) -> Option<Candidate> {
     let object = format!("pr#{} {}", pr.number, ticket.key);
     let coordinators = &t.config.review.coordinators;
+    // What a round of an older configuration or an older head left behind:
+    // the PR merges on its CI, but someone must handle it (ASDLC-7YSN).
+    let mut left = None;
     if !coordinators.is_empty() {
         match review::pr_approval(&pr, coordinators) {
-            Approval::ChangesRequested { .. } => return None,
+            Approval::ChangesRequested { by } => {
+                left = Some(format!(
+                    "{by} requested changes on an older head and has not reviewed `{}` since",
+                    texts::short(&pr.head_sha)
+                ));
+            }
             Approval::Unreadable => {
                 t.unreadable(report, &object, "GitHub cut the review list");
                 return None;
@@ -1221,7 +1259,13 @@ fn unreviewed(
     }
     match review::unresolved_threads(&pr) {
         Some(0) => {}
-        Some(_) => return None,
+        Some(n) => {
+            let threads = format!("{n} unresolved review thread(s) hold its merge");
+            left = Some(match left {
+                Some(by) => format!("{by}, and {threads}"),
+                None => threads,
+            });
+        }
         None => {
             t.unreadable(report, &object, "GitHub cut the review threads");
             return None;
@@ -1230,12 +1274,29 @@ fn unreviewed(
     if branch != BranchState::Current {
         return None;
     }
+    if let Some(held) = left {
+        t.wait(report, &pr, held.clone());
+        serve_or_signal(t, log, report, &pr, &ticket.key, Some(children), &held);
+        return None;
+    }
+    super::stranded_review::clear(t, log, report, &pr, &ticket.key);
     Some(Candidate {
         pr,
         ticket,
         approved_by: None,
         dismiss: Vec::new(),
     })
+}
+
+/// Whether an older round still holds the PR (ASDLC-7YSN): an unresolved
+/// review thread (or threads GitHub cut), or a coordinator's request for
+/// changes. Its consolidation item is then the one to serve, never to cancel.
+fn held_by_a_round(t: &Tick, pr: &PullRequest) -> bool {
+    review::unresolved_threads(pr) != Some(0)
+        || matches!(
+            review::pr_approval(pr, &t.config.review.coordinators),
+            Approval::ChangesRequested { .. } | Approval::Unreadable
+        )
 }
 
 /// Cancel the open items of this PR's review rounds (any head) that the
@@ -1268,6 +1329,9 @@ fn drop_unasked(
     };
     let mut canceled = Vec::new();
     let mut all = true;
+    // A consolidation still needed for what its round left open stays: it
+    // is the item served to handle it (ASDLC-7YSN).
+    let held = held_by_a_round(t, pr);
     for child in children.iter().filter(|c| !c.state.is_resolved()) {
         let what = match texts::bridge_item(&child.description, child.parent.as_deref()) {
             Some(BridgeItem::Angle { scope, angle })
@@ -1276,7 +1340,7 @@ fn drop_unasked(
                 format!("the `{angle}` review")
             }
             Some(BridgeItem::Consolidation { scope })
-                if scope.starts_with(&prefix) && plan.angles.is_empty() =>
+                if scope.starts_with(&prefix) && plan.angles.is_empty() && !held =>
             {
                 "the consolidation".to_string()
             }
@@ -2855,21 +2919,34 @@ fn counted_coordinators(
     )
 }
 
+/// Whether a held PR has someone served to handle it.
+enum Served {
+    /// An item of the PR's rounds is open, or was served again now.
+    Yes,
+    /// Nobody can be served: why.
+    No(String),
+    /// A read or a write failed: reported, retried at the next tick.
+    Unknown,
+}
+
 /// The PR's current round consolidation item served again (ASDLC-WMTX):
-/// its coordinator closes it once the approval is submitted, so a PR still
-/// waiting on an approval at its head (the head moved since, or none was
-/// given) with no consolidation item of its own open gets the latest
-/// round's back to Ready, once per head, with a comment saying why. The
-/// latest round is the one whose round comment the bridge wrote last on
-/// the ticket; a canceled item is never reopened.
-fn reopen_consolidation(
+/// its coordinator closes it once its review is submitted, so a PR still
+/// held at its head (no approval there, a request for changes from an
+/// older head, a review thread left open) with no consolidation item of its
+/// own open gets the latest round's back to Ready, once per head, with a
+/// comment saying why (`held`). The latest round is the one whose round
+/// comment the bridge wrote last on the ticket; a canceled item is never
+/// reopened. When nobody can be served, the caller says so
+/// ([`super::stranded_review`], ASDLC-7YSN).
+fn serve_consolidation(
     t: &Tick,
     log: &mut ActionLog,
     report: &mut Report,
     pr: &PullRequest,
     ticket: &str,
     children: &[Item],
-) {
+    held: &str,
+) -> Served {
     let prefix = format!("{}@", pr.url);
     let ours: Vec<(&Item, String)> = children
         .iter()
@@ -2883,35 +2960,52 @@ fn reopen_consolidation(
         )
         .collect();
     if ours.iter().any(|(c, _)| !c.state.is_resolved()) {
-        return;
+        return Served::Yes;
+    }
+    if ours.is_empty() {
+        return Served::No("no review round of this PR has a consolidation item".to_string());
     }
     let comments = match t.tracker.comments(ticket) {
         Ok(c) => c,
         Err(e) => {
             t.unreadable(report, ticket, format!("the ticket's comments: {e}"));
-            return;
+            return Served::Unknown;
         }
     };
     let latest = latest_round(&comments, pr, ours.iter().map(|(_, s)| s.as_str()))
         .and_then(|scope| ours.iter().find(|(_, s)| s == scope).map(|(c, _)| *c));
-    let Some(item) = latest.filter(|c| c.state.status == Some(Status::Done)) else {
-        return;
+    let Some(item) = latest else {
+        return Served::No(
+            "the latest review round of this PR could not be found on the ticket".to_string(),
+        );
     };
+    if item.state.status != Some(Status::Done) {
+        return Served::No(format!(
+            "its consolidation item {} is canceled, and a canceled item is never reopened",
+            item.key
+        ));
+    }
     let head = texts::short(&pr.head_sha);
     let marker = texts::marker("consolidation-reopened", &[("pr", &pr.url), ("head", head)]);
     match tracker_said(t, &item.key, &marker) {
-        Ok(true) => return,
+        Ok(true) => {
+            return Served::No(format!(
+                "its consolidation item {} was already served again at `{head}` and closed while the PR is still held",
+                item.key
+            ));
+        }
         Ok(false) => {}
         Err(e) => {
             t.unreadable(report, &item.key, e);
-            return;
+            return Served::Unknown;
         }
     }
     let body = for_tracker(
         t,
         &format!(
-            "{} waits on a coordinator's approval at `{head}`, and this item is closed: the bridge serves it \
-             again. Approve the current head, or request changes (`docs/agents/consolidate.md`).\n\n{marker}",
+            "{} is held at `{head}`: {held}. This item is closed: the bridge serves it again. Re-check \
+             the open review threads at this head, resolve the ones the head fixes, then approve the \
+             current head, or request changes (`docs/agents/consolidate.md`).\n\n{marker}",
             pr.url
         ),
     );
@@ -2919,7 +3013,7 @@ fn reopen_consolidation(
         log,
         report,
         &item.key,
-        "status Ready (no approval at the head)",
+        "status Ready (held at the head)",
         json!({"pr": pr.url, "head": pr.head_sha}),
         || {
             t.tracker
@@ -2927,20 +3021,42 @@ fn reopen_consolidation(
                 .map_err(|e| e.to_string())
         },
     );
-    if reopened.is_some() {
-        t.act(
-            log,
-            report,
-            &item.key,
-            "comment consolidation reopened",
-            json!({"pr": pr.url}),
-            || {
-                t.tracker
-                    .comment(&item.key, &body)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            },
-        );
+    if reopened.is_none() {
+        return Served::Unknown;
+    }
+    t.act(
+        log,
+        report,
+        &item.key,
+        "comment consolidation reopened",
+        json!({"pr": pr.url}),
+        || {
+            t.tracker
+                .comment(&item.key, &body)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    );
+    Served::Yes
+}
+
+/// Serve the PR's consolidation again, or say that nobody can be
+/// (ASDLC-7YSN): a held PR never waits in silence.
+#[allow(clippy::too_many_arguments)]
+fn serve_or_signal(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    pr: &PullRequest,
+    ticket: &str,
+    children: Option<&[Item]>,
+    held: &str,
+) {
+    let Some(children) = children else {
+        return;
+    };
+    if let Served::No(why) = serve_consolidation(t, log, report, pr, ticket, children, held) {
+        super::stranded_review::signal(t, log, report, pr, ticket, held, &why);
     }
 }
 

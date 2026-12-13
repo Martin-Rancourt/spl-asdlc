@@ -30,6 +30,7 @@ pub mod release_note;
 pub mod release_steps;
 pub mod retract;
 pub mod several_tickets;
+pub mod stranded_review;
 pub mod sweep;
 pub mod tracker_verdict;
 
