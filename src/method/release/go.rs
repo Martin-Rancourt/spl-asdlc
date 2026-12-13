@@ -93,6 +93,14 @@ pub struct GoFacts {
     /// whatever the other facts say, until it is removed.
     pub held: Option<String>,
     pub policy: Policy,
+    /// The release's owner forced the GO (ASDLC-BMWU): the angles, the
+    /// verdict and the policy are not read. The caller leaves the blocking
+    /// findings out of `blockers`, `unlinked_blockers` and `fix_gaps` and
+    /// lists them in `carried`.
+    pub forced: bool,
+    /// Under a forced GO, the open blocking findings the publication
+    /// carries to the next release.
+    pub carried: Vec<String>,
 }
 
 /// Who gives the GO besides the facts.
@@ -121,6 +129,10 @@ pub struct GoDecision {
     pub retracted: Option<String>,
     pub held: Option<String>,
     pub policy: Policy,
+    pub forced: bool,
+    pub carried: Vec<String>,
+    /// Who forced the GO, set by the caller that read the request.
+    pub forced_by: Option<String>,
     /// One English sentence per failing condition; never empty when `go` is false.
     pub reasons: Vec<String>,
 }
@@ -164,16 +176,19 @@ pub fn evaluate(facts: &GoFacts) -> GoDecision {
     if !gate_green {
         reasons.push("the CI gate is not green".to_string());
     }
-    if facts.angles.is_empty() && !facts.no_qa_angle {
+    // A forced GO reads none of the agents' steps (ASDLC-BMWU).
+    let qa = !facts.forced;
+    if qa && facts.angles.is_empty() && !facts.no_qa_angle {
         reasons.push("the release carries no angle sub-item and no verdict".to_string());
     }
-    if !missing_angles.is_empty() {
+    if qa && !missing_angles.is_empty() {
         reasons.push(format!("angles missing: {}", missing_angles.join(", ")));
     }
-    if !open_angles.is_empty() {
+    if qa && !open_angles.is_empty() {
         reasons.push(format!("angles not merged: {}", open_angles.join(", ")));
     }
     match facts.verdict {
+        _ if !qa => {}
         VerdictState::NotNeeded | VerdictState::Go => {}
         VerdictState::Missing => reasons.push(
             "the coordinator's verdict on the candidate is not merged".to_string(),
@@ -218,6 +233,8 @@ pub fn evaluate(facts: &GoFacts) -> GoDecision {
         ));
     }
     match facts.policy {
+        // The owner's forced GO is the owner's approval.
+        _ if !qa => {}
         Policy::Computed
         | Policy::Human {
             approved: Some(true),
@@ -243,6 +260,9 @@ pub fn evaluate(facts: &GoFacts) -> GoDecision {
         retracted: facts.retracted.clone(),
         held: facts.held.clone(),
         policy: facts.policy,
+        forced: facts.forced,
+        carried: dedup(&facts.carried),
+        forced_by: None,
         reasons,
     }
 }
@@ -282,6 +302,8 @@ impl GoDecision {
                 Policy::Human { approved } => json!(approved),
             },
             "blockers_carried": self.blockers_carried(),
+            "forced": self.forced,
+            "carried": self.carried,
             "reasons": self.reasons,
         })
     }
@@ -572,6 +594,70 @@ mod tests {
             unread.reasons,
             vec!["the owner's approval could not be read (GO policy `human`)"]
         );
+    }
+
+    #[test]
+    fn a_forced_go_skips_the_agents_steps_and_never_the_gate_or_the_rest() {
+        let forced = |f: GoFacts| GoFacts {
+            forced: true,
+            carried: vec!["ABC-7".into(), "ABC-7".into()],
+            ..f
+        };
+        let mut skipped = all_good();
+        skipped.angles[0].1 = AngleState::NotOffered;
+        skipped.angles[1].1 = AngleState::InReview;
+        for facts in [
+            skipped,
+            GoFacts {
+                angles: vec![],
+                ..all_good()
+            },
+            GoFacts {
+                verdict: VerdictState::Hold,
+                ..all_good()
+            },
+            GoFacts {
+                verdict: VerdictState::Missing,
+                policy: Policy::Human { approved: None },
+                ..all_good()
+            },
+        ] {
+            assert!(!evaluate(&facts).go);
+            let d = evaluate(&forced(facts));
+            assert!(d.go, "{:?}", d.reasons);
+            assert_eq!(d.carried, vec!["ABC-7"]);
+            assert_eq!(d.as_json()["forced"], true);
+        }
+        for facts in [
+            GoFacts {
+                gate_green: Some(false),
+                ..all_good()
+            },
+            GoFacts {
+                gate_green: None,
+                ..all_good()
+            },
+            GoFacts {
+                blockers: vec!["ABC-9".into()],
+                ..all_good()
+            },
+            GoFacts {
+                tip_gaps: vec!["src/a.rs".into()],
+                ..all_good()
+            },
+            GoFacts {
+                retracted: Some("acme-v1.2.0".into()),
+                ..all_good()
+            },
+            GoFacts {
+                held: Some("hold".into()),
+                ..all_good()
+            },
+        ] {
+            let d = evaluate(&forced(facts.clone()));
+            assert!(!d.go, "{facts:?}");
+            assert_eq!(d.reasons, evaluate(&facts).reasons);
+        }
     }
 
     #[test]

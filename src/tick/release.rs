@@ -36,6 +36,7 @@ use crate::config::{LaterPasses, Release};
 use crate::github::{CompareStatus, Comparison, GitRef, ObjectType, PullRequest, same_login};
 use crate::method::checks::{self, CheckState};
 use crate::method::release::findings;
+use crate::method::release::forced;
 use crate::method::release::gate;
 use crate::method::release::go::{self, AngleState, GoFacts, Policy, VerdictState};
 use crate::method::release::note;
@@ -300,6 +301,22 @@ fn cycle_pass(
         return false;
     }
     if let Some(published) = published {
+        // A release published on a forced GO carries its open blocking
+        // findings to the next release before the closure judges the
+        // release's tickets (ASDLC-BMWU).
+        let label = vocabulary::release_label(&cfg.product.name, &version.to_string());
+        match tracker_said(t, &item.key, &forced::trace_marker(&candidate.tag)) {
+            Ok(false) => {}
+            Ok(true) => {
+                if !carry_findings(t, log, report, &item, &label, &version.to_string()) {
+                    return false;
+                }
+            }
+            Err(e) => {
+                t.unreadable(report, &item.key, format!("comments: {e}"));
+                return false;
+            }
+        }
         // The release published ends every overall review of the cycle
         // (BR-ASDLC-020); the closure stays the fallback.
         match release_children(t, &item) {
@@ -590,6 +607,7 @@ fn cycle_pass(
     } else {
         (states, without_angles)
     };
+    forced_refusals(t, log, report, &item, &candidate);
     let Some(decision) = decide(
         t,
         report,
@@ -603,7 +621,9 @@ fn cycle_pass(
         return false;
     };
     if decision.go && notes_ready {
-        on_go(t, log, report, shape, &item, &candidate, &branch, None);
+        on_go(
+            t, log, report, shape, &item, &candidate, &branch, None, &decision,
+        );
         return false;
     }
     hold(t, log, report, &item, &candidate, &decision);
@@ -695,6 +715,7 @@ fn step_round(
         file_verdict(t, log, report, item, candidate, label, v, reports);
         super::release_steps::verdict_taken(t, log, report, candidate, &steps, v.call.name());
     }
+    forced_refusals(t, log, report, item, candidate);
     let Some(decision) = decide(
         t,
         report,
@@ -708,7 +729,14 @@ fn step_round(
         return false;
     };
     if decision.go && read.notes_ready {
-        match super::release_steps::check_before_tag(candidate, offered, &read, verdict_asked) {
+        // A forced GO skips the angles' and the verdict's steps
+        // (ASDLC-BMWU); the note's approval is still required.
+        let checked = if decision.forced {
+            Ok(())
+        } else {
+            super::release_steps::check_before_tag(candidate, offered, &read, verdict_asked)
+        };
+        match checked {
             Ok(()) => on_go(
                 t,
                 log,
@@ -718,6 +746,7 @@ fn step_round(
                 candidate,
                 branch,
                 read.note.as_ref(),
+                &decision,
             ),
             Err(why) => {
                 let marker = texts::marker("step-go-refused", &[("candidate", &candidate.tag)]);
@@ -3706,11 +3735,28 @@ pub fn decide(
         }
     };
     let Blockers {
-        blockers,
-        unlinked: unlinked_blockers,
-        fix_gaps,
+        mut blockers,
+        unlinked: mut unlinked_blockers,
+        mut fix_gaps,
+        findings: open_findings,
         ..
     } = blockers_of(t, report, item, c)?;
+    // The release's owner forced the GO (ASDLC-BMWU): the blocking findings
+    // the QA raised hold it no longer; the publication carries them.
+    let forced_by = forced_request(t, report, item, c);
+    let carried = if forced_by.is_some() {
+        let finding = |k: &str| open_findings.iter().any(|f| f == k);
+        blockers.retain(|k| !finding(k));
+        unlinked_blockers.retain(|k| !finding(k));
+        fix_gaps.retain(|g| {
+            !open_findings
+                .iter()
+                .any(|f| g.starts_with(&format!("{f}:")))
+        });
+        open_findings.clone()
+    } else {
+        Vec::new()
+    };
     // The branch moved past the candidate with more than bookkeeping: fixes
     // no gate and no QA has seen (REQ-REL-070). A report of the candidate's
     // own angles is never a gap: its angle PR is merged after the candidate
@@ -3796,8 +3842,277 @@ pub fn decide(
         retracted,
         held,
         policy,
+        forced: forced_by.is_some(),
+        carried,
     };
-    Some(go::evaluate(&facts))
+    let mut decision = go::evaluate(&facts);
+    decision.forced_by = forced_by.map(|u| u.name);
+    Some(decision)
+}
+
+/// The people who may force the GO on the release: the release item's
+/// assignee and the configured owner (ASDLC-BMWU).
+fn release_owners(t: &Tick, item: &Item) -> Vec<crate::tracker::User> {
+    let mut owners: Vec<crate::tracker::User> = item.assignee.clone().into_iter().collect();
+    if let Ok(owner) = t.tracker.user(&t.config.owner.tracker_user) {
+        owners.push(owner);
+    }
+    owners
+}
+
+/// The release item's requests for a forced GO, judged against the
+/// candidate; `None` when its comments cannot be read (said in `report`).
+fn forced_requests(
+    t: &Tick,
+    report: &mut Report,
+    item: &Item,
+    c: &Candidate,
+) -> Option<Vec<forced::Request>> {
+    match t.tracker.comments(&item.key) {
+        Ok(comments) => Some(forced::requests(
+            &comments,
+            &c.tag,
+            &release_owners(t, item),
+        )),
+        Err(e) => {
+            t.unreadable(report, &item.key, format!("comments: {e}"));
+            None
+        }
+    }
+}
+
+/// The person who forced the GO on the candidate, if any. Comments that
+/// cannot be read force nothing, fail-closed.
+fn forced_request(
+    t: &Tick,
+    report: &mut Report,
+    item: &Item,
+    c: &Candidate,
+) -> Option<crate::tracker::User> {
+    forced_requests(t, report, item, c).and_then(|r| forced::accepted(&r).cloned())
+}
+
+/// Tells once, on the release item, why each request for a forced GO that
+/// does not count is refused (ASDLC-BMWU).
+fn forced_refusals(t: &Tick, log: &mut ActionLog, report: &mut Report, item: &Item, c: &Candidate) {
+    let mut quiet = Report::default();
+    let Some(requests) = forced_requests(t, &mut quiet, item, c) else {
+        return;
+    };
+    for r in requests {
+        let forced::Request::Refused { comment, by, why } = r else {
+            continue;
+        };
+        match tracker_said(t, &item.key, &forced::refusal_marker(&comment)) {
+            Ok(true) => {}
+            Ok(false) => {
+                let body = for_tracker(t, &forced::refusal_comment(&comment, &by, &why));
+                t.act(
+                    log,
+                    report,
+                    &item.key,
+                    "comment forced GO refused",
+                    json!({"comment": comment, "by": by, "why": why}),
+                    || {
+                        t.tracker
+                            .comment(&item.key, &body)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    },
+                );
+            }
+            Err(e) => t.unreadable(report, &item.key, format!("comments: {e}")),
+        }
+    }
+}
+
+/// Before the tag of a forced GO: its trace on the release item, once, and
+/// the emergency label. Whether both are in place: the GO waits otherwise,
+/// so no release is published on a forced GO without its trace.
+fn trace_forced(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    c: &Candidate,
+    d: &go::GoDecision,
+) -> bool {
+    let by = d.forced_by.as_deref().unwrap_or("the release's owner");
+    let traced = match tracker_said(t, &item.key, &forced::trace_marker(&c.tag)) {
+        Ok(true) => true,
+        Ok(false) => {
+            let body = for_tracker(
+                t,
+                &forced::trace_comment(by, &t.now.to_string(), &c.tag, &d.carried),
+            );
+            t.act(
+                log,
+                report,
+                &item.key,
+                "comment forced GO",
+                json!({"candidate": c.tag, "by": by, "carried": d.carried}),
+                || {
+                    t.tracker
+                        .comment(&item.key, &body)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                },
+            )
+            .is_some()
+        }
+        Err(e) => {
+            t.unreadable(report, &item.key, format!("comments: {e}"));
+            false
+        }
+    };
+    if !traced {
+        return false;
+    }
+    let label = forced::EMERGENCY_LABEL;
+    if item.labels.iter().any(|l| l.eq_ignore_ascii_case(label)) {
+        return true;
+    }
+    t.act(
+        log,
+        report,
+        &item.key,
+        &format!("label {label}"),
+        json!({}),
+        || {
+            t.tracker
+                .ensure_label(label)
+                .and_then(|()| t.tracker.add_label(&item.key, label))
+                .map_err(|e| e.to_string())
+        },
+    )
+    .is_some()
+}
+
+/// After a release published on a forced GO (ASDLC-BMWU): every blocking
+/// finding of the release still open is carried to the next release, an
+/// urgent ticket related to this one, no longer blocking it nor labelled
+/// with it, so the closure does not judge it. Whether every finding is
+/// carried: the closure waits otherwise, and the next tick retries. Each
+/// step is idempotent; the label goes last, so a finding half carried is
+/// found again.
+fn carry_findings(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    label: &str,
+    version: &str,
+) -> bool {
+    let open: Vec<Item> = match t.tracker.list_by_label(label) {
+        Ok(items) => items
+            .into_iter()
+            .filter(|i| !i.state.is_resolved() && is_finding(i, label, &item.key))
+            .collect(),
+        Err(e) => {
+            t.unreadable(report, &item.key, e);
+            return false;
+        }
+    };
+    if open.is_empty() {
+        return true;
+    }
+    let relations = match t.tracker.relations(&item.key) {
+        Ok(r) => r,
+        Err(e) => {
+            t.unreadable(report, &item.key, e);
+            return false;
+        }
+    };
+    let mut all = true;
+    for f in open {
+        let marker = forced::carried_marker(&item.key);
+        let said = match tracker_said(t, &f.key, &marker) {
+            Ok(s) => s,
+            Err(e) => {
+                t.unreadable(report, &f.key, format!("comments: {e}"));
+                all = false;
+                continue;
+            }
+        };
+        let body = for_tracker(t, &forced::carried_comment(&item.key, version));
+        let mut ok = said
+            || (t
+                .act(
+                    log,
+                    report,
+                    &f.key,
+                    &format!("relate Related {}", item.key),
+                    json!({}),
+                    || {
+                        t.tracker
+                            .relate(&f.key, &item.key, RelationKind::Related)
+                            .map_err(|e| e.to_string())
+                    },
+                )
+                .is_some()
+                && t.act(
+                    log,
+                    report,
+                    &f.key,
+                    "comment carried to the next release",
+                    json!({"release": item.key}),
+                    || {
+                        t.tracker
+                            .comment(&f.key, &body)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    },
+                )
+                .is_some());
+        for r in relations.blocked_by.iter().filter(|r| r.other == f.key) {
+            ok = ok
+                && t.act(
+                    log,
+                    report,
+                    &f.key,
+                    &format!("unrelate Blocks {}", item.key),
+                    json!({}),
+                    || t.tracker.unrelate(&r.id).map_err(|e| e.to_string()),
+                )
+                .is_some();
+        }
+        if ok {
+            ok = t
+                .act(
+                    log,
+                    report,
+                    &f.key,
+                    &format!("remove label {label}"),
+                    json!({}),
+                    || {
+                        t.tracker
+                            .remove_label(&f.key, label)
+                            .map_err(|e| e.to_string())
+                    },
+                )
+                .is_some();
+        }
+        // The marker last: once the label is gone, nothing reads it.
+        let without = findings::remove_blocker_marker(&f.description);
+        if ok && without != f.description {
+            ok = t
+                .act(
+                    log,
+                    report,
+                    &f.key,
+                    "remove blocker marker",
+                    json!({}),
+                    || {
+                        t.tracker
+                            .update_description(&f.key, &without)
+                            .map_err(|e| e.to_string())
+                    },
+                )
+                .is_some();
+        }
+        all &= ok;
+    }
+    all
 }
 
 /// The open blockers of the release item, as the GO reads them (spec 05
@@ -3810,6 +4125,17 @@ struct Blockers {
     unlinked: Vec<String>,
     fix_gaps: Vec<String>,
     freed: Vec<String>,
+    /// The open blocking findings of this release among the rest (the
+    /// release label and the blocker marker naming the release item): what
+    /// a forced GO skips and carries (ASDLC-BMWU).
+    findings: Vec<String>,
+}
+
+/// Whether `i` is a blocking finding of the release `release` (its label
+/// and its blocker marker naming the release item).
+fn is_finding(i: &Item, label: &str, release: &str) -> bool {
+    i.labels.iter().any(|l| l.eq_ignore_ascii_case(label))
+        && findings::parse_blocker_marker(&i.description).as_deref() == Some(release)
 }
 
 fn blockers_of(t: &Tick, report: &mut Report, item: &Item, c: &Candidate) -> Option<Blockers> {
@@ -3826,17 +4152,31 @@ fn blockers_of(t: &Tick, report: &mut Report, item: &Item, c: &Candidate) -> Opt
         unlinked: Vec::new(),
         fix_gaps: Vec::new(),
         freed: Vec::new(),
+        findings: Vec::new(),
     };
     let version = c.version.to_string();
     for b in &relations.blocked_by {
         match t.tracker.get(&b.other) {
             Ok(i) if i.state.is_resolved() => {}
             Ok(i) if note_merged(t, &i, &item.key, &version) => {}
-            Ok(i) => match blocker_fix(t, report, item, &label, c, &i, true) {
-                Fix::InCandidate => out.freed.push(i.key),
-                Fix::Gap(gap) => out.fix_gaps.push(gap),
-                Fix::NotMerged => out.blockers.push(b.other.clone()),
-            },
+            Ok(i) => {
+                let finding = is_finding(&i, &label, &item.key);
+                match blocker_fix(t, report, item, &label, c, &i, true) {
+                    Fix::InCandidate => out.freed.push(i.key),
+                    Fix::Gap(gap) => {
+                        out.fix_gaps.push(gap);
+                        if finding {
+                            out.findings.push(i.key);
+                        }
+                    }
+                    Fix::NotMerged => {
+                        out.blockers.push(b.other.clone());
+                        if finding {
+                            out.findings.push(i.key);
+                        }
+                    }
+                }
+            }
             Err(e) => {
                 t.unreadable(report, &b.other, e);
                 return None;
@@ -3860,7 +4200,10 @@ fn blockers_of(t: &Tick, report: &mut Report, item: &Item, c: &Candidate) -> Opt
     {
         match blocker_fix(t, report, item, &label, c, &i, false) {
             Fix::InCandidate => out.freed.push(i.key),
-            _ => out.unlinked.push(i.key),
+            _ => {
+                out.findings.push(i.key.clone());
+                out.unlinked.push(i.key);
+            }
         }
     }
     Some(out)
@@ -4088,6 +4431,7 @@ fn on_go(
     c: &Candidate,
     branch: &str,
     approved: Option<&super::release_note::Approved>,
+    decision: &go::GoDecision,
 ) {
     let tag = shape.release_tag(c.version);
     // The commit the release tags: with a note approved in its step, the
@@ -4138,6 +4482,11 @@ fn on_go(
     // published (spec 05 §12): no placeholder is left at publication. A note
     // that cannot be built or written holds the GO; the next tick retries.
     if !note_into_item(t, log, report, shape, item, c) {
+        return;
+    }
+    // A forced GO is traced on the release item before anything is tagged
+    // (ASDLC-BMWU); a trace not written holds it, the next tick retries.
+    if decision.forced && !trace_forced(t, log, report, item, c, decision) {
         return;
     }
     let existing = match release_tag_commit(t, &tag) {

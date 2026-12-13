@@ -364,6 +364,9 @@ fn held() -> GoDecision {
         retracted: None,
         held: None,
         policy: Policy::default(),
+        forced: false,
+        carried: Vec::new(),
+        forced_by: None,
         reasons: vec!["a blocker is open".into()],
     }
 }
