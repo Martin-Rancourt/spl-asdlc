@@ -43,14 +43,19 @@ pub fn close(
     published: &Release,
     newer: Option<&Candidate>,
 ) {
+    let readiness = ready_to_close(t, shape, c, published, newer);
+    let branch = readiness
+        .as_ref()
+        .ok()
+        .and_then(|w| w.as_ref())
+        .and_then(|w| w.branch.as_deref());
+    super::publication_alert::check(t, log, report, item, published, branch);
     let object = item.key.clone();
-    match ready_to_close(t, shape, c, published, newer) {
+    match readiness {
         Ok(None) => {}
         Ok(Some(waiting)) => {
-            // A fact the closure waits for: nothing written, nothing to say
-            // each tick (the stagnation of a published release is a host's
-            // job log matter until the owner settles REQ-REL-082). But a
-            // publication that failed before deploying never merges back:
+            // Publication health was signalled above. A publication
+            // that failed before deploying never merges back:
             // its release is retracted, and the cycle awaits its GO again.
             // A merge back the close could not do gets its fix ticket, its
             // resolution merged and its replay (ASDLC-PQ5J).
