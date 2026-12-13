@@ -31,6 +31,34 @@ fn detect(repo: &Repo, base: &str, head: &str) -> Ran {
 }
 
 #[test]
+fn actionlint_is_checksum_pinned_and_proves_missing_needs_are_refused() {
+    let s = step(
+        &workflow(".github/workflows/asdlc-pr-guards.yml"),
+        "guards",
+        "Refuse invalid GitHub Actions workflows",
+    );
+    let body = run_body(&s);
+    assert_eq!(s["env"]["ACTIONLINT_VERSION"].as_str(), Some("1.7.12"));
+    for key in [
+        "ACTIONLINT_LINUX_AMD64_SHA256",
+        "ACTIONLINT_LINUX_ARM64_SHA256",
+    ] {
+        let checksum = s["env"][key].as_str().unwrap_or("");
+        assert_eq!(checksum.len(), 64, "{key} is a SHA-256 checksum");
+        assert!(checksum.chars().all(|c| c.is_ascii_hexdigit()), "{key}");
+    }
+    assert!(body.contains("needs: [minor-tag]"), "{body}");
+    assert!(
+        body.contains("the missing-needs regression was not refused"),
+        "{body}"
+    );
+    assert!(
+        body.contains("${workflows[@]}"),
+        "only changed workflow files are linted: {body}"
+    );
+}
+
+#[test]
 fn only_a_prose_only_change_skips_the_tests() {
     let repo = Repo::new();
     let base = repo.git(&["rev-parse", "HEAD"]);
