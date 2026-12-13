@@ -6,7 +6,7 @@ name: release-publish
 # this commit (BR-ASDLC-023), with this repository's own publication between
 # its two stages:
 #
-#   verify -> binaries -> minor-tag, crates-io -> close
+#   verify -> binaries -> crates-io -> close
 #
 # The trigger is the GitHub release the bridge publishes as its App on its
 # computed GO (the tag `v<X.Y.Z>` on the latest candidate), or that a person
@@ -20,8 +20,8 @@ name: release-publish
 #
 # Writes: binaries.yml's, which attests the archives and attaches them (this
 # caller grants `contents: write`, `id-token: write` and `attestations:
-# write`, and binaries.yml keeps them to that one job), the minor
-# tag's, the crate's, with the crates.io token of the `crates-io`
+# write`, and binaries.yml keeps them to that one job), the crate's, with the
+# crates.io token of the `crates-io`
 # environment, and the merge back's, with the App token. The major tag `v<X>`
 # is never moved here: it stays the owner's gesture
 # (docs/setup/repository.md, "The workflows' tag").
@@ -175,7 +175,7 @@ jobs:
   # Always called: its `closing-guard` turns a close that did not run after a
   # publication into a red run. Its merge back shows as `close / merge-back`.
   close:
-    needs: [verify, binaries, minor-tag, crates-io]
+    needs: [verify, binaries, crates-io]
     if: ${{ always() }}
     permissions:
       contents: read
