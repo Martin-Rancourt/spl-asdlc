@@ -738,3 +738,57 @@ fn a_note_review_that_rejects_or_predates_the_note_holds_the_go() {
     s.tick("the current note approved");
     s.assert_tagged("c1");
 }
+
+/// ASDLC-8D5N (release_note): a note step result carrying an identifier
+/// form that check-no-instance-names refuses is not committed and is told on
+/// the step. The GO commits the note through no PR, so the bridge reads it
+/// before: nothing is committed, tagged nor published, the step says which
+/// form once (without quoting the note), and a clean note written again
+/// reaches the commit and the tag.
+#[test]
+fn a_note_step_result_carrying_an_identifier_form_that_check_no_instance_names_refuses_is_not_committed_and_is_told_on_the_step()
+ {
+    let mut s = Scenario::new();
+    s.cut_is_observed(CAND);
+    s.give_clean_reports(CAND);
+    s.give_verdict(CAND, "go", "");
+    let note = s.step_item(crate::tracker::steps::StepSpec::release_note(CAND));
+    // Built at run time: the repository itself carries no e-mail address.
+    let address = format!("{}@{}", "someone", "example.org");
+    let json = serde_json::json!({
+        "en": format!("Write to {address} for help."),
+        "fr": "Vous pouvez maintenant livrer.",
+    });
+    s.give_result(&note, &json.to_string());
+    s.tick("a note carrying an e-mail address");
+    s.tick("a second pass says nothing again");
+    let writes = s.world.github.writes();
+    assert!(
+        !writes.iter().any(|l| l.starts_with("commit-files")
+            || l.starts_with("create-tag")
+            || l.starts_with("create-release")),
+        "{writes:#?}"
+    );
+    assert!(s.world.go_writes().is_empty());
+    let told: Vec<String> = s
+        .world
+        .tracker
+        .comments(&note.key)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.body.contains("step-result-invalid"))
+        .map(|c| c.body)
+        .collect();
+    let [said] = told.as_slice() else {
+        panic!("told once on the step: {told:#?}");
+    };
+    assert!(
+        said.contains("`en` text carries an e-mail address"),
+        "{said}"
+    );
+    assert!(!said.contains(&address), "the note is never quoted: {said}");
+
+    s.approve_note(CAND);
+    s.tick("tag release after a clean note");
+    s.assert_tagged("c1");
+}
