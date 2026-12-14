@@ -739,6 +739,66 @@ fn a_note_review_that_rejects_or_predates_the_note_holds_the_go() {
     s.assert_tagged("c1");
 }
 
+/// ASDLC-JJZR: the verdict is bound to the angle reports it judged by when
+/// it was written, not only by their finding ids. With a go verdict judging
+/// security-1 non-blocking, the security step's result written again
+/// (security-1 blocking, new text) gives no note commit, tag nor release
+/// until a verdict written after it is given; the consolidation step says
+/// once why and is put back In Progress for its coordinator.
+#[test]
+fn a_report_rewritten_after_the_verdict_holds_the_go() {
+    use crate::tracker::steps::StepSpec;
+
+    let mut s = Scenario::new();
+    s.cut_is_observed(CAND);
+    s.give_angle_report(CAND, "security", &finding("security-1", false));
+    s.give_angle_report(CAND, "product", "");
+    s.give_verdict(CAND, "go", &judged("security", "security-1", Some(false)));
+    s.approve_note(CAND);
+    let security = s.step_item(StepSpec::angle("security", CAND));
+    let rewritten = finding("security-1", true).replace(
+        r#""summary":"Finding security-1""#,
+        r#""summary":"Finding security-1 rewritten after the verdict""#,
+    );
+    s.give_result(
+        &security,
+        &Scenario::report_json(CAND, "security", &rewritten),
+    );
+    s.tick("a report written after the verdict");
+    s.tick("a second pass changes nothing");
+    let writes = s.world.github.writes();
+    assert!(
+        !writes.iter().any(|l| l.starts_with("commit-files")
+            || l.starts_with("create-tag")
+            || l.starts_with("create-release")),
+        "{writes:#?}"
+    );
+    assert!(s.world.go_writes().is_empty());
+    let cons = s.step_item(StepSpec::consolidation(CAND));
+    let stale = s
+        .world
+        .tracker
+        .writes()
+        .iter()
+        .filter(|l| {
+            l.starts_with(&format!("comment {} ", cons.key)) && l.contains("step-verdict-stale")
+        })
+        .count();
+    assert_eq!(
+        stale, 1,
+        "the consolidation step says once the verdict predates a report"
+    );
+    assert_eq!(
+        s.world.tracker.item(&cons.key).state.status,
+        Some(Status::InProgress),
+        "the coordinator is served the consolidation again"
+    );
+
+    // A verdict written after the rewritten report counts again.
+    s.give_verdict(CAND, "go", &judged("security", "security-1", Some(false)));
+    s.assert_tagged("c1");
+}
+
 /// ASDLC-8D5N (release_note): a note step result carrying an identifier
 /// form that check-no-instance-names refuses is not committed and is told on
 /// the step. The GO commits the note through no PR, so the bridge reads it

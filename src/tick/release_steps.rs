@@ -407,7 +407,8 @@ pub struct Read {
 /// merged angle PR's was), an invalid one `FailedReview`, one with no result
 /// that counts `Offered`, one with no step `NotOffered`. The verdict is read
 /// only once every offered angle's report is in, and only when
-/// `verdict_asked`.
+/// `verdict_asked`; it counts only when written after every report it
+/// judged (ASDLC-JJZR).
 #[allow(clippy::too_many_arguments)]
 pub fn read(
     t: &Tick,
@@ -423,6 +424,9 @@ pub fn read(
     let owners = owners(t, item, consolidation);
     let mut states = Vec::new();
     let mut reports = Vec::new();
+    // The newest angle report that counts (its angle and write time): the
+    // verdict counts only once written after it (ASDLC-JJZR).
+    let mut newest: Option<(String, i64)> = None;
     for angle in offered {
         let Some(step) = find(steps, &StepSpec::angle(angle, &c.tag)) else {
             states.push((angle.clone(), AngleState::NotOffered));
@@ -434,6 +438,9 @@ pub fn read(
         };
         match report::validate(&w.value.to_string(), &c.tag, angle) {
             Ok(r) => {
+                if newest.as_ref().is_none_or(|(_, at)| w.at > *at) {
+                    newest = Some((angle.clone(), w.at));
+                }
                 states.push((angle.clone(), AngleState::Merged));
                 reports.push(MergedReport {
                     angle: angle.clone(),
@@ -504,6 +511,10 @@ pub fn read(
         })
         .collect();
     match verdict::validate(&w.value.to_string(), &c.tag, &findings) {
+        Ok(_) if newest.as_ref().is_some_and(|(_, at)| w.at <= *at) => {
+            let (angle, at) = newest.expect("checked above");
+            say_verdict_stale(t, log, report, cons, w, &angle, at);
+        }
         Ok(v) => {
             out.verdict = match v.call {
                 verdict::Call::Go => VerdictState::Go,
@@ -610,6 +621,69 @@ fn say_stale(
             );
         }
         Err(e) => t.unreadable(report, &step.item.key, format!("comments: {e}")),
+    }
+}
+
+/// Says once on the consolidation step that an angle report was written
+/// again after the verdict, so the verdict does not count (ASDLC-JJZR): the
+/// coordinator never judged the report as it is now. A step already Done
+/// is put back In Progress, for its coordinator to be served it again.
+#[allow(clippy::too_many_arguments)]
+fn say_verdict_stale(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    step: &ReleaseStep,
+    w: &StepWrite,
+    angle: &str,
+    report_at: i64,
+) {
+    let marker = texts::marker(
+        "step-verdict-stale",
+        &[
+            ("step", &step.item.key),
+            ("at", &w.at.to_string()),
+            ("report", &report_at.to_string()),
+        ],
+    );
+    match tracker_said(t, &step.item.key, &marker) {
+        Ok(true) => {}
+        Ok(false) => {
+            let body = for_tracker(
+                t,
+                &format!(
+                    "{marker}\nThe report of the angle `{angle}` was written again after this verdict, so the verdict does not count: judge the reports as they are now and write the verdict again."
+                ),
+            );
+            t.act(
+                log,
+                report,
+                &step.item.key,
+                "comment step verdict stale",
+                json!({"verdict_at": w.at, "angle": angle, "report_at": report_at}),
+                || {
+                    t.tracker
+                        .comment(&step.item.key, &body)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                },
+            );
+        }
+        Err(e) => t.unreadable(report, &step.item.key, format!("comments: {e}")),
+    }
+    if step.item.state.is_resolved() {
+        t.act(
+            log,
+            report,
+            &step.item.key,
+            "status In Progress (verdict stale)",
+            json!({"angle": angle}),
+            || {
+                t.tracker
+                    .set_status(&step.item.key, Status::InProgress, None)
+                    .map_err(|e| e.to_string())
+            },
+        );
     }
 }
 
