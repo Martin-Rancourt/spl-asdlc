@@ -944,8 +944,8 @@ fn every_job_of_the_release_workflows_has_a_bound() {
     }
     assert_eq!(
         own("binaries.yml")["jobs"]["build"]["timeout-minutes"].as_i64(),
-        Some(15),
-        "a build takes a few minutes"
+        Some(30),
+        "a cold Intel macOS release build can take more than fifteen minutes"
     );
 }
 

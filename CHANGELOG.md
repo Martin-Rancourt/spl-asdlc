@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.2.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.1.0...v2.2.0) (2026-12-14)
+
+Highlights in this release:
+- Release owners can now force a release's publication past pending agent review steps when needed, with a full record of what was skipped and why.
+- `spl-asdlc release abandon --version X.Y.Z` now targets the cycle for that specific version, even when another release cycle is in flight alongside it.
+- Pull request checks now validate GitHub workflow files (via actionlint) before merge, catching invalid workflow references early instead of after they ship.
+- The bridge now detects and flags a published release whose publication never started or failed, and clears the flag automatically once a retry succeeds.
+- The bridge no longer leaves a pull request stuck silently behind an outdated review round when a fix lands at a new commit.
+- spl-asdlc is now published on crates.io, and a release publication can be resumed from `main`.
+
+Also in this release: stability, performance and security improvements, and other maintenance.
+
+Points saillants de cette version :
+- Le responsable d'une release peut maintenant forcer sa publication en sautant les étapes de revue des agents en attente, avec une trace complète de ce qui a été sauté et pourquoi.
+- `spl-asdlc release abandon --version X.Y.Z` vise maintenant précisément le cycle de cette version, même quand un autre cycle de release est en cours en parallèle.
+- Les vérifications de pull request valident maintenant les fichiers de workflow GitHub (via actionlint) avant le merge, et bloquent les références de workflow invalides avant qu'elles ne soient livrées.
+- Le pont détecte maintenant une release publiée dont la publication n'a jamais démarré ou a échoué, et le signale automatiquement — puis retire le signal dès qu'une relance réussit.
+- Le pont ne laisse plus une pull request bloquée silencieusement derrière un ancien tour de revue quand un correctif arrive à une nouvelle tête.
+- spl-asdlc est maintenant publié sur crates.io, et une publication de release peut être reprise depuis `main`.
+
+Également dans cette version : améliorations de stabilité, de performance et de sécurité, et autre maintenance.
+
 ## [2.1.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.0.0...v2.1.0) (2026-12-13)
 
 EN: This release pins exact versions for projects that use this tool, makes the automated pipeline catch and retry stuck pull requests on its own, checks more strictly what it installs, and keeps patches reaching you even outside a regular release.
