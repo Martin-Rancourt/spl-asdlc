@@ -1391,3 +1391,36 @@ fn coordinator_participant_map_is_validated_and_can_live_in_the_overlay() {
         );
     }
 }
+
+#[test]
+fn the_escalation_owner_is_an_optional_instance_key_and_its_threshold_defaults_to_two_hours() {
+    let c = Config::parse(MINIMAL).unwrap();
+    assert_eq!(c.escalation.assignee, None);
+    assert_eq!(c.escalation.after_hours, 2);
+    let single =
+        format!("{MINIMAL}\n[escalation]\nassignee = \"triage-handle\"\nafter_hours = 6\n");
+    let c = Config::parse(&single).unwrap();
+    assert_eq!(c.escalation.assignee.as_deref(), Some("triage-handle"));
+    assert_eq!(c.escalation.after_hours, 6);
+    assert_refused_with(
+        &format!("{MINIMAL}\n[escalation]\nafter_hours = 0\n"),
+        "escalation.after_hours",
+    );
+    assert_refused_with(
+        &format!("{MINIMAL}\n[escalation]\nassignee = \" \"\n"),
+        "escalation.assignee",
+    );
+    let overlay = format!("{OVERLAY}\n[escalation]\nassignee = \"triage-handle\"\n");
+    let c = merged(NEUTRAL, &overlay).unwrap();
+    assert_eq!(c.escalation.assignee.as_deref(), Some("triage-handle"));
+    let both = format!("{NEUTRAL}\n[escalation]\nassignee = \"another-handle\"\n");
+    assert_merge_refused_with(&both, &overlay, "escalation.assignee: is set in both");
+    // The threshold is the method's shape: never an instance key.
+    assert!(
+        merged(
+            NEUTRAL,
+            &format!("{OVERLAY}\n[escalation]\nafter_hours = 3\n")
+        )
+        .is_err()
+    );
+}

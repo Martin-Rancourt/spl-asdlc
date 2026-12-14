@@ -112,6 +112,9 @@ assignee = "reviewer-handle"           # participant hint, optional
 coordinators = ["coordinator-login"]
 coordinator_assignee = "coordinator-handle" # optional: receives each PR round's consolidation item
 
+[escalation]
+assignee = "triage-handle"             # optional: receives a ticket the bridge cannot move on (ASDLC-W4GR)
+
 [[notify]]
 kind = "telegram"
 target = "env:SPL_ASDLC_TELEGRAM_CHAT" # a secret reference, never a value
@@ -177,7 +180,7 @@ The repository's file carries the method's shape (tags, angles, review rules, wo
 | `release.coordinators` | Logins. |
 | `review.coordinators` | Logins. |
 | `review.coordinator_assignees` | GitHub login to tracker participant map. |
-| `release.coordinator_assignee`, `release.fix_assignee`, `release.note_writer`, `release.note_reviewer`, `review.coordinator_assignee` | Participants. |
+| `release.coordinator_assignee`, `release.fix_assignee`, `release.note_writer`, `release.note_reviewer`, `review.coordinator_assignee`, `escalation.assignee` | Participants. |
 | the `assignee` of a `[[release.angles]]` or `[[review.angles]]` entry | A participant. Given as an entry with `key` and `assignee` only; `key` must name an angle the repository's file declares, never declare one. |
 | `[[notify]]` | Destinations (as references, rule 1). The channels are one key: all in one file. |
 
@@ -284,6 +287,15 @@ The section is required: every project has the release cycle (rule 11). One of i
 | `bridge.poll_minutes` | `5` | A hint for the host: the interval between ticks is the host's choice (Livela runs the bridge on its own; with another tracker, a timer on the host does, `docs/setup/bridge.md`), `watch` uses this interval; single-pass ticks do not schedule themselves. | Not a positive integer: file invalid. |
 | `bridge.github_identity` | `"app"` | Write as the GitHub App, or as a personal token where an App is not allowed. | Credentials missing on the host: the bridge refuses to start and names them. |
 | `bridge.sweep_hours` | `24` | Window of the sweep of PRs merged outside the bridge. | Not a positive integer: file invalid. |
+
+### `[escalation]`
+
+The general net (`07-the-bridge.md`, step 5; rule Q7ZN): what the bridge cannot move on is handed to a named participant, never left waiting in silence.
+
+| Key | Default | Meaning | Fail-closed |
+|---|---|---|---|
+| `escalation.assignee` | none | The tracker participant who receives a ticket the bridge cannot move on: its PR held for the same reason at the same head for `escalation.after_hours`, with no open decision request and no open item of the bridge served for it. The bridge assigns it that same ticket, in Ready (In Progress stays In Progress), with one comment per PR and head. An instance key. | Absent, or unknown to the tracker: the comment alone says the stall, once, and the ticket keeps its assignee; `doctor` warns (`escalation.assignee: ok — warning: not set …`), never blocks, and reports an unknown participant. |
+| `escalation.after_hours` | `2` | How long a PR is held, for the same reason at the same head, before its ticket is escalated. The method's shape: never in the overlay. | Not a positive integer: file invalid. |
 
 ### `[[notify]]`
 

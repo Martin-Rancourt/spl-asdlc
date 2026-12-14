@@ -16,8 +16,16 @@ pub(super) struct RawConfig {
     pub release: Option<RawRelease>,
     pub review: Option<RawReview>,
     pub bridge: Option<RawBridge>,
+    pub escalation: Option<RawEscalation>,
     #[serde(default)]
     pub notify: Vec<RawNotify>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawEscalation {
+    pub assignee: Option<String>,
+    pub after_hours: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -173,8 +181,15 @@ pub(super) struct RawOverlay {
     pub tracker: Option<RawOverlayTracker>,
     pub release: Option<RawOverlayRelease>,
     pub review: Option<RawOverlayReview>,
+    pub escalation: Option<RawOverlayEscalation>,
     #[serde(default)]
     pub notify: Vec<RawNotify>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawOverlayEscalation {
+    pub assignee: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

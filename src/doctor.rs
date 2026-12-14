@@ -1520,8 +1520,23 @@ fn tracker_checks(config: &Config, tracker: &dyn Tracker) -> Vec<Check> {
             ),
         });
     }
+    // The general net (ASDLC-W4GR): without its owner, a stall is only said
+    // on the item. A warning, never a block: the check stays `ok`.
+    if config.escalation.assignee.is_none() {
+        out.push(check(
+            ESCALATION_ASSIGNEE,
+            Verdict::Ok,
+            format!(
+                "warning: not set, so a ticket the bridge cannot move on for {} hour(s) is only said on the ticket, assigned to nobody new; name the participant who receives such cases",
+                config.escalation.after_hours
+            ),
+        ));
+    }
     out
 }
+
+/// The check of the escalation owner's setting.
+const ESCALATION_ASSIGNEE: &str = "escalation.assignee";
 
 /// The tracker project every created item lands in (`tracker.project`): a
 /// project the tracker does not know is invalid, since every creation would
@@ -1594,6 +1609,7 @@ fn participants(config: &Config) -> Vec<(String, &str)> {
         ("release.fix_assignee", &config.release.fix_assignee),
         ("release.note_writer", &config.release.note_writer),
         ("release.note_reviewer", &config.release.note_reviewer),
+        (ESCALATION_ASSIGNEE, &config.escalation.assignee),
     ] {
         if let Some(name) = name {
             out.push((key.to_string(), name.as_str()));
@@ -1688,7 +1704,8 @@ fn fix_of(name: &str, config: &Config) -> Fix {
             || n.ends_with(".coordinator_assignee")
             || n == "release.fix_assignee"
             || n == "release.note_writer"
-            || n == "release.note_reviewer" =>
+            || n == "release.note_reviewer"
+            || n == ESCALATION_ASSIGNEE =>
         {
             ("Name a participant the tracker knows.", tracker)
         }
@@ -3347,6 +3364,40 @@ mod tests {
         assert!(
             !m("refs/tags/{a,b}", "refs/tags/a"),
             "braces are not expanded"
+        );
+    }
+
+    /// The escalation owner (ASDLC-W4GR): unset is a warning that never
+    /// blocks (the check stays ok); set, it must be a known participant.
+    #[test]
+    fn a_missing_escalation_owner_is_a_warning_never_a_block() {
+        let mut c = config();
+        c.escalation.assignee = None;
+        let t = FakeTracker::default();
+        let checks = tracker_checks(&c, &t);
+        let unset = checks
+            .iter()
+            .find(|c| c.name == "escalation.assignee")
+            .unwrap_or_else(|| panic!("{checks:#?}"));
+        assert_eq!(unset.verdict, Verdict::Ok, "{unset}");
+        assert!(unset.detail.starts_with("warning: not set"), "{unset}");
+        c.escalation.assignee = Some("nobody-known".into());
+        let checks = tracker_checks(&c, &t);
+        let unknown = checks
+            .iter()
+            .find(|c| c.name == "escalation.assignee")
+            .unwrap_or_else(|| panic!("{checks:#?}"));
+        assert_eq!(unknown.verdict, Verdict::Missing, "{unknown}");
+        t.state.borrow_mut().users.push(User {
+            id: "u-esc".into(),
+            name: "nobody-known".into(),
+        });
+        let checks = tracker_checks(&c, &t);
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.name == "escalation.assignee" && c.verdict == Verdict::Ok),
+            "{checks:#?}"
         );
     }
 }

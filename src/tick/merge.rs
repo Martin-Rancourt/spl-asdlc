@@ -180,6 +180,17 @@ impl OpenPrs {
             });
     }
 
+    /// The one ticket that claims the PR; `None` when none or several do.
+    pub fn ticket_of(&self, pr: u64) -> Option<&str> {
+        let mut keys = self
+            .by_ticket
+            .iter()
+            .filter(|(_, l)| l.iter().any(|o| o.number == pr))
+            .map(|(k, _)| k.as_str());
+        let one = keys.next()?;
+        keys.next().is_none().then_some(one)
+    }
+
     fn of(&self, ticket: &str, except: Option<u64>) -> Vec<&Open> {
         self.by_ticket
             .get(ticket)
@@ -600,7 +611,12 @@ fn one(
     // ---- the PR is opened: In Review at once, before CI (spec 03) ----
     // A PR with a round of its own that is In Progress was sent back (spec
     // 04 §5): its next round, on a new head, brings the ticket back.
-    if status != Some(Status::InReview) && changes_at_head.is_none() {
+    // The escalation owner holds it (ASDLC-W4GR): it stays where the
+    // escalation put it until it is given back or the head moves.
+    if status != Some(Status::InReview)
+        && changes_at_head.is_none()
+        && !super::escalation::held_by_owner(t, &ticket, &pr)
+    {
         let children = match read_children.take() {
             Some(c) => c,
             None => match t.tracker.children(&ticket.key) {
@@ -880,6 +896,7 @@ fn one(
         // older configuration skipped it, it is written now, and the merge
         // waits for it.
         if status != Some(Status::InReview)
+            && !super::escalation::held_by_owner(t, &ticket, &pr)
             && t.act(
                 log,
                 report,
@@ -932,6 +949,14 @@ fn one(
     if status != Some(Status::InReview) || !has_round || opening_incomplete {
         if let Some(by) = &changes_at_head {
             t.wait(report, &pr, changes_wait(by));
+            return None;
+        }
+        if status != Some(Status::InReview) && super::escalation::held_by_owner(t, &ticket, &pr) {
+            t.wait(
+                report,
+                &pr,
+                "its ticket is with the escalation owner (ASDLC-W4GR)",
+            );
             return None;
         }
         enter_review(t, log, report, &pr, &ticket, status, &plan);
