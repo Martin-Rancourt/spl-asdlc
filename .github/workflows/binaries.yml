@@ -65,9 +65,9 @@ jobs:
           - { os: macos-15-intel, target: x86_64-apple-darwin, archive: tar.gz }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, archive: zip }
     runs-on: ${{ matrix.os }}
-    # A build takes a few minutes (seven at most, Windows); a hung runner
-    # held a macOS job, ten minutes billed for one, for an hour.
-    timeout-minutes: 15
+    # Leave enough room for a cold release build on the Intel macOS runner;
+    # keep a bound so a hung macOS job cannot run for GitHub's six-hour default.
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
