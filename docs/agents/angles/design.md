@@ -14,7 +14,21 @@ On a PR, this angle is reviewed by the designer agent, like the other angles. Th
   focus not hidden by other content, touch targets of a minimum size, an alternative to a drag-only
   gesture, help placed consistently across screens, no redundant re-entry of information already
   given, and an accessible path through authentication.
+- Help, tooltips, menus and popovers that appear on hover or focus: the keyboard dismisses them
+  (Escape, say) without moving the user's focus, and they stay while the pointer moves over them.
+- Surfaces that produce customer-facing content or UI for someone else: an authoring tool, a
+  template, a CMS, or an AI-assisted generator. Their defaults are accessible (headings, alt text,
+  labels, contrast), and the author can review and correct what they produce before it is
+  published; an output nobody can review is not a default.
+- A flow that crosses devices (start on a desktop, continue on a phone, or the reverse): review it
+  as one journey, not screen by screen on each device. Flag a QR-code-only handoff that has no
+  accessible alternative (a link sent by e-mail or message, a short code to type, continuing on
+  the same device); which alternative is the project's choice.
 - Consistency with the project's design system.
+
+WCAG 2.2 AA stays the conformance floor. The authoring and cross-device checks are a risk review
+on top of it, not a new normative gate: grade what they find by its consequence below, like any
+other finding, and never as a conformance failure of its own.
 
 ## Grading
 
