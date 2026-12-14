@@ -1532,11 +1532,24 @@ fn tracker_checks(config: &Config, tracker: &dyn Tracker) -> Vec<Check> {
             ),
         ));
     }
+    // The tickets of the Apps' PRs (ASDLC-385C): without their owner they
+    // are created unassigned, taken by whoever is served first. A warning,
+    // never a block: the check stays `ok`.
+    if !config.review.ticketless_authors.is_empty() && config.automation.assignee.is_none() {
+        out.push(check(
+            AUTOMATION_ASSIGNEE,
+            Verdict::Ok,
+            "warning: not set, so the ticket the bridge opens for a PR of review.ticketless_authors that is red or needs a review is unassigned, taken by role; name the participant who receives such tickets",
+        ));
+    }
     out
 }
 
 /// The check of the escalation owner's setting.
 const ESCALATION_ASSIGNEE: &str = "escalation.assignee";
+
+/// The check of the setting naming who receives the Apps' PR tickets.
+const AUTOMATION_ASSIGNEE: &str = "automation.assignee";
 
 /// The tracker project every created item lands in (`tracker.project`): a
 /// project the tracker does not know is invalid, since every creation would
@@ -1610,6 +1623,11 @@ fn participants(config: &Config) -> Vec<(String, &str)> {
         ("release.note_writer", &config.release.note_writer),
         ("release.note_reviewer", &config.release.note_reviewer),
         (ESCALATION_ASSIGNEE, &config.escalation.assignee),
+        (AUTOMATION_ASSIGNEE, &config.automation.assignee),
+        (
+            "automation.workflow_assignee",
+            &config.automation.workflow_assignee,
+        ),
     ] {
         if let Some(name) = name {
             out.push((key.to_string(), name.as_str()));
@@ -1705,7 +1723,9 @@ fn fix_of(name: &str, config: &Config) -> Fix {
             || n == "release.fix_assignee"
             || n == "release.note_writer"
             || n == "release.note_reviewer"
-            || n == ESCALATION_ASSIGNEE =>
+            || n == ESCALATION_ASSIGNEE
+            || n == AUTOMATION_ASSIGNEE
+            || n == "automation.workflow_assignee" =>
         {
             ("Name a participant the tracker knows.", tracker)
         }
@@ -3398,6 +3418,47 @@ mod tests {
                 .iter()
                 .any(|c| c.name == "escalation.assignee" && c.verdict == Verdict::Ok),
             "{checks:#?}"
+        );
+    }
+
+    /// The owner of the Apps' PR tickets (ASDLC-385C): unset while Apps are
+    /// listed is a warning that never blocks; with no App listed, nothing
+    /// is said; set, it must be a known participant.
+    #[test]
+    fn a_missing_automation_owner_is_a_warning_never_a_block() {
+        let mut c = config();
+        c.automation = crate::config::Automation::default();
+        c.review.ticketless_authors = vec!["dependabot".into()];
+        let t = FakeTracker::default();
+        let find = |checks: &[Check], name: &str| checks.iter().find(|c| c.name == name).cloned();
+        let unset = find(&tracker_checks(&c, &t), "automation.assignee")
+            .expect("the missing setting is reported");
+        assert_eq!(unset.verdict, Verdict::Ok, "{unset}");
+        assert!(unset.detail.starts_with("warning: not set"), "{unset}");
+        c.review.ticketless_authors.clear();
+        assert!(find(&tracker_checks(&c, &t), "automation.assignee").is_none());
+        c.automation.assignee = Some("nobody-known".into());
+        c.automation.workflow_assignee = Some("nobody-either".into());
+        let checks = tracker_checks(&c, &t);
+        assert_eq!(
+            find(&checks, "automation.assignee").unwrap().verdict,
+            Verdict::Missing
+        );
+        assert_eq!(
+            find(&checks, "automation.workflow_assignee")
+                .unwrap()
+                .verdict,
+            Verdict::Missing
+        );
+        t.state.borrow_mut().users.push(User {
+            id: "u-auto".into(),
+            name: "nobody-known".into(),
+        });
+        assert_eq!(
+            find(&tracker_checks(&c, &t), "automation.assignee")
+                .unwrap()
+                .verdict,
+            Verdict::Ok
         );
     }
 }

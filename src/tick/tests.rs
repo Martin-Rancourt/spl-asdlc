@@ -2054,6 +2054,177 @@ fn only_the_listed_apps_skip_the_ticket_and_never_a_human_with_their_login() {
     assert_eq!(comments, 2, "both are told they need a ticket");
 }
 
+// ---- ASDLC-385C: who receives the tickets of the Apps' PRs ----
+
+/// A project whose Apps' PRs go to `automation.assignee`, and to
+/// `automation.workflow_assignee` when they change a workflow file.
+fn automated(workflow_owner: Option<&str>) -> World {
+    let mut w = World::new();
+    w.config.review.ticketless_authors = vec!["dependabot".into()];
+    w.config.automation.assignee = Some("automation-owner".into());
+    w.config.automation.workflow_assignee = workflow_owner.map(str::to_string);
+    let mut s = w.tracker.state.borrow_mut();
+    s.users.push(person("automation-owner"));
+    s.users.push(person("workflow-owner"));
+    drop(s);
+    w
+}
+
+fn assignee_of(w: &World, key: &str) -> Option<String> {
+    w.tracker.item(key).assignee.map(|u| u.name)
+}
+
+/// Green, with no review angle: the ticket the bridge opens is In Review at
+/// once, never served as work, and the next tick merges the PR and records
+/// the merge on it.
+#[test]
+fn a_green_app_pr_with_no_review_angle_merges_on_its_own() {
+    let mut w = automated(None);
+    no_review(&mut w);
+    let pr = app_pr(7, "dependabot");
+    w.open(pr.clone());
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    let ticket = pr_ticket(&w, &pr).expect("the bridge opened and linked a ticket");
+    assert_eq!(ticket.state.status, Some(Status::InReview));
+    assert_eq!(
+        assignee_of(&w, &ticket.key).as_deref(),
+        Some("automation-owner")
+    );
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(merged(&w), "{:?}", w.github_writes());
+    assert_eq!(
+        w.tracker.item(&ticket.key).state.status,
+        Some(Status::ToDeploy)
+    );
+    assert!(
+        w.tracker
+            .comments(&ticket.key)
+            .unwrap()
+            .iter()
+            .any(|c| c.body.contains(&format!("merged_pr: {}", pr.url))),
+        "the merge is recorded on the ticket"
+    );
+}
+
+/// Red: the ticket goes back to In Progress, to the participant of the
+/// setting, never to no one.
+#[test]
+fn a_red_app_pr_goes_to_the_automation_owner() {
+    let mut w = automated(None);
+    no_review(&mut w);
+    let mut pr = app_pr(7, "dependabot");
+    pr.checks[0].conclusion = Some("FAILURE".into());
+    w.open(pr.clone());
+    base_for_red(&w, "head-7", crate::github::CompareStatus::Ahead);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    let ticket = pr_ticket(&w, &pr).expect("the bridge opened and linked a ticket");
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(!merged(&w));
+    let item = w.tracker.item(&ticket.key);
+    assert_eq!(item.state.status, Some(Status::InProgress));
+    assert_eq!(
+        item.assignee.map(|u| u.name).as_deref(),
+        Some("automation-owner")
+    );
+}
+
+/// A review angle applies: the round opens on the ticket, which keeps the
+/// participant of the setting.
+#[test]
+fn an_app_pr_that_needs_a_review_keeps_the_automation_owner() {
+    let w = automated(None);
+    let pr = app_pr(7, "dependabot");
+    w.open(pr.clone());
+    w.tick(false);
+    let ticket = pr_ticket(&w, &pr).expect("the bridge opened and linked a ticket");
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(!merged(&w));
+    assert!(!children_of(&w, &ticket.key).is_empty(), "the round opens");
+    let item = w.tracker.item(&ticket.key);
+    assert_eq!(item.state.status, Some(Status::InReview));
+    assert_eq!(
+        item.assignee.map(|u| u.name).as_deref(),
+        Some("automation-owner")
+    );
+}
+
+/// A PR that changes a workflow file goes to `automation.workflow_assignee`;
+/// without that key, to `automation.assignee`.
+#[test]
+fn an_app_pr_that_changes_a_workflow_goes_to_the_workflow_owner() {
+    for (workflow_owner, expected) in [
+        (Some("workflow-owner"), "workflow-owner"),
+        (None, "automation-owner"),
+    ] {
+        let w = automated(workflow_owner);
+        let pr = app_pr(7, "dependabot");
+        w.open(pr.clone());
+        w.github.state.borrow_mut().pull_files.insert(
+            (repo(), 7),
+            Ok(vec![
+                "package.json".into(),
+                ".github/workflows/ci.yml".into(),
+            ]),
+        );
+        let (report, _) = w.tick(false);
+        assert!(report.ok(), "{report:?}");
+        let ticket = pr_ticket(&w, &pr).expect("the bridge opened and linked a ticket");
+        assert_eq!(
+            assignee_of(&w, &ticket.key).as_deref(),
+            Some(expected),
+            "{workflow_owner:?}"
+        );
+    }
+    // No workflow file: the general owner, even with the workflow key set.
+    let w = automated(Some("workflow-owner"));
+    let pr = app_pr(7, "dependabot");
+    w.open(pr.clone());
+    w.tick(false);
+    let ticket = pr_ticket(&w, &pr).unwrap();
+    assert_eq!(
+        assignee_of(&w, &ticket.key).as_deref(),
+        Some("automation-owner")
+    );
+}
+
+/// The PR's files cannot be read while the workflow key needs them: no
+/// ticket yet, never one with a guessed owner; the next tick retries.
+#[test]
+fn an_app_pr_whose_files_cannot_be_read_waits_for_them() {
+    let w = automated(Some("workflow-owner"));
+    let pr = app_pr(7, "dependabot");
+    w.open(pr.clone());
+    w.github.state.borrow_mut().pull_files.insert(
+        (repo(), 7),
+        Err(crate::github::ReadError::Unreadable {
+            what: "files".into(),
+            status: Some(502),
+            detail: "down".into(),
+        }),
+    );
+    let (report, _) = w.tick(false);
+    assert!(!report.ok(), "reported: {report:?}");
+    assert!(pr_ticket(&w, &pr).is_none());
+}
+
+/// Without the setting, today's behaviour: Ready and unassigned.
+#[test]
+fn without_the_setting_an_app_pr_ticket_stays_ready_and_unassigned() {
+    let mut w = World::new();
+    w.config.review.ticketless_authors = vec!["dependabot".into()];
+    let pr = app_pr(7, "dependabot");
+    w.open(pr.clone());
+    w.tick(false);
+    let ticket = pr_ticket(&w, &pr).unwrap();
+    assert_eq!(ticket.state.status, Some(Status::Ready));
+    assert_eq!(ticket.assignee, None);
+}
+
 #[test]
 fn a_ticketless_pr_closed_without_merge_cancels_its_ticket_and_sub_items() {
     let mut w = World::new();

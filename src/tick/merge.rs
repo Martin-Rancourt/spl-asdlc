@@ -2512,6 +2512,19 @@ fn open_pr_ticket(t: &Tick, log: &mut ActionLog, report: &mut Report, pr: &PullR
             if ensured.is_none() {
                 return;
             }
+            let Some(assignee) = automation_assignee(t, report, pr) else {
+                return;
+            };
+            // With its owner named, the ticket is In Review at once, as any
+            // ticket whose PR is opened: never served as work while the
+            // bridge may merge it on its own; a red head or a review's
+            // request for changes brings it to its owner (ASDLC-385C).
+            // Without, it is Ready and unassigned, taken by role.
+            let status = if assignee.is_some() {
+                Status::InReview
+            } else {
+                Status::Ready
+            };
             let author = pr.author.as_ref().map(|a| a.login.as_str()).unwrap_or("");
             let (title, description) = texts::pr_ticket(pr.number, &pr.title, author, &pr.url);
             let created = identity::create(
@@ -2520,14 +2533,14 @@ fn open_pr_ticket(t: &Tick, log: &mut ActionLog, report: &mut Report, pr: &PullR
                 report,
                 &object,
                 "open ticket",
-                json!({"pr": pr.url, "author": author}),
+                json!({"pr": pr.url, "author": author, "assignee": assignee.as_ref().map(|u| u.name.as_str()), "status": status.name()}),
                 &NewItem {
                     title,
                     description: for_tracker(t, &description),
                     labels: vec![TICKETLESS_LABEL.to_string()],
-                    status: Status::Ready,
+                    status,
                     priority: None,
-                    assignee: None,
+                    assignee,
                     parent: None,
                     kind: ItemKind::Ticket,
                 },
@@ -2550,6 +2563,40 @@ fn open_pr_ticket(t: &Tick, log: &mut ActionLog, report: &mut Report, pr: &PullR
                 .map_err(|e| e.to_string())
         },
     );
+}
+
+/// The participant who receives the ticket of an App's PR (ASDLC-385C):
+/// `automation.workflow_assignee` when the PR changes a workflow file and
+/// the key is set, `automation.assignee` otherwise; `Some(None)` when
+/// neither is set or the tracker does not know the participant (`doctor`
+/// reports it), so the ticket is unassigned as before. `None` when the PR's
+/// files, needed to choose, cannot be read: reported, retried next tick.
+fn automation_assignee(
+    t: &Tick,
+    report: &mut Report,
+    pr: &PullRequest,
+) -> Option<Option<crate::tracker::User>> {
+    let automation = &t.config.automation;
+    let files = if automation.workflow_assignee.is_some() {
+        match t.github.pull_files(&t.repo, pr.number) {
+            Ok(f) => f,
+            Err(e) => {
+                t.unreadable(
+                    report,
+                    &format!("pr#{}", pr.number),
+                    format!("the PR's files: {e}"),
+                );
+                return None;
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    Some(
+        automation
+            .assignee_for(&files)
+            .and_then(|name| t.tracker.user(name).ok()),
+    )
 }
 
 /// The assignee hint of an angle, when the tracker knows the person.

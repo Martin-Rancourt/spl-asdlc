@@ -90,8 +90,38 @@ pub struct Config {
     pub review: Review,
     pub bridge: Bridge,
     pub escalation: Escalation,
+    pub automation: Automation,
     pub notify: Vec<Notify>,
 }
+
+/// Who receives the tickets of PRs opened by an App
+/// (`review.ticketless_authors`, ASDLC-385C). A PR green with no review
+/// angle merges on its own; any other is worked by this participant.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Automation {
+    /// The tracker participant assigned the ticket the bridge opens for an
+    /// App's PR; `None` leaves it unassigned, taken by role (`doctor` warns).
+    pub assignee: Option<String>,
+    /// The participant assigned instead when the PR changes a file under
+    /// `.github/workflows/`; `None` falls back to `assignee`.
+    pub workflow_assignee: Option<String>,
+}
+
+impl Automation {
+    /// The participant who receives the ticket of an App's PR, from the
+    /// files it changes: `workflow_assignee` when one is under
+    /// `.github/workflows/` and the key is set, `assignee` otherwise.
+    pub fn assignee_for(&self, files: &[String]) -> Option<&str> {
+        let workflows = files.iter().any(|f| f.starts_with(WORKFLOWS_DIR));
+        match (&self.workflow_assignee, workflows) {
+            (Some(w), true) => Some(w.as_str()),
+            _ => self.assignee.as_deref(),
+        }
+    }
+}
+
+/// The folder of GitHub's workflow files.
+pub const WORKFLOWS_DIR: &str = ".github/workflows/";
 
 /// The general net of the bridge (ASDLC-W4GR): a ticket whose PR the bridge
 /// has held for the same reason, at the same head, for `after_hours`, with
@@ -816,6 +846,7 @@ impl Validator {
         let owner = self.owner(raw.owner, human_go);
         let bridge = self.bridge(raw.bridge);
         let escalation = self.escalation(raw.escalation);
+        let automation = self.automation(raw.automation);
         let notify = self.notify(raw.notify);
         Some(Config {
             product: product?,
@@ -825,8 +856,19 @@ impl Validator {
             review: review?,
             bridge,
             escalation,
+            automation,
             notify,
         })
+    }
+
+    fn automation(&mut self, raw: Option<raw::RawAutomation>) -> Automation {
+        let Some(raw) = raw else {
+            return Automation::default();
+        };
+        Automation {
+            assignee: self.optional("automation.assignee", raw.assignee),
+            workflow_assignee: self.optional("automation.workflow_assignee", raw.workflow_assignee),
+        }
     }
 
     fn escalation(&mut self, raw: Option<raw::RawEscalation>) -> Escalation {

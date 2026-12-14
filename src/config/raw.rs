@@ -17,8 +17,16 @@ pub(super) struct RawConfig {
     pub review: Option<RawReview>,
     pub bridge: Option<RawBridge>,
     pub escalation: Option<RawEscalation>,
+    pub automation: Option<RawAutomation>,
     #[serde(default)]
     pub notify: Vec<RawNotify>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawAutomation {
+    pub assignee: Option<String>,
+    pub workflow_assignee: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,6 +190,7 @@ pub(super) struct RawOverlay {
     pub release: Option<RawOverlayRelease>,
     pub review: Option<RawOverlayReview>,
     pub escalation: Option<RawOverlayEscalation>,
+    pub automation: Option<RawAutomation>,
     #[serde(default)]
     pub notify: Vec<RawNotify>,
 }
