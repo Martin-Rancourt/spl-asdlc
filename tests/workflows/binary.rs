@@ -145,3 +145,34 @@ fn the_fetch_step_of_each_reusable_workflow_refuses_a_release_whose_author_is_no
     #[cfg(unix)]
     crate::release_cut::a_release_not_the_apps_or_unattested_never_runs();
 }
+
+/// ASDLC-GDGT. tests/workflows: the Fetch spl-asdlc step of each reusable
+/// workflow refuses an archive whose attestation names binaries.yml at the
+/// release tag but a source commit not reachable from the default branch or
+/// a release/ branch. Every copy of `provenance` reads the source commit the
+/// verified attestation names for the tag and compares it with the default
+/// branch and each release/ branch, as `spl-asdlc update` does
+/// (ASDLC-J8BB); the copies are one text (above), whose behaviour is run on
+/// the cut's copy.
+#[test]
+fn the_fetch_step_of_each_reusable_workflow_refuses_an_archive_whose_attestation_names_binaries_yml_at_the_release_tag_but_a_source_commit_not_reachable_from_the_default_branch_or_a_release_branch()
+ {
+    let found = installing_steps();
+    assert_eq!(found.len(), INSTALLERS.len(), "{found:?}");
+    for (file, id, body) in &found {
+        let text = function_named(body, "provenance")
+            .unwrap_or_else(|| panic!("{file} ({id}): no `provenance` function"));
+        for needle in [
+            r#"--deny-self-hosted-runners --format json"#,
+            r#"built_from="git+https://github.com/$SPL_REPOSITORY@refs/tags/$release""#,
+            r#"gh api "repos/$SPL_REPOSITORY" --jq '.default_branch // ""'"#,
+            r#"gh api "repos/$SPL_REPOSITORY/git/matching-refs/heads/release/""#,
+            r#"gh api "repos/$SPL_REPOSITORY/compare/$commit...$branch" --jq '.status'"#,
+            r#"[ "$status" = identical ] || [ "$status" = ahead ]"#,
+        ] {
+            assert!(text.contains(needle), "{file} ({id}): no {needle}");
+        }
+    }
+    #[cfg(unix)]
+    crate::release_cut::an_archive_built_from_a_commit_no_guarded_branch_holds_never_runs();
+}

@@ -624,14 +624,18 @@ jobs:
           }
           # The release $1, whose archive $2 matched its SHA256SUMS line: published
           # by the method's App, and the archive attested by the method's binaries
-          # workflow run at that release's tag on a GitHub-hosted runner, as
+          # workflow run at that release's tag on a GitHub-hosted runner, from a
+          # source commit on the default branch or a release/ branch, as
           # `spl-asdlc update` requires of a release it installs (ASDLC-9FEC,
-          # ASDLC-9CS7). gh checks the attestation's signature too. The staging
-          # channel is neither: it is the method's sandbox, its archive checked
-          # against its SHA256SUMS only. The same function in every workflow that
-          # installs the binary (tests/workflows/binary.rs).
+          # ASDLC-9CS7, ASDLC-J8BB). A tag name is no barrier: whoever may push a
+          # tag gets an attestation at that tag for whatever it points to, so the
+          # commit it names must be one a guarded branch holds (ASDLC-GDGT). gh
+          # checks the attestation's signature too. The staging channel is neither:
+          # it is the method's sandbox, its archive checked against its SHA256SUMS
+          # only. The same function in every workflow that installs the binary
+          # (tests/workflows/binary.rs).
           provenance() {
-            local release="$1" archive="$2" publisher by errors
+            local release="$1" archive="$2" publisher by errors attested built_from commits default branches commit branch status
             publisher="$(printf '%s' "${SPL_REPOSITORY##*/}" | tr '[:upper:]' '[:lower:]')[bot]"
             if [ "$release" = staging ]; then
               echo "::warning title=spl-asdlc release::staging is the method's sandbox channel: its archive is checked against its SHA256SUMS only, not its publisher nor its build provenance."
@@ -644,15 +648,45 @@ jobs:
               refuse "The release $release of $SPL_REPOSITORY was published by ${by:-nobody}, not $publisher: only a release the method's App published runs (ASDLC-9CS7)."
             fi
             errors="$archive.attestation"
-            if ! gh attestation verify "$archive" --repo "$SPL_REPOSITORY" \
+            if ! attested="$(gh attestation verify "$archive" --repo "$SPL_REPOSITORY" \
                 --signer-workflow "$SPL_REPOSITORY/.github/workflows/binaries.yml" \
-                --source-ref "refs/tags/$release" --deny-self-hosted-runners > /dev/null 2> "$errors"; then
+                --source-ref "refs/tags/$release" --deny-self-hosted-runners --format json 2> "$errors")"; then
               if grep -qE 'unknown (command|flag)' "$errors"; then
                 refuse "This runner's gh cannot check a build provenance attestation (gh attestation verify, gh 2.49 or later): nothing unverified runs. Update gh on the runner."
               fi
               refuse "$(basename "$archive") of $release has no build provenance attestation of $SPL_REPOSITORY/.github/workflows/binaries.yml run at refs/tags/$release on a GitHub-hosted runner: nothing unverified runs. A release published before v1.20.0 has none: name v1.20 or later. gh: $(tr '\n' ' ' < "$errors" | cut -c1-300)"
             fi
             rm -f "$errors"
+            # The source commits the verified attestations name for the tag.
+            built_from="git+https://github.com/$SPL_REPOSITORY@refs/tags/$release"
+            if ! commits="$(printf '%s' "$attested" | jq -r --arg uri "$built_from" '
+                [.[]?.verificationResult.statement.predicate.buildDefinition.resolvedDependencies[]?
+                  | select((.uri // "" | ascii_downcase) == ($uri | ascii_downcase))
+                  | .digest.gitCommit // "" | ascii_downcase
+                  | select(test("^[0-9a-f]{40}$"))]
+                | unique | .[]')" || [ -z "$commits" ]; then
+              refuse "The build provenance attestation of $(basename "$archive") of $release names no source commit of $built_from: nothing unverified runs."
+            fi
+            if ! default="$(gh api "repos/$SPL_REPOSITORY" --jq '.default_branch // ""')" || [ -z "$default" ]; then
+              refuse "Could not read the default branch of $SPL_REPOSITORY: nothing unverified runs."
+            fi
+            if ! branches="$(gh api "repos/$SPL_REPOSITORY/git/matching-refs/heads/release/" --jq '.[].ref | ltrimstr("refs/heads/")')"; then
+              refuse "Could not list the release/ branches of $SPL_REPOSITORY: nothing unverified runs."
+            fi
+            # A commit is on a branch when the branch's head is it or a descendant
+            # of it: their compare reads `identical` or `ahead`.
+            while read -r commit; do
+              while read -r branch; do
+                if [ -z "$branch" ]; then
+                  continue
+                fi
+                if status="$(gh api "repos/$SPL_REPOSITORY/compare/$commit...$branch" --jq '.status' 2> /dev/null)" \
+                    && { [ "$status" = identical ] || [ "$status" = ahead ]; }; then
+                  return 0
+                fi
+              done < <(printf '%s\n%s\n' "$default" "$branches")
+            done <<< "$commits"
+            refuse "$(basename "$archive") of $release was built from $(printf '%s' "$commits" | tr '\n' ' ') which is on neither the default branch of $SPL_REPOSITORY nor a release/ branch: only a release built from a guarded branch runs (ASDLC-GDGT)."
           }
           # A minor line is its newest published release that carries the
           # binary, a release tag is itself, anything else (a branch, a
