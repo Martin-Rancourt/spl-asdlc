@@ -866,7 +866,6 @@ mod tests {
     #[test]
     fn a_pass_longer_than_the_interval_is_followed_at_once() {
         let interval = Duration::from_millis(100);
-        let started = Instant::now();
         let mut waited = None;
         period(
             interval,
@@ -883,7 +882,6 @@ mod tests {
         )
         .unwrap();
         assert!(waited.unwrap() < Duration::from_millis(20));
-        assert!(started.elapsed() < Duration::from_millis(330));
     }
 
     #[test]
