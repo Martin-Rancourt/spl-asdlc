@@ -62,7 +62,7 @@ pub struct ActionLog {
     flushed: usize,
     /// The last waiting note of each (repository, object), read back from
     /// the file the first time one is noted.
-    waits: Option<BTreeMap<(String, String), Value>>,
+    waits: Option<BTreeMap<(String, String), (Value, String)>>,
     /// The refusals in a row of each backed-off write (repository, target,
     /// kind), read back from the file the first time one is asked, and the
     /// number of this log's entries the file held then.
@@ -144,12 +144,33 @@ impl ActionLog {
         let key = (repo.to_string(), object.to_string());
         let path = self.path.as_deref();
         let waits = self.waits.get_or_insert_with(|| last_waits(path));
-        if waits.get(&key) == Some(&inputs) {
+        if waits.get(&key).map(|(i, _)| i) == Some(&inputs) {
             return false;
         }
-        waits.insert(key, inputs.clone());
+        waits.insert(key, (inputs.clone(), at.to_string()));
         self.record(at, repo, object, WAITING, inputs, Outcome::Waiting);
         true
+    }
+
+    /// Since when a PR has waited for `reason` at `head`: the instant of the
+    /// log's last note for it, when that note says the same of the same
+    /// head; `None` when it does not (or the log has none: the log is an
+    /// audit cache, and losing it only starts the wait again).
+    pub fn waiting_since(
+        &mut self,
+        repo: &RepoSlug,
+        object: &str,
+        head: &str,
+        reason: &str,
+    ) -> Option<Timestamp> {
+        let inputs = json!({"head": head, "reason": reason});
+        let key = (repo.to_string(), object.to_string());
+        let path = self.path.as_deref();
+        let waits = self.waits.get_or_insert_with(|| last_waits(path));
+        match waits.get(&key) {
+            Some((i, at)) if *i == inputs => Timestamp::parse(at),
+            _ => None,
+        }
     }
 
     /// The refusals in a row of the write `kind` on `target`, the file's
@@ -302,7 +323,7 @@ fn open_private(path: &Path) -> io::Result<std::fs::File> {
 }
 
 /// The last waiting note of each (repository, object) in a log file.
-fn last_waits(path: Option<&Path>) -> BTreeMap<(String, String), Value> {
+fn last_waits(path: Option<&Path>) -> BTreeMap<(String, String), (Value, String)> {
     let entries = path
         .and_then(|p| ActionLog::read(p).ok())
         .map(|(entries, _)| entries)
@@ -310,7 +331,7 @@ fn last_waits(path: Option<&Path>) -> BTreeMap<(String, String), Value> {
     entries
         .into_iter()
         .filter(|e| e.outcome == Outcome::Waiting && e.action == WAITING)
-        .map(|e| ((e.repo, e.object), e.inputs))
+        .map(|e| ((e.repo, e.object), (e.inputs, e.at)))
         .collect()
 }
 

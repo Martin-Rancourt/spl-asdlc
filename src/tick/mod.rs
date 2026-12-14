@@ -16,6 +16,7 @@ pub mod ci_rerun;
 pub mod closure;
 pub mod contract_check;
 pub mod contract_decision;
+pub mod escalation;
 pub mod identity;
 pub mod link;
 pub mod merge;
@@ -322,6 +323,12 @@ fn passes(t: &Tick, log: &mut ActionLog, report: &mut Report) {
         );
     } else if t.in_time() {
         sweep::pass(t, log, report, &pass.open);
+    } else {
+        report.out_of_time = true;
+        return;
+    }
+    if t.in_time() {
+        escalation::pass(t, log, report, &pass.open);
     } else {
         report.out_of_time = true;
         return;

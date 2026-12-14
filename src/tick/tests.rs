@@ -6743,3 +6743,165 @@ fn without_decision_requests_a_pr_nobody_can_serve_is_said_on_the_ticket() {
     assert_eq!(said, 1);
     quiet(&w);
 }
+
+// ---- ASDLC-W4GR: what the bridge cannot move on goes to the escalation owner ----
+
+fn person(id: &str) -> crate::tracker::User {
+    crate::tracker::User {
+        id: id.into(),
+        name: id.into(),
+    }
+}
+
+fn escalations(w: &World, key: &str) -> Vec<String> {
+    crate::tracker::Tracker::comments(&w.tracker, key)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.by_bridge && c.body.contains("spl-asdlc:escalation"))
+        .map(|c| c.body)
+        .collect()
+}
+
+/// A project with no PR review, its ticket assigned to its implementer, and
+/// a PR the bridge holds on a check that never finishes: no rule of the
+/// method moves it on. `owner` is `escalation.assignee`.
+fn stalled(owner: Option<&str>) -> World {
+    let mut w = World::new();
+    no_review(&mut w);
+    w.config.escalation.assignee = owner.map(str::to_string);
+    {
+        let mut s = w.tracker.state.borrow_mut();
+        s.users.push(person("implementer"));
+        s.users.push(person("escalation-owner"));
+    }
+    let mut pr = ready_pr(&w);
+    crate::tracker::Tracker::assign(&w.tracker, "ABC-7", Some(&person("implementer"))).unwrap();
+    pr.checks[0].status = Some("IN_PROGRESS".into());
+    pr.checks[0].conclusion = None;
+    w.open(pr);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(!report.waiting.is_empty(), "{report:?}");
+    assert_eq!(w.tracker.item("ABC-7").state.status, Some(Status::InReview));
+    w
+}
+
+/// Held for the same reason at the same head past the threshold: the
+/// ticket itself is handed to the escalation owner, Ready, with one comment
+/// that says what the bridge saw, who had the ticket, and what it asks. No
+/// item is created; a later tick says nothing more.
+#[test]
+fn a_stalled_ticket_is_assigned_to_the_escalation_owner_with_one_comment() {
+    let w = stalled(Some("escalation-owner"));
+    let items = w
+        .tracker
+        .writes()
+        .iter()
+        .filter(|l| l.starts_with("create"))
+        .count();
+    // Before the threshold: nothing.
+    w.later(3600);
+    w.tick(false);
+    assert!(escalations(&w, "ABC-7").is_empty());
+    w.later(3600);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    let item = w.tracker.item("ABC-7");
+    assert_eq!(
+        item.assignee.map(|u| u.id).as_deref(),
+        Some("escalation-owner")
+    );
+    assert_eq!(item.state.status, Some(Status::Ready));
+    let said = escalations(&w, "ABC-7");
+    assert_eq!(said.len(), 1, "{said:?}");
+    let body = &said[0];
+    for part in [
+        "PR #7",
+        "checks are still running",
+        "who had it before: implementer",
+        "Unblock this ticket, then give it back to the right assignee",
+        "whether a rule, a setting or a norm of the method is missing",
+    ] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+    assert_eq!(
+        w.tracker
+            .writes()
+            .iter()
+            .filter(|l| l.starts_with("create"))
+            .count(),
+        items,
+        "no new item"
+    );
+    // A repeat tick: no second comment, and the ticket stays with its owner.
+    w.later(3600);
+    w.tick(false);
+    w.later(3600);
+    w.tick(false);
+    assert_eq!(escalations(&w, "ABC-7").len(), 1);
+    assert_eq!(w.tracker.item("ABC-7").state.status, Some(Status::Ready));
+    assert!(!merged(&w));
+    // Given back to its implementer: the normal flow takes it up again.
+    crate::tracker::Tracker::assign(&w.tracker, "ABC-7", Some(&person("implementer"))).unwrap();
+    w.tick(false);
+    assert_eq!(w.tracker.item("ABC-7").state.status, Some(Status::InReview));
+    assert_eq!(escalations(&w, "ABC-7").len(), 1);
+}
+
+/// An open decision request already covers the item: the net changes
+/// nothing.
+#[test]
+fn a_stall_an_open_decision_request_covers_is_left_alone() {
+    let mut w = stalled(Some("escalation-owner"));
+    w.tracker.decisions = true;
+    crate::tracker::Tracker::request_decision(&w.tracker, "ABC-7", "Which way?").unwrap();
+    let before = w.tracker.writes().len();
+    w.later(3 * 3600);
+    w.tick(false);
+    assert!(escalations(&w, "ABC-7").is_empty());
+    let item = w.tracker.item("ABC-7");
+    assert_eq!(item.assignee.map(|u| u.id).as_deref(), Some("implementer"));
+    assert_eq!(item.state.status, Some(Status::InReview));
+    assert_eq!(w.tracker.writes().len(), before);
+}
+
+/// Without `escalation.assignee` the stall is said on the ticket, once, and
+/// the ticket keeps its assignee and its status.
+#[test]
+fn without_an_escalation_owner_the_stall_is_said_on_the_ticket_once() {
+    let w = stalled(None);
+    w.later(2 * 3600);
+    w.tick(false);
+    w.later(3600);
+    w.tick(false);
+    let said = escalations(&w, "ABC-7");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("`escalation.assignee` is not set"),
+        "{}",
+        said[0]
+    );
+    let item = w.tracker.item("ABC-7");
+    assert_eq!(item.assignee.map(|u| u.id).as_deref(), Some("implementer"));
+    assert_eq!(item.state.status, Some(Status::InReview));
+}
+
+/// A new reason, or a new head, starts the wait again: the threshold counts
+/// the same wait only.
+#[test]
+fn a_changed_wait_starts_the_threshold_again() {
+    let w = stalled(Some("escalation-owner"));
+    w.later(3600);
+    let mut pr = w.open_pr(7).unwrap();
+    pr.head_sha = "head-7b".into();
+    w.open(pr);
+    w.tick(false);
+    w.later(3600 + 60);
+    w.tick(false);
+    assert!(escalations(&w, "ABC-7").is_empty());
+    w.later(3600);
+    w.tick(false);
+    let said = escalations(&w, "ABC-7");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("head=head-7b"), "{}", said[0]);
+}

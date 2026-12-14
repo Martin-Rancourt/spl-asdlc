@@ -89,8 +89,27 @@ pub struct Config {
     pub release: Release,
     pub review: Review,
     pub bridge: Bridge,
+    pub escalation: Escalation,
     pub notify: Vec<Notify>,
 }
+
+/// The general net of the bridge (ASDLC-W4GR): a ticket whose PR the bridge
+/// has held for the same reason, at the same head, for `after_hours`, with
+/// no open decision request and nobody served for it, is handed to
+/// `assignee` with one comment that says why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Escalation {
+    /// The tracker participant who receives what the bridge cannot move on;
+    /// `None` leaves the item with its assignee, and the comment alone says
+    /// it waits (`doctor` warns).
+    pub assignee: Option<String>,
+    /// How long a PR is held, for the same reason at the same head, before
+    /// its ticket is escalated. Default 2.
+    pub after_hours: u32,
+}
+
+/// The default of `escalation.after_hours`.
+pub const DEFAULT_ESCALATION_HOURS: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Product {
@@ -796,6 +815,7 @@ impl Validator {
         let review = self.review(raw.review);
         let owner = self.owner(raw.owner, human_go);
         let bridge = self.bridge(raw.bridge);
+        let escalation = self.escalation(raw.escalation);
         let notify = self.notify(raw.notify);
         Some(Config {
             product: product?,
@@ -804,8 +824,24 @@ impl Validator {
             release: release?,
             review: review?,
             bridge,
+            escalation,
             notify,
         })
+    }
+
+    fn escalation(&mut self, raw: Option<raw::RawEscalation>) -> Escalation {
+        let raw = raw.unwrap_or(raw::RawEscalation {
+            assignee: None,
+            after_hours: None,
+        });
+        Escalation {
+            assignee: self.optional("escalation.assignee", raw.assignee),
+            after_hours: self.positive(
+                "escalation.after_hours",
+                raw.after_hours,
+                DEFAULT_ESCALATION_HOURS,
+            ),
+        }
     }
 
     fn product(&mut self, raw: Option<raw::RawProduct>) -> Option<Product> {

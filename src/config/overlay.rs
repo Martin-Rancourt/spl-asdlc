@@ -23,7 +23,7 @@ pub const INSTANCE_FILE_NAME: &str = "config.instance.toml";
 /// the `assignee` of an angle the repository's file declares (an entry of
 /// `[[release.angles]]` or `[[review.angles]]` with `key` and `assignee`
 /// only) and the `[[notify]]` tables. Nothing else.
-pub const INSTANCE_KEYS: [(&str, &[&str]); 5] = [
+pub const INSTANCE_KEYS: [(&str, &[&str]); 6] = [
     ("product", &["repository"]),
     ("owner", &["tracker_user", "github_login"]),
     (
@@ -49,6 +49,7 @@ pub const INSTANCE_KEYS: [(&str, &[&str]); 5] = [
             "human_reviewer",
         ],
     ),
+    ("escalation", &["assignee"]),
 ];
 
 /// The tables whose angles may receive an assignee from the overlay.
@@ -188,6 +189,9 @@ pub(super) fn merge(
         m.put("release", "note_writer", r.note_writer.map(Value::from));
         m.put("release", "note_reviewer", r.note_reviewer.map(Value::from));
         m.angles("release", r.angles);
+    }
+    if let Some(e) = raw.escalation {
+        m.put("escalation", "assignee", e.assignee.map(Value::from));
     }
     if let Some(r) = raw.review {
         m.put("review", "coordinators", r.coordinators.map(Value::from));
