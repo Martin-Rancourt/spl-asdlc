@@ -1424,3 +1424,40 @@ fn the_escalation_owner_is_an_optional_instance_key_and_its_threshold_defaults_t
         .is_err()
     );
 }
+
+#[test]
+fn the_automation_owners_are_optional_instance_keys() {
+    let c = Config::parse(MINIMAL).unwrap();
+    assert_eq!(c.automation, crate::config::Automation::default());
+    let single = format!(
+        "{MINIMAL}\n[automation]\nassignee = \"automation-handle\"\nworkflow_assignee = \"workflow-handle\"\n"
+    );
+    let c = Config::parse(&single).unwrap();
+    assert_eq!(c.automation.assignee.as_deref(), Some("automation-handle"));
+    assert_eq!(
+        c.automation.workflow_assignee.as_deref(),
+        Some("workflow-handle")
+    );
+    let workflow = vec![".github/workflows/ci.yml".to_string()];
+    let other = vec!["Cargo.lock".to_string()];
+    assert_eq!(
+        c.automation.assignee_for(&workflow),
+        Some("workflow-handle")
+    );
+    assert_eq!(c.automation.assignee_for(&other), Some("automation-handle"));
+    let general = crate::config::Automation {
+        assignee: Some("automation-handle".into()),
+        workflow_assignee: None,
+    };
+    assert_eq!(general.assignee_for(&workflow), Some("automation-handle"));
+    assert_refused_with(
+        &format!("{MINIMAL}\n[automation]\nassignee = \" \"\n"),
+        "automation.assignee",
+    );
+    assert!(Config::parse(&format!("{MINIMAL}\n[automation]\nother = \"x\"\n")).is_err());
+    let overlay = format!("{OVERLAY}\n[automation]\nassignee = \"automation-handle\"\n");
+    let c = merged(NEUTRAL, &overlay).unwrap();
+    assert_eq!(c.automation.assignee.as_deref(), Some("automation-handle"));
+    let both = format!("{NEUTRAL}\n[automation]\nassignee = \"another-handle\"\n");
+    assert_merge_refused_with(&both, &overlay, "automation.assignee: is set in both");
+}

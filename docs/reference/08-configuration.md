@@ -115,6 +115,10 @@ coordinator_assignee = "coordinator-handle" # optional: receives each PR round's
 [escalation]
 assignee = "triage-handle"             # optional: receives a ticket the bridge cannot move on (ASDLC-W4GR)
 
+[automation]
+assignee = "developer-handle"          # optional: receives the ticket of an App's PR that is red or needs a review (ASDLC-385C)
+# workflow_assignee = "workflows-handle" # optional: instead, when the PR changes a file under .github/workflows/
+
 [[notify]]
 kind = "telegram"
 target = "env:SPL_ASDLC_TELEGRAM_CHAT" # a secret reference, never a value
@@ -180,7 +184,7 @@ The repository's file carries the method's shape (tags, angles, review rules, wo
 | `release.coordinators` | Logins. |
 | `review.coordinators` | Logins. |
 | `review.coordinator_assignees` | GitHub login to tracker participant map. |
-| `release.coordinator_assignee`, `release.fix_assignee`, `release.note_writer`, `release.note_reviewer`, `review.coordinator_assignee`, `escalation.assignee` | Participants. |
+| `release.coordinator_assignee`, `release.fix_assignee`, `release.note_writer`, `release.note_reviewer`, `review.coordinator_assignee`, `escalation.assignee`, `automation.assignee`, `automation.workflow_assignee` | Participants. |
 | the `assignee` of a `[[release.angles]]` or `[[review.angles]]` entry | A participant. Given as an entry with `key` and `assignee` only; `key` must name an angle the repository's file declares, never declare one. |
 | `[[notify]]` | Destinations (as references, rule 1). The channels are one key: all in one file. |
 
@@ -296,6 +300,15 @@ The general net (`07-the-bridge.md`, step 5; rule Q7ZN): what the bridge cannot 
 |---|---|---|---|
 | `escalation.assignee` | none | The tracker participant who receives a ticket the bridge cannot move on: its PR held for the same reason at the same head for `escalation.after_hours`, with no open decision request and no open item of the bridge served for it. The bridge assigns it that same ticket, in Ready (In Progress stays In Progress), with one comment per PR and head. An instance key. | Absent, or unknown to the tracker: the comment alone says the stall, once, and the ticket keeps its assignee; `doctor` warns (`escalation.assignee: ok — warning: not set …`), never blocks, and reports an unknown participant. |
 | `escalation.after_hours` | `2` | How long a PR is held, for the same reason at the same head, before its ticket is escalated. The method's shape: never in the overlay. | Not a positive integer: file invalid. |
+
+### `[automation]`
+
+Who receives the PRs an App opens (`review.ticketless_authors`, `04-pr-review.md` §9; rule H6WR): a green one with no review angle merges on its own, any other goes to a named participant, never to no one.
+
+| Key | Default | Meaning | Fail-closed |
+|---|---|---|---|
+| `automation.assignee` | none | The tracker participant assigned the ticket the bridge opens for an App's PR. With it, that ticket is created In Review (its PR is opened), so it is never served as work while the bridge may merge the PR: green with no review angle, the bridge merges it and records the merge on the ticket; red, the ticket comes back to this participant In Progress; under a review angle, the round opens on it. An instance key. | Absent, or unknown to the tracker: the ticket is created Ready and unassigned, taken by role, as before; while `review.ticketless_authors` lists an App, `doctor` warns (`automation.assignee: ok — warning: not set …`), never blocks, and reports an unknown participant. |
+| `automation.workflow_assignee` | none | The participant assigned instead when the PR changes a file under `.github/workflows/` (a change only an identity with the Workflows permission can push to). An instance key. | Absent: `automation.assignee` receives those PRs too. Unknown to the tracker: the ticket is unassigned; `doctor` reports it. The PR's files unread while this key needs them: no ticket yet, retried at the next tick. |
 
 ### `[[notify]]`
 
