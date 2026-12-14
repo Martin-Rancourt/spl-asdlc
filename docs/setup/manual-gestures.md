@@ -217,7 +217,7 @@ On the bridge's host:
 spl-asdlc release abandon --file <checkout>/.spl-asdlc/config.toml --product <p>
 ```
 
-It keeps the tags, merges the release branch back into `main`, cancels the release issue and turns the remaining blockers into tickets. A new cycle starts with Open a release cycle.
+It keeps the tags, merges the release branch back into `main`, cancels the release issue and turns the remaining blockers into tickets. A new cycle starts with Open a release cycle. While a patch is in flight beside the open cycle, name the one to abandon with `--branch <b>` or `--version <X.Y.Z>`: the command abandons that cycle only.
 
 ## Requalify a finding
 

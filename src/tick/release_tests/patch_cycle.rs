@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::github::AnnotatedTag;
+use crate::method::release::shape::Version;
 
 const PATCH_BRANCH: &str = "release/2026-10-05-16-00-utc";
 const PATCH_CAND: &str = "acme-v1.1.1-rc.1";
@@ -626,4 +627,119 @@ fn a_patch_commit_naming_no_merge_of_the_default_branch_embarks_its_own_pr() {
         vec![10],
         "the commit naming one of the range is its own PR"
     );
+}
+
+/// `release abandon --version` (ASDLC-XAU9): the cycle whose candidate tags
+/// carry the version, and that cycle only.
+#[test]
+fn abandoning_by_version_takes_the_patch_cycle_only() {
+    let w = with_patch(true);
+    w.tick();
+    let patch = release_item_of(&w, PATCH_LABEL).unwrap();
+    let open = release_item_of(&w, LABEL).unwrap();
+    let t = w.tick_ctx();
+    let mut log = ActionLog::in_memory();
+    let refused = crate::verbs::abandon_on(&t, &mut log, None, "me").unwrap_err();
+    assert!(refused.contains("`--version`"), "{refused}");
+    let before = w.github.writes().len();
+    let v = Version::parse("1.1.1").unwrap();
+    let done = crate::verbs::abandon_version(&t, &mut log, v, "me").unwrap();
+    assert!(done.contains(PATCH_CAND), "{done}");
+    let writes: Vec<String> = w.github.writes().into_iter().skip(before).collect();
+    assert!(
+        writes
+            .iter()
+            .any(|l| l.contains("delete") && l.contains(PATCH_BRANCH)),
+        "{writes:?}"
+    );
+    assert!(
+        !writes.iter().any(|l| l.contains(BRANCH)),
+        "the open cycle's branch is untouched: {writes:?}"
+    );
+    assert!(w.tracker.get(&patch.key).unwrap().state.is_resolved());
+    assert!(
+        !w.tracker.get(&open.key).unwrap().state.is_resolved(),
+        "the open cycle is untouched"
+    );
+}
+
+#[test]
+fn abandoning_by_version_takes_the_open_cycle_only() {
+    let w = with_patch(true);
+    w.tick();
+    let patch = release_item_of(&w, PATCH_LABEL).unwrap();
+    let open = release_item_of(&w, LABEL).unwrap();
+    w.github.state.borrow_mut().compares.insert(
+        (repo(), "main".into(), BRANCH.into()),
+        cmp(CompareStatus::Identical, &[], &[]),
+    );
+    let t = w.tick_ctx();
+    let mut log = ActionLog::in_memory();
+    let before = w.github.writes().len();
+    let v = Version::parse("1.2.0").unwrap();
+    let done = crate::verbs::abandon_version(&t, &mut log, v, "me").unwrap();
+    assert!(done.contains(CAND), "{done}");
+    let writes: Vec<String> = w.github.writes().into_iter().skip(before).collect();
+    assert!(
+        writes
+            .iter()
+            .any(|l| l.contains("delete") && l.contains(BRANCH)),
+        "{writes:?}"
+    );
+    assert!(
+        !writes.iter().any(|l| l.contains(PATCH_BRANCH)),
+        "the patch's branch is untouched: {writes:?}"
+    );
+    assert!(w.tracker.get(&open.key).unwrap().state.is_resolved());
+    assert!(
+        !w.tracker.get(&patch.key).unwrap().state.is_resolved(),
+        "the patch cycle is untouched"
+    );
+}
+
+#[test]
+fn abandoning_a_version_with_no_cycle_in_flight_is_refused_and_writes_nothing() {
+    let w = with_patch(true);
+    w.tick();
+    let patch = release_item_of(&w, PATCH_LABEL).unwrap();
+    let open = release_item_of(&w, LABEL).unwrap();
+    let t = w.tick_ctx();
+    let mut log = ActionLog::in_memory();
+    let before = w.github.writes().len();
+    for unknown in ["1.1.0", "1.3.0"] {
+        let v = Version::parse(unknown).unwrap();
+        let refused = crate::verbs::abandon_version(&t, &mut log, v, "me").unwrap_err();
+        assert!(
+            refused.contains(&format!("{unknown} holds no cycle in flight"))
+                && refused.contains(CAND)
+                && refused.contains(PATCH_CAND),
+            "{refused}"
+        );
+    }
+    assert_eq!(w.github.writes().len(), before, "nothing written");
+    assert!(!w.tracker.get(&patch.key).unwrap().state.is_resolved());
+    assert!(!w.tracker.get(&open.key).unwrap().state.is_resolved());
+}
+
+#[test]
+fn a_single_cycle_is_abandoned_with_no_option_or_by_its_version() {
+    for by_version in [false, true] {
+        let w = World::new();
+        w.tick();
+        let open = w.release_item().key;
+        w.github.state.borrow_mut().compares.insert(
+            (repo(), "main".into(), BRANCH.into()),
+            cmp(CompareStatus::Identical, &[], &[]),
+        );
+        let t = w.tick_ctx();
+        let mut log = ActionLog::in_memory();
+        let done = if by_version {
+            let v = Version::parse("1.2.0").unwrap();
+            crate::verbs::abandon_version(&t, &mut log, v, "me")
+        } else {
+            crate::verbs::abandon_on(&t, &mut log, None, "me")
+        };
+        assert!(done.unwrap().contains(CAND));
+        assert!(w.tracker.get(&open).unwrap().state.is_resolved());
+    }
 }

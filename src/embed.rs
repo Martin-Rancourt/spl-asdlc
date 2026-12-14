@@ -309,6 +309,22 @@ impl<'a> Project<'a> {
         })
     }
 
+    /// `release abandon --version <v>`, by `who`: the cycle whose candidate
+    /// tags carry `version`, for a caller that knows the release but not its
+    /// branch (ASDLC-XAU9).
+    /// A version that is not `X.Y.Z` is refused with nothing read.
+    pub fn abandon_version(&self, version: &str, who: &str) -> Outcome {
+        let Some(v) = crate::method::release::shape::Version::parse(version) else {
+            return Outcome::of(
+                "release abandon",
+                Err(format!("`{version}` is not a version: give it as X.Y.Z")),
+            );
+        };
+        self.gesture("release abandon", |t, log| {
+            verbs::abandon_version(t, log, v, who)
+        })
+    }
+
     /// `release retract <tag>`, by `who`.
     pub fn retract(&self, tag: &str, who: &str) -> Outcome {
         self.gesture("release retract", |t, log| verbs::retract(t, log, tag, who))

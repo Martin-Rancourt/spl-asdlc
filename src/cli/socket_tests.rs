@@ -288,7 +288,10 @@ fn a_release_cycle_is_abandoned_through_the_socket() {
 
     let abandon = ran(|o, e| {
         release(
-            ReleaseCommand::Abandon { branch: None },
+            ReleaseCommand::Abandon {
+                branch: None,
+                version: None,
+            },
             &h.file,
             None,
             Some("acme"),

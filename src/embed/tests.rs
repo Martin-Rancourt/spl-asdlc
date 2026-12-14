@@ -87,3 +87,19 @@ fn a_gesture_returns_what_it_did_or_why_it_was_refused() {
     let json = serde_json::to_value(&done).unwrap();
     assert_eq!(json["done"], true);
 }
+
+/// `abandon_version` refuses a version that is not `X.Y.Z` with nothing
+/// read nor written (ASDLC-XAU9).
+#[test]
+fn abandoning_by_a_malformed_version_is_refused() {
+    let g = github();
+    let repo = RepoSlug::parse("example-org/acme").unwrap();
+    let read = read_config(&g, &repo, Some(&overlay())).unwrap();
+    let tracker = FakeTracker::default();
+    let p = Project::new(&read.config, &g, &tracker, None, &|_| None).unwrap();
+    let refused = p.abandon_version("1.2", "a person");
+    assert_eq!(refused.gesture, "release abandon");
+    assert!(!refused.done);
+    assert!(refused.message.contains("not a version"), "{refused:?}");
+    assert!(g.writes().is_empty());
+}
