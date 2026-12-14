@@ -2,42 +2,25 @@
 
 ## [2.2.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.1.0...v2.2.0) (2026-12-14)
 
+Highlights in this release:
+- Release owners can now force a release's publication past pending agent review steps when needed, with a full record of what was skipped and why.
+- `spl-asdlc release abandon --version X.Y.Z` now targets the cycle for that specific version, even when another release cycle is in flight alongside it.
+- Pull request checks now validate GitHub workflow files (via actionlint) before merge, catching invalid workflow references early instead of after they ship.
+- The bridge now detects and flags a published release whose publication never started or failed, and clears the flag automatically once a retry succeeds.
+- The bridge no longer leaves a pull request stuck silently behind an outdated review round when a fix lands at a new commit.
+- spl-asdlc is now published on crates.io, and a release publication can be resumed from `main`.
 
-### Features
+Also in this release: stability, performance and security improvements, and other maintenance.
 
-* **release:** abandon a cycle by its version while several are in flight (ASDLC-XAU9) ([#355](https://github.com/Martin-Rancourt/spl-asdlc/issues/355)) ([c75bb45](https://github.com/Martin-Rancourt/spl-asdlc/commit/c75bb45dbc3add2eec88d6327d3a289b5c1afbe4))
-* **release:** the release's owner forces the go past the agents' steps (ASDLC-BMWU) ([#348](https://github.com/Martin-Rancourt/spl-asdlc/issues/348)) ([4084160](https://github.com/Martin-Rancourt/spl-asdlc/commit/4084160ec873e72ff5285e5c9162107510365346))
+Points saillants de cette version :
+- Le responsable d'une release peut maintenant forcer sa publication en sautant les étapes de revue des agents en attente, avec une trace complète de ce qui a été sauté et pourquoi.
+- `spl-asdlc release abandon --version X.Y.Z` vise maintenant précisément le cycle de cette version, même quand un autre cycle de release est en cours en parallèle.
+- Les vérifications de pull request valident maintenant les fichiers de workflow GitHub (via actionlint) avant le merge, et bloquent les références de workflow invalides avant qu'elles ne soient livrées.
+- Le pont détecte maintenant une release publiée dont la publication n'a jamais démarré ou a échoué, et le signale automatiquement — puis retire le signal dès qu'une relance réussit.
+- Le pont ne laisse plus une pull request bloquée silencieusement derrière un ancien tour de revue quand un correctif arrive à une nouvelle tête.
+- spl-asdlc est maintenant publié sur crates.io, et une publication de release peut être reprise depuis `main`.
 
-
-### Bug Fixes
-
-* **bridge:** alert on stalled or failed publication (ASDLC-D533) ([#341](https://github.com/Martin-Rancourt/spl-asdlc/issues/341)) ([7f3a37b](https://github.com/Martin-Rancourt/spl-asdlc/commit/7f3a37b5f929679a5e10d048f19e8c073fd1b64d))
-* **deps:** clear the RustSec advisories of Cargo.lock and audit it on every PR (ASDLC-47B8) ([#346](https://github.com/Martin-Rancourt/spl-asdlc/issues/346)) ([a84abda](https://github.com/Martin-Rancourt/spl-asdlc/commit/a84abda5ec99fc6dcb9e6a611638763d1b407a8a))
-* **merge:** serve a held PR's consolidation at its new head, or say nobody can (ASDLC-7YSN) ([#349](https://github.com/Martin-Rancourt/spl-asdlc/issues/349)) ([54a83bb](https://github.com/Martin-Rancourt/spl-asdlc/commit/54a83bbf4f78fffa7e36a4688d246d9aecadb27a))
-* **release:** a patch carries only commits GitHub verified as the App's (ASDLC-CZBU) ([#350](https://github.com/Martin-Rancourt/spl-asdlc/issues/350)) ([d2fdb3f](https://github.com/Martin-Rancourt/spl-asdlc/commit/d2fdb3fec9cd96e74413d8a548b96eb8dae48d0f))
-* **release:** a tracker verdict counts only from a configured signer (ASDLC-SSWZ) ([#347](https://github.com/Martin-Rancourt/spl-asdlc/issues/347)) ([754c4c9](https://github.com/Martin-Rancourt/spl-asdlc/commit/754c4c926f4553d164055313029dd5e5370aff56))
-* **release:** a verdict counts only when written after every angle report it judged (ASDLC-JJZR) ([#353](https://github.com/Martin-Rancourt/spl-asdlc/issues/353)) ([ae83526](https://github.com/Martin-Rancourt/spl-asdlc/commit/ae83526e969b43f6cf53f8419cb97d75f3f21c6b))
-* **release:** restore publication workflow (ASDLC-DJVX) ([#338](https://github.com/Martin-Rancourt/spl-asdlc/issues/338)) ([9c4cb3c](https://github.com/Martin-Rancourt/spl-asdlc/commit/9c4cb3cfee9f323178195361162e8ac08f378572))
-* **release:** the bridge reads the release note for instance identifiers before the GO commits it (ASDLC-8D5N) ([#352](https://github.com/Martin-Rancourt/spl-asdlc/issues/352)) ([ec7f091](https://github.com/Martin-Rancourt/spl-asdlc/commit/ec7f0913d14e3b0d31e2737727c3ddaeb13f7072))
-* **runner:** count the pass period from the pass's start (ASDLC-5QMV) ([#342](https://github.com/Martin-Rancourt/spl-asdlc/issues/342)) ([1cbacab](https://github.com/Martin-Rancourt/spl-asdlc/commit/1cbacab73f0e07ca29708dcaf9caad24529dbea9))
-* **workflows:** install a release only when its attested source commit is on a guarded branch (ASDLC-GDGT) ([#354](https://github.com/Martin-Rancourt/spl-asdlc/issues/354)) ([24a73fe](https://github.com/Martin-Rancourt/spl-asdlc/commit/24a73fef11e609753338b477dfbbda25e7db8973))
-
-
-### Documentation
-
-* **angles:** design reviews cover authoring, overlays and cross-device handoffs (ASDLC-ENWW) ([#351](https://github.com/Martin-Rancourt/spl-asdlc/issues/351)) ([a9a10ce](https://github.com/Martin-Rancourt/spl-asdlc/commit/a9a10ce491976bd2d46a150ab5f04f2e5b76bd86))
-* **release:** explain crates.io resume policy (ASDLC-NGYU) ([#345](https://github.com/Martin-Rancourt/spl-asdlc/issues/345)) ([b4114e5](https://github.com/Martin-Rancourt/spl-asdlc/commit/b4114e5c2f6675bb720a195be732838157fd4738))
-
-
-### Chores
-
-* migrate self callers to SPL-ASDLC 2 (ASDLC-HWKY) ([#343](https://github.com/Martin-Rancourt/spl-asdlc/issues/343)) ([b55f040](https://github.com/Martin-Rancourt/spl-asdlc/commit/b55f0402ade9339d4581cd3d8a209d36c48d8aac))
-* **deps:** bump Swatinem/rust-cache from 2.9.2 to 2.9.3 ([#344](https://github.com/Martin-Rancourt/spl-asdlc/issues/344)) ([5982c5e](https://github.com/Martin-Rancourt/spl-asdlc/commit/5982c5e37fbc2e2071f98d0eda0c3e211b396ee6))
-
-
-### Continuous Integration
-
-* lint changed GitHub workflows (ASDLC-H2JP) ([#340](https://github.com/Martin-Rancourt/spl-asdlc/issues/340)) ([0bcd5ad](https://github.com/Martin-Rancourt/spl-asdlc/commit/0bcd5ad883f0e8119ba8eafdaa5438d2362c1360))
+Également dans cette version : améliorations de stabilité, de performance et de sécurité, et autre maintenance.
 
 ## [2.1.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.0.0...v2.1.0) (2026-12-13)
 
