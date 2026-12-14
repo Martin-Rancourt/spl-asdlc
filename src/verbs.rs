@@ -44,7 +44,7 @@ pub fn cycle(t: &Tick) -> Result<Cycle, String> {
 pub fn cycle_on(t: &Tick, branch: Option<&str>) -> Result<Cycle, String> {
     let shape = Shape::of(&t.config.product.name, release_cycle(t));
     let (newest, tags) = release::newest(t, &shape)?.ok_or("no release candidate tag")?;
-    let mut candidate = match branch {
+    let candidate = match branch {
         None => newest,
         Some(b) => {
             let mut cycles = release::patches_in_flight(t, &shape, &tags, &newest)?;
@@ -71,6 +71,44 @@ pub fn cycle_on(t: &Tick, branch: Option<&str>) -> Result<Cycle, String> {
             })?
         }
     };
+    cycle_of(t, shape, candidate)
+}
+
+/// The cycle in flight whose candidate tags carry `version`, among the
+/// newest cycle and the patches in flight beside it (ASDLC-XAU9): a release
+/// branch's name does not carry its version, so a caller that knows only the
+/// release it acts on names the cycle by version. No cycle of that version,
+/// or several, is refused.
+pub fn cycle_of_version(t: &Tick, version: Version) -> Result<Cycle, String> {
+    let shape = Shape::of(&t.config.product.name, release_cycle(t));
+    let (newest, tags) = release::newest(t, &shape)?.ok_or("no release candidate tag")?;
+    let mut cycles = release::patches_in_flight(t, &shape, &tags, &newest)?;
+    cycles.insert(0, newest);
+    let in_flight: Vec<String> = cycles.iter().map(|c| c.tag.clone()).collect();
+    let mut matching: Vec<Candidate> = cycles
+        .into_iter()
+        .filter(|c| c.version == version)
+        .collect();
+    match matching.len() {
+        0 => Err(format!(
+            "{version} holds no cycle in flight: {}",
+            in_flight.join(", ")
+        )),
+        1 => cycle_of(t, shape, matching.remove(0)),
+        _ => Err(format!(
+            "several cycles in flight carry {version} ({}): name one with `--branch`",
+            matching
+                .iter()
+                .map(|c| c.tag.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// The cycle of `candidate`: its release item, its first candidate and its
+/// release branch.
+fn cycle_of(t: &Tick, shape: Shape, mut candidate: Candidate) -> Result<Cycle, String> {
     let item = match release::find_release_item(t, &shape, candidate.version)? {
         Some(item) => item,
         // The tick opens no release item for an abandoned cycle (ASDLC-A576).
@@ -680,7 +718,7 @@ pub fn abandon_on(
             let patches = release::patches_in_flight(t, &shape, &tags, &newest)?;
             if !patches.is_empty() {
                 return Err(format!(
-                    "several cycles in flight ({}, {}): name one with `--branch`",
+                    "several cycles in flight ({}, {}): name one with `--branch` or `--version`",
                     newest.tag,
                     patches
                         .iter()
@@ -691,7 +729,24 @@ pub fn abandon_on(
             }
         }
     }
-    let cy = cycle_on(t, branch)?;
+    abandon_cycle(t, log, cycle_on(t, branch)?, who)
+}
+
+/// `release abandon --version <v>`: as [`abandon`], for the cycle whose
+/// candidate tags carry `version` (ASDLC-XAU9), and that cycle only. No cycle
+/// of that version in flight, or several, is refused before anything is
+/// written.
+pub fn abandon_version(
+    t: &Tick,
+    log: &mut ActionLog,
+    version: Version,
+    who: &str,
+) -> Result<String, String> {
+    abandon_cycle(t, log, cycle_of_version(t, version)?, who)
+}
+
+/// Abandon the cycle `cy`, read beforehand.
+fn abandon_cycle(t: &Tick, log: &mut ActionLog, cy: Cycle, who: &str) -> Result<String, String> {
     let patch = release::cycle_patches(t, &cy.shape, &cy.candidate)?.is_some();
     let mut report = Report::default();
     let default = t

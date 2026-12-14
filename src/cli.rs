@@ -230,8 +230,12 @@ enum ReleaseCommand {
     Abandon {
         /// The release branch of the cycle to abandon, required while
         /// several cycles are in flight (a patch beside an open cycle).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "version")]
         branch: Option<String>,
+        /// The version (`X.Y.Z`) of the cycle to abandon: the cycle whose
+        /// candidate tags carry it, among the cycles in flight.
+        #[arg(long)]
+        version: Option<String>,
     },
     /// Retract a release whose publication failed before anything was
     /// deployed: delete its GitHub release and its tag, say so on the release
@@ -946,9 +950,10 @@ fn release(
             blocking,
             reason,
         } => project.requalify(&ticket, blocking, &reason, &who()),
-        ReleaseCommand::Abandon { branch } => match branch {
-            Some(b) => project.abandon_on(&b, &who()),
-            None => project.abandon(&who()),
+        ReleaseCommand::Abandon { branch, version } => match (branch, version) {
+            (Some(b), _) => project.abandon_on(&b, &who()),
+            (None, Some(v)) => project.abandon_version(&v, &who()),
+            (None, None) => project.abandon(&who()),
         },
         ReleaseCommand::Retract { tag } => project.retract(&tag, &who()),
     };
