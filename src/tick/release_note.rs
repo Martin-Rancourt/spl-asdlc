@@ -5,6 +5,9 @@
 //! waits for it through the release item's own blockers (spec 05 §8).
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use serde_json::json;
 
@@ -116,8 +119,63 @@ pub fn note_paths(release: &Release, version: &str) -> Vec<String> {
     out
 }
 
+/// The longest text, in characters, a release note may carry in one
+/// language: a note for the person who uses the product, not a dump.
+pub const NOTE_MAX_CHARS: usize = 20_000;
+
+/// The forms of installation identifiers no committed release note carries
+/// (ASDLC-8D5N): the patterns of `scripts/check-no-instance-names.sh`
+/// (BR-ASDLC-001), one by one, each with what it finds. The GO commits the
+/// note on the release branch through no PR, so no `guards` check ever reads
+/// it: the bridge reads it instead, before it commits it.
+const INSTANCE_FORMS: [(&str, &str); 6] = [
+    (
+        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+        "an e-mail address",
+    ),
+    (r"/home/[a-z][a-z0-9_-]*", "a Linux home path"),
+    (r"/Users/[A-Za-z][A-Za-z0-9_-]*", "a macOS home path"),
+    (
+        r"(^|[^0-9])[0-9]{9,}([^0-9]|$)",
+        "a 9+-digit account or chat id",
+    ),
+    (
+        r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+        "a uuid",
+    ),
+    (r"\b[a-z0-9-]+\[bot\]", "a GitHub App bot login"),
+];
+
+static FORMS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    INSTANCE_FORMS
+        .iter()
+        .map(|(p, what)| (Regex::new(p).expect("an instance form"), *what))
+        .collect()
+});
+
+/// A long hexadecimal hash (a commit id, a checksum): its digit runs are no
+/// account id, as the script says.
+static HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new("[0-9a-fA-F]{32,}").unwrap());
+
+/// What instance identifier forms `text` carries, line by line as the
+/// script reads a file, each said once; empty when none.
+fn instance_forms(text: &str) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let line = HASH.replace_all(line, "");
+        for (re, what) in FORMS.iter() {
+            if re.is_match(&line) && !found.contains(what) {
+                found.push(*what);
+            }
+        }
+    }
+    found
+}
+
 /// The release note approved in its step (ASDLC-7RBK): the step's result,
-/// `{"en": …, "fr": …}`, each a non-empty text.
+/// `{"en": …, "fr": …}`, each a non-empty text of at most
+/// [`NOTE_MAX_CHARS`] characters that carries no installation identifier
+/// form (ASDLC-8D5N).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approved {
     pub en: String,
@@ -125,16 +183,30 @@ pub struct Approved {
 }
 
 impl Approved {
-    /// The note a step's result carries; `Err` says what it lacks.
+    /// The note a step's result carries; `Err` says what it lacks or what
+    /// it must not carry, never quoting the text itself.
     pub fn parse(value: &serde_json::Value) -> Result<Self, String> {
         let text = |key: &str| {
-            value
+            let t = value
                 .get(key)
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
-                .map(str::to_string)
-                .ok_or_else(|| format!("the release note has no `{key}` text"))
+                .ok_or_else(|| format!("the release note has no `{key}` text"))?;
+            let chars = t.chars().count();
+            if chars > NOTE_MAX_CHARS {
+                return Err(format!(
+                    "the release note's `{key}` text is {chars} characters long, more than the {NOTE_MAX_CHARS} a note may carry"
+                ));
+            }
+            let forms = instance_forms(t);
+            if !forms.is_empty() {
+                return Err(format!(
+                    "the release note's `{key}` text carries {}: a committed note names no installation (BR-ASDLC-001); write it again without",
+                    forms.join(", ")
+                ));
+            }
+            Ok(t.to_string())
         };
         Ok(Self {
             en: text("en")?,
@@ -439,6 +511,67 @@ mod tests {
         assert!(Approved::parse(&serde_json::json!({"en": "x"})).is_err());
         assert!(Approved::parse(&serde_json::json!({"en": " ", "fr": "y"})).is_err());
         assert!(Approved::parse(&serde_json::json!("x")).is_err());
+    }
+
+    /// The bridge's list of forms is the script's, pattern for pattern: one
+    /// rule, read in CI on the tree and by the bridge on the note (ASDLC-8D5N).
+    #[test]
+    fn the_note_is_read_for_the_very_forms_check_no_instance_names_refuses() {
+        let script = include_str!("../../scripts/check-no-instance-names.sh");
+        let listed: Vec<&str> = script
+            .lines()
+            .map(str::trim)
+            .filter_map(|l| l.strip_prefix('\''))
+            .filter_map(|l| l.split_once('\'').map(|(p, _)| p))
+            .filter(|p| !p.is_empty())
+            .collect();
+        let ours: Vec<&str> = INSTANCE_FORMS.iter().map(|(p, _)| *p).collect();
+        assert_eq!(ours, listed);
+    }
+
+    /// Each form is refused in either language and named, never quoted; a
+    /// long hash is no account id; a text over the bound is refused.
+    #[test]
+    fn a_note_carrying_an_instance_form_or_too_long_is_refused() {
+        let ok = "Vous pouvez livrer.";
+        let samples = [
+            (
+                format!("{}@{}", "someone", "example.org"),
+                "an e-mail address",
+            ),
+            (format!("{}/{}", "/home", "someone/x"), "a Linux home path"),
+            (format!("{}/{}", "/Users", "Someone/x"), "a macOS home path"),
+            (
+                format!("chat {}{}", "12345", "67890"),
+                "a 9+-digit account or chat id",
+            ),
+            (
+                format!("{}-0000-4000-8000-{}", "0123abcd", "abcdef012345"),
+                "a uuid",
+            ),
+            (
+                format!("{}[{}]", "some-app", "bot"),
+                "a GitHub App bot login",
+            ),
+        ];
+        for (sample, what) in &samples {
+            for key in ["en", "fr"] {
+                let mut v = serde_json::json!({"en": ok, "fr": ok});
+                v[key] = serde_json::json!(format!("Fixed for {sample} today."));
+                let e = Approved::parse(&v).unwrap_err();
+                assert!(e.contains(&format!("`{key}` text carries {what}")), "{e}");
+                assert!(!e.contains(sample.as_str()), "{e}");
+            }
+        }
+        let digits = format!("{}{}", "01234", "56789");
+        let hash = format!("{}abcdef", digits.repeat(4));
+        let v = serde_json::json!({"en": format!("Built from {hash}."), "fr": ok});
+        assert!(Approved::parse(&v).is_ok());
+        let long = "a".repeat(NOTE_MAX_CHARS + 1);
+        let e = Approved::parse(&serde_json::json!({"en": ok, "fr": long})).unwrap_err();
+        assert!(e.contains("`fr` text is"), "{e}");
+        let max = "é".repeat(NOTE_MAX_CHARS);
+        assert!(Approved::parse(&serde_json::json!({"en": max, "fr": ok})).is_ok());
     }
 
     /// The writer ticks the box when the PR goes ready, before its merge,
