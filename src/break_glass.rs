@@ -4,9 +4,11 @@
 //! production, cherry-picks the named commits, each already merged into the
 //! default branch, prepares the patch version and its notes
 //! (`release prepare`), commits the release and runs the project's tests.
-//! It stops before the tag: it pushes nothing, tags nothing, and prints the
-//! exact commands a person runs to give the go (business rule L7BG). It talks to
-//! no service but the git remote it fetches from.
+//! Without `--publish` it stops before the tag: it pushes nothing, tags
+//! nothing, and prints the exact commands of the go. With `--publish`, the
+//! person who runs it gives the go, and the command runs it itself
+//! (`publish`, ASDLC-9J6P): branch, candidate, gate, then only the release
+//! tag and the release (business rule L7BG).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -346,8 +348,22 @@ pub fn run(prep: &Preparation, o: &Options) -> Result<Ready, String> {
     }
 
     let tag = prepared.tag;
+    // The publication deploys only a candidate whose gate is green: the go
+    // tags one on the release commit before the release (ASDLC-9J6P).
+    let candidate = prep
+        .candidate_tag
+        .replace("{version}", &version.to_string())
+        .replace("{rc}", "1");
     let go = vec![
         format!("git push {remote} {branch}"),
+        format!(
+            "git tag -a {candidate} {head} -m 'Release candidate {candidate}' -m 'Release-Patch-From: {from}'"
+        ),
+        format!("git push {remote} {candidate}"),
+        format!(
+            "gh run list --repo {repository} --workflow {} --commit {head} --event push  # wait until it is green on {candidate}",
+            prep.gate_workflow
+        ),
         format!("git tag -a {tag} {head} -m 'Release {tag}' -m 'Release-Patch-From: {from}'"),
         format!("git push {remote} {tag}"),
         format!(
@@ -368,6 +384,9 @@ pub fn run(prep: &Preparation, o: &Options) -> Result<Ready, String> {
         go,
     })
 }
+
+pub(crate) mod publish;
+pub use publish::{Forge, Gate, GhForge, Published, Waits, publish};
 
 #[cfg(test)]
 mod tests;

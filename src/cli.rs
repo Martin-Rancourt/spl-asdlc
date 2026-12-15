@@ -190,6 +190,12 @@ enum ReleaseCommand {
         /// `--break-glass`: read the remote as last fetched.
         #[arg(long, requires = "break_glass")]
         no_fetch: bool,
+        /// `--break-glass`: give the go and run it, once the tests pass: the
+        /// release branch, a candidate, its gate waited for green, then the
+        /// release tag and the release (ASDLC-9J6P). Any refusal stops
+        /// before the release tag. Uses the identity `gh` is logged in as.
+        #[arg(long, requires = "break_glass")]
+        publish: bool,
     },
     /// Prepare the next release in a checkout of the release branch: compute
     /// its version from the commits since the last release, write it into the
@@ -831,6 +837,7 @@ fn release(
         default_branch,
         repository,
         no_fetch,
+        publish,
         ..
     } = command
     {
@@ -846,7 +853,7 @@ fn release(
             stamp: None,
             no_fetch,
         };
-        return break_glass(file, instance, product, &options, out, err);
+        return break_glass(file, instance, product, &options, publish, out, err);
     }
     let c = match connect(file, instance, reach) {
         Ok(c) => c,
@@ -1014,6 +1021,7 @@ fn break_glass(
     instance: Option<&std::path::Path>,
     product: Option<&str>,
     options: &crate::break_glass::Options,
+    publish: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> ExitCode {
@@ -1022,6 +1030,56 @@ fn break_glass(
         Err(code) => return code,
     };
     match crate::break_glass::run(&prep, options) {
+        Ok(r) if publish => {
+            let _ = writeln!(
+                out,
+                "Break-glass patch {} ready on {}, from {}; tests passed: {}. The go:",
+                r.tag,
+                r.branch,
+                r.from,
+                r.tests.join("; ")
+            );
+            let dir = if options.dir.as_os_str().is_empty() {
+                std::path::Path::new(".")
+            } else {
+                options.dir.as_path()
+            };
+            let repository = options
+                .repository
+                .clone()
+                .or_else(|| prep.repository.clone())
+                .unwrap_or_default();
+            match crate::break_glass::publish(
+                &prep,
+                dir,
+                &options.remote,
+                &repository,
+                &r,
+                &crate::break_glass::GhForge,
+                crate::break_glass::Waits::default(),
+            ) {
+                Ok(p) => {
+                    for w in &p.warnings {
+                        let _ = writeln!(out, "  note: {w}");
+                    }
+                    let _ = writeln!(
+                        out,
+                        "Published {} (candidate {}, gate green): {}",
+                        p.tag, p.candidate, p.release
+                    );
+                    let _ = writeln!(
+                        out,
+                        "The project's publication runs on the release and merges {} back; record the go on the ticket.",
+                        r.branch
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    let _ = writeln!(err, "release patch --break-glass --publish stopped: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         Ok(r) => {
             let _ = writeln!(
                 out,
@@ -1041,7 +1099,7 @@ fn break_glass(
             let _ = writeln!(out, "Notes: {}", r.notes.display());
             let _ = writeln!(
                 out,
-                "Nothing was pushed nor tagged. Read the commits above; once a person gives the go, run:"
+                "Nothing was pushed nor tagged. Read the commits above; once a person gives the go, run each command, one at a time, stopping at the first that fails (or run again with --publish, which does it):"
             );
             for c in &r.go {
                 let _ = writeln!(out, "  {c}");

@@ -190,10 +190,15 @@ fn v0_28_1_replayed_a_patch_branch_ready_tests_green_and_no_tag() {
     // The exact commands of the go: the branch, the tag on the release
     // commit (a patch, for the publication), the release.
     assert_eq!(ready.go[0], format!("git push origin {}", ready.branch));
-    assert!(ready.go[1].starts_with(&format!("git tag -a v0.28.1 {} ", ready.head)));
+    // The candidate first, whose green gate the publication requires.
+    assert!(ready.go[1].starts_with(&format!("git tag -a v0.28.1-rc.1 {} ", ready.head)));
     assert!(ready.go[1].contains("Release-Patch-From: v0.28.0"));
-    assert_eq!(ready.go[2], "git push origin v0.28.1");
-    assert!(ready.go[3].starts_with("gh release create v0.28.1 --repo example-org/acme"));
+    assert_eq!(ready.go[2], "git push origin v0.28.1-rc.1");
+    assert!(ready.go[3].contains("--workflow release-gate.yml"));
+    assert!(ready.go[4].starts_with(&format!("git tag -a v0.28.1 {} ", ready.head)));
+    assert!(ready.go[4].contains("Release-Patch-From: v0.28.0"));
+    assert_eq!(ready.go[5], "git push origin v0.28.1");
+    assert!(ready.go[6].starts_with("gh release create v0.28.1 --repo example-org/acme"));
 }
 
 #[test]
@@ -282,4 +287,274 @@ fn several_commits_go_in_the_order_the_default_branch_took_them() {
         .unwrap_or_else(|e| panic!("{e}"));
     let order: Vec<_> = ready.carried.iter().map(|(s, _)| s.clone()).collect();
     assert_eq!(order, [fix, later]);
+}
+
+/// GitHub as the go sees it: the rules it reads, the gate's states in turn,
+/// the releases it publishes.
+struct FakeForge {
+    blockers: Result<Vec<String>, String>,
+    gates: std::cell::RefCell<Vec<Gate>>,
+    releases: std::cell::RefCell<Vec<String>>,
+}
+
+impl FakeForge {
+    fn new(blockers: Result<Vec<String>, String>, gates: Vec<Gate>) -> FakeForge {
+        FakeForge {
+            blockers,
+            gates: std::cell::RefCell::new(gates),
+            releases: std::cell::RefCell::default(),
+        }
+    }
+}
+
+impl Forge for FakeForge {
+    fn branch_blockers(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
+        self.blockers.clone()
+    }
+    fn gate(&self, _: &str, workflow: &str, _: &str, tag: &str) -> Result<Gate, String> {
+        assert_eq!(workflow, "release-gate.yml");
+        assert_eq!(tag, "v0.28.1-rc.1");
+        let mut g = self.gates.borrow_mut();
+        Ok(if g.len() > 1 {
+            g.remove(0)
+        } else {
+            g[0].clone()
+        })
+    }
+    fn create_release(
+        &self,
+        repository: &str,
+        tag: &str,
+        title: &str,
+        notes: &Path,
+    ) -> Result<String, String> {
+        assert_eq!(repository, "example-org/acme");
+        assert_eq!(title, "acme 0.28.1");
+        assert!(notes.exists());
+        self.releases.borrow_mut().push(tag.to_string());
+        Ok(format!("https://example.invalid/releases/{tag}"))
+    }
+}
+
+fn quick() -> Waits {
+    Waits {
+        gate: std::time::Duration::from_secs(5),
+        poll: std::time::Duration::ZERO,
+        rerun_grace: std::time::Duration::ZERO,
+    }
+}
+
+fn prepared() -> (Repo, Ready) {
+    let (r, _feature, fix) = v0_28_0_then_a_feature_and_a_fix();
+    let ready =
+        run(&preparation(), &r.options(&[&fix], &["true"])).unwrap_or_else(|e| panic!("{e}"));
+    (r, ready)
+}
+
+fn go(r: &Repo, ready: &Ready, forge: &FakeForge) -> Result<Published, String> {
+    publish(
+        &preparation(),
+        &r.dir,
+        "origin",
+        "example-org/acme",
+        ready,
+        forge,
+        quick(),
+    )
+}
+
+/// Nothing of the release on the remote nor in the checkout: no release tag,
+/// no release.
+fn nothing_published(r: &Repo, forge: &FakeForge) {
+    assert!(!r.succeeds(&["rev-parse", "--verify", "--quiet", "refs/tags/v0.28.1"]));
+    let remote = r.git(&["ls-remote", "origin"]);
+    assert!(
+        !remote.contains("refs/tags/v0.28.1\n") && !remote.ends_with("refs/tags/v0.28.1"),
+        "{remote}"
+    );
+    assert!(forge.releases.borrow().is_empty());
+}
+
+#[test]
+fn the_go_publishes_branch_candidate_then_release_once_the_gate_is_green() {
+    let (r, ready) = prepared();
+    let forge = FakeForge::new(
+        Ok(vec![]),
+        vec![Gate::Pending, Gate::Pending, Gate::Success],
+    );
+    let p = go(&r, &ready, &forge).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(p.candidate, "v0.28.1-rc.1");
+    assert_eq!(p.tag, "v0.28.1");
+    assert!(p.warnings.is_empty());
+    assert_eq!(*forge.releases.borrow(), ["v0.28.1"]);
+    // The remote holds the branch, the candidate and the release tag, all on
+    // the release commit; both annotations name the release patched.
+    let remote = r.git(&["ls-remote", "origin"]);
+    assert!(
+        remote.contains(&format!("{}\trefs/heads/{}", ready.head, ready.branch)),
+        "{remote}"
+    );
+    for tag in ["v0.28.1-rc.1", "v0.28.1"] {
+        assert_eq!(
+            r.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
+            ready.head
+        );
+        assert!(
+            r.git(&["cat-file", "-p", tag])
+                .contains("Release-Patch-From: v0.28.0")
+        );
+        assert!(remote.contains(&format!("refs/tags/{tag}")), "{remote}");
+    }
+}
+
+#[test]
+fn a_ruleset_the_launcher_cannot_bypass_refuses_the_go_before_any_push() {
+    let (r, ready) = prepared();
+    let forge = FakeForge::new(
+        Ok(vec![
+            "ruleset \"release\" (#12): required_status_checks".into(),
+        ]),
+        vec![Gate::Success],
+    );
+    let e = go(&r, &ready, &forge).unwrap_err();
+    assert!(e.contains("required_status_checks"), "{e}");
+    assert!(e.contains("bypass list"), "{e}");
+    assert!(e.contains("nothing pushed"), "{e}");
+    assert!(!r.git(&["ls-remote", "origin"]).contains(&ready.branch));
+    nothing_published(&r, &forge);
+}
+
+#[test]
+fn a_release_branch_refused_by_the_remote_stops_before_any_tag() {
+    // ASDLC-JTFS: the rules were unreadable or unseen, and the remote
+    // refused the release branch ("2 of 2 required status checks are
+    // expected"). The go stops there: no candidate, no tag, no release.
+    let (r, ready) = prepared();
+    let hook = r.root.join("origin.git/hooks/pre-receive");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nwhile read old new ref; do case \"$ref\" in refs/heads/release/*) echo 'GH013: Repository rule violations found: 2 of 2 required status checks are expected.' >&2; exit 1;; esac; done\n",
+    )
+    .unwrap();
+    // Git for Windows runs a hook without an executable bit.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let forge = FakeForge::new(Err("403".into()), vec![Gate::Success]);
+    let e = go(&r, &ready, &forge).unwrap_err();
+    assert!(e.contains("was refused"), "{e}");
+    assert!(e.contains("required status checks are expected"), "{e}");
+    assert!(e.contains("nothing is published"), "{e}");
+    assert!(!r.succeeds(&["rev-parse", "--verify", "--quiet", "refs/tags/v0.28.1-rc.1"]));
+    assert!(!r.git(&["ls-remote", "origin"]).contains("v0.28.1"));
+    nothing_published(&r, &forge);
+}
+
+#[test]
+fn a_red_gate_stops_before_the_release_tag_and_says_how_to_finish() {
+    let (r, ready) = prepared();
+    let forge = FakeForge::new(
+        Ok(vec![]),
+        vec![Gate::Failed {
+            conclusion: "failure".into(),
+            url: "https://example.invalid/runs/1".into(),
+        }],
+    );
+    let e = go(&r, &ready, &forge).unwrap_err();
+    assert!(
+        e.contains("is failure (https://example.invalid/runs/1)"),
+        "{e}"
+    );
+    assert!(e.contains("v0.28.1-rc.1 pushed"), "{e}");
+    assert!(
+        e.contains(&format!("git tag -a v0.28.1 {}", ready.head)),
+        "{e}"
+    );
+    nothing_published(&r, &forge);
+}
+
+#[test]
+fn a_candidate_already_there_makes_the_next_one() {
+    let (r, ready) = prepared();
+    r.git(&["tag", "v0.28.1-rc.1", &ready.head]);
+    r.git(&["push", "-q", "origin", "v0.28.1-rc.1"]);
+    struct Rc2(FakeForge);
+    impl Forge for Rc2 {
+        fn branch_blockers(&self, a: &str, b: &str) -> Result<Vec<String>, String> {
+            self.0.branch_blockers(a, b)
+        }
+        fn gate(&self, _: &str, _: &str, _: &str, tag: &str) -> Result<Gate, String> {
+            assert_eq!(tag, "v0.28.1-rc.2");
+            Ok(Gate::Success)
+        }
+        fn create_release(&self, a: &str, b: &str, c: &str, d: &Path) -> Result<String, String> {
+            self.0.create_release(a, b, c, d)
+        }
+    }
+    let forge = Rc2(FakeForge::new(Ok(vec![]), vec![Gate::Success]));
+    let p = publish(
+        &preparation(),
+        &r.dir,
+        "origin",
+        "example-org/acme",
+        &ready,
+        &forge,
+        quick(),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(p.candidate, "v0.28.1-rc.2");
+}
+
+#[test]
+fn the_rules_that_refuse_a_release_branch_and_who_may_bypass_them() {
+    // `GET /repos/{r}/rules/branches/release/…` as spl-asdlc's ruleset
+    // answered on 2026-12-15.
+    let rules = serde_json::json!([
+        {"type": "deletion", "ruleset_id": 7},
+        {"type": "non_fast_forward", "ruleset_id": 7},
+        {"type": "required_status_checks", "ruleset_id": 12},
+        {"type": "creation", "ruleset_id": 12},
+        {"type": "required_linear_history", "ruleset_id": 7}
+    ]);
+    assert_eq!(
+        publish::blocking_rulesets(&rules),
+        [(
+            12,
+            vec!["required_status_checks".to_string(), "creation".to_string()]
+        )]
+    );
+    assert!(publish::can_bypass(
+        &serde_json::json!({"current_user_can_bypass": "always"})
+    ));
+    for no in ["never", "pull_requests_only"] {
+        assert!(!publish::can_bypass(
+            &serde_json::json!({"current_user_can_bypass": no})
+        ));
+    }
+    assert!(!publish::can_bypass(&serde_json::json!({})));
+}
+
+#[test]
+fn the_gate_is_the_newest_push_run_on_the_candidate() {
+    let runs = serde_json::json!({"workflow_runs": [
+        {"head_sha": "abc", "head_branch": "v1.0.1-rc.1", "event": "push", "status": "completed", "conclusion": "failure", "html_url": "u2"},
+        {"head_sha": "abc", "head_branch": "v1.0.1-rc.1", "event": "push", "status": "completed", "conclusion": "success", "html_url": "u1"}
+    ]});
+    assert_eq!(
+        publish::gate_of(&runs, "abc", "v1.0.1-rc.1"),
+        Gate::Failed {
+            conclusion: "failure".into(),
+            url: "u2".into()
+        }
+    );
+    assert_eq!(publish::gate_of(&runs, "abc", "v1.0.1-rc.2"), Gate::Pending);
+    let rerun = serde_json::json!({"workflow_runs": [
+        {"head_sha": "abc", "head_branch": "v1.0.1-rc.1", "event": "push", "status": "in_progress", "conclusion": null}
+    ]});
+    assert_eq!(
+        publish::gate_of(&rerun, "abc", "v1.0.1-rc.1"),
+        Gate::Pending
+    );
 }

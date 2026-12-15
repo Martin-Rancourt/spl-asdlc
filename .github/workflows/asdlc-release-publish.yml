@@ -119,7 +119,10 @@ on:
       go-publisher-login:
         description: >-
           The slug of the bridge's App. The release must have been published by this App
-          (its computed GO) or by a human account (a User); any other bot is no GO.
+          (its computed GO) or by a human account (a User); any other bot is no GO. Several
+          slugs, separated by commas, name the Apps the owner trusts with the go as well,
+          such as the App that runs a break-glass patch (`release patch --break-glass
+          --publish`, ASDLC-9J6P): the bridge's App first.
         type: string
         default: ''
       branch-prefix:
@@ -562,16 +565,27 @@ jobs:
             printf -- '- Refused: %s\n' "$1" >> "$summary"
             exit 1
           }
-          # The App's two logins, built from its slug: `<slug>[bot]` as the
-          # REST API spells the author, `app/<slug>` as gh spells it.
-          slug="$(tr '[:upper:]' '[:lower:]' <<< "$GO_PUBLISHER")"
-          slug="${slug#app/}"
-          slug="${slug%\[bot\]}"
-          if ! [[ "$slug" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+          # Each App's two logins, built from its slug: `<slug>[bot]` as the
+          # REST API spells the author, `app/<slug>` as gh spells it. Several
+          # slugs, comma-separated: the bridge's App first, then the Apps the
+          # owner trusts with a break-glass go (ASDLC-9J6P).
+          slugs=()
+          IFS=, read -r -a entries <<< "$GO_PUBLISHER"
+          for entry in "${entries[@]}"; do
+            slug="$(tr '[:upper:]' '[:lower:]' <<< "$entry")"
+            slug="${slug#"${slug%%[![:space:]]*}"}"
+            slug="${slug%"${slug##*[![:space:]]}"}"
+            slug="${slug#app/}"
+            slug="${slug%\[bot\]}"
+            if ! [[ "$slug" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+              refuse "go-publisher-login '$GO_PUBLISHER' is not an App slug, nor a comma-separated list of App slugs."
+            fi
+            slugs+=("$slug")
+          done
+          if [ "${#slugs[@]}" -eq 0 ]; then
             refuse "go-publisher-login '$GO_PUBLISHER' is not an App slug."
           fi
-          bot_login="${slug}[bot]"
-          app_login="app/${slug}"
+          slug="${slugs[0]}"
 
           # REQ-CI-079: the release is the GO. The bridge publishes it only on
           # its computed GO; a human with write access may tag the candidate
@@ -588,14 +602,25 @@ jobs:
             refuse "the release of $RELEASE_TAG is a draft: it is not published."
           fi
           author_lower="$(tr '[:upper:]' '[:lower:]' <<< "$author")"
-          if [ "$author_lower" = "$bot_login" ] || [ "$author_lower" = "$app_login" ]; then
-            kind=app
-            who="the bridge's App"
+          kind=""
+          for i in "${!slugs[@]}"; do
+            if [ "$author_lower" = "${slugs[$i]}[bot]" ] || [ "$author_lower" = "app/${slugs[$i]}" ]; then
+              kind=app
+              if [ "$i" -eq 0 ]; then
+                who="the bridge's App"
+              else
+                who="the App ${slugs[$i]}, trusted with the go"
+              fi
+              break
+            fi
+          done
+          if [ -n "$kind" ]; then
+            :
           elif [ -n "$author" ] && [ "$author_type" = "User" ]; then
             kind=human
             who="a human"
           else
-            refuse "the release of $RELEASE_TAG was published by '${author:-nobody readable}' (${author_type:-no account type}), neither the bridge's App ($slug) nor a human account: no GO."
+            refuse "the release of $RELEASE_TAG was published by '${author:-nobody readable}' (${author_type:-no account type}), neither the bridge's App nor an App trusted with the go (${slugs[*]}) nor a human account: no GO."
           fi
           {
             echo "go-published-by=$author"
