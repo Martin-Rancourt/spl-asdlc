@@ -843,6 +843,31 @@ fn the_go_is_the_release_published_by_the_app_in_either_login_form() {
     }
 }
 
+/// ASDLC-9J6P: the owner names, after the bridge's App, the Apps trusted
+/// with a break-glass go; any other bot is still no GO.
+#[test]
+fn an_app_trusted_with_the_go_publishes_it_too() {
+    let list = format!("{SLUG}, app/break-glass-app ,Other-Trusted[bot]");
+    let bot = |slug: &str| format!("{slug}[bot]");
+    for login in [bot("break-glass-app"), bot("other-trusted")] {
+        let (r, dir) = go(&list, Some(&published_as(&login, "Bot")));
+        assert_eq!(r.code, 0, "{login}: {}", r.log);
+        assert_eq!(r.output("go-published-by-kind").as_deref(), Some("app"));
+        assert!(read(&dir.0, "summary").contains("trusted with the go"));
+    }
+    let (r, dir) = go(&list, Some(&published_as(&bot(SLUG), "Bot")));
+    assert_eq!(r.code, 0, "{}", r.log);
+    assert!(read(&dir.0, "summary").contains("the bridge's App"));
+    let (r, _d) = go(&list, Some(&published_as(&bot("stranger"), "Bot")));
+    assert_eq!(r.code, 1, "{}", r.log);
+    assert!(r.log.contains("no GO"), "{}", r.log);
+    for bad in [",", "the-bridge,Not A Slug", "the-bridge,,x"] {
+        let (r, d) = go(bad, Some(&published_as("x", "User")));
+        assert_eq!(r.code, 1, "{bad}: {}", r.log);
+        assert!(calls(&d.0, "gh").is_empty(), "{bad}");
+    }
+}
+
 /// Spec 09 (BR-ASDLC-021): a person tags the candidate and publishes the
 /// release in GitHub instead of the bridge; the rulesets decide who may.
 #[test]

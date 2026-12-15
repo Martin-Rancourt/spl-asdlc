@@ -87,7 +87,21 @@ spl-asdlc release patch --break-glass --commit <merge commit sha> [--commit <sha
 
 It fetches the remote, then refuses the whole patch, before any branch is made, when a commit is not on the remote's default branch (never merged, or only local) or is already in production: nothing unpublished leaves by the side door (business rule L7BG). Otherwise it opens the release branch `<branch_prefix><stamp>-utc` from the release tag in production (`--from`, by default the highest release tag), cherry-picks the commits with `-x` in the order the default branch took them, prepares the patch version (`release prepare`: the version files, the CHANGELOG, the notes written in the git directory), commits `chore(release): v<X.Y.Z>`, and runs each `--test` in the checkout. A commit that does not apply removes the branch; red tests leave it for inspection; neither pushes anything.
 
-It **stops before the tag**: it pushes nothing and creates no tag, and prints what the patch carries, the tests that passed, and the exact commands of the go. A person reads them and, on their go, runs them: push the branch, tag the release commit (the annotation carries `Release-Patch-From:` so that the publication treats it as a patch), push the tag, publish the GitHub release with the notes file. A project whose own release workflow starts on the tag rather than on the published release runs it next, as its release documentation says. Record the gesture on the fix's ticket.
+It **stops before the tag**: it pushes nothing and creates no tag, and prints what the patch carries, the tests that passed, and the exact commands of the go. A person reads them and, on their go, runs them: push the branch, tag and push a candidate on the release commit and wait for its gate to be green (the publication deploys only such a candidate), then tag the release commit (the annotation carries `Release-Patch-From:` so that the publication treats it as a patch), push the tag, publish the GitHub release with the notes file. Run them one at a time, never chained with `;`: a refused push must stop the rest.
+
+**The go in one command, `--publish`.** Add `--publish` and the command gives the go itself, once the tests passed, with the identity `gh` is logged in as (`GH_TOKEN`), in this order:
+
+1. it reads the rules on the release branch (`GET /repos/OWNER/REPO/rules/branches/<branch>`, then each ruleset's `current_user_can_bypass`): a rule that would refuse the push (required status checks, creation…) and that this identity cannot bypass refuses the go before anything is pushed, and names the ruleset; rules it cannot read are left to the push;
+2. it pushes the release branch;
+3. it tags the first free candidate of the version (`release.candidate_tag`, `rc.1` usually) on the release commit, with `Release-Patch-From:`, and pushes it: the gate (`release.gate_workflow`) runs on it;
+4. it waits for the gate's newest push run on that candidate to be green (up to 90 minutes; a red run is watched five minutes more, for the gate's auto-rerun);
+5. only then it tags and pushes the release, and publishes the GitHub release.
+
+Any refusal stops before the release tag, and says what is already pushed and the commands that finish the go once the cause is fixed: nothing is ever half published. Set up once, so that no person is needed:
+- the identity that runs the patch (an agent's App, or the bridge's) is in the **bypass list** of every ruleset that covers the release branches and the release tags (Settings → Rules → Rulesets → Bypass list, "Always allow");
+- the publication accepts the release as a GO: published by the bridge's App, a human account, or an App the owner names after the bridge's in the publish caller's `go-publisher-login`, comma-separated (`<bridge app>,<break-glass app>`).
+
+Record the go on the fix's ticket.
 
 **What follows**: the publication runs on the published release as for "Tag and publish the release by hand", and merges the patch's branch back. **The bridge, once repaired**: the version is published, so it tags and publishes nothing more for it. The patch had no candidate nor release issue: read the fix's ticket after the next tick, and move it as "Move a ticket by hand" says when the bridge left it behind.
 

@@ -329,6 +329,12 @@ pub struct Preparation {
     /// `product.repository`, when the repository's file carries it.
     pub repository: Option<String>,
     pub release_tag: String,
+    /// `release.candidate_tag`: the candidate a published break-glass patch
+    /// tags first, so that the gate certifies it (ASDLC-9J6P).
+    pub candidate_tag: String,
+    /// `release.gate_workflow`: the gate a published break-glass patch waits
+    /// for on its candidate.
+    pub gate_workflow: String,
     /// `release.branch_prefix`: where a break-glass patch opens its branch.
     pub branch_prefix: String,
     pub version_files: Vec<VersionFile>,
@@ -590,6 +596,19 @@ impl Config {
             &release_tag,
             &[("{version}", 1), ("{rc}", 0)],
         );
+        let candidate_tag = release
+            .candidate_tag
+            .unwrap_or_else(|| format!("{name}-v{{version}}-rc.{{rc}}"));
+        v.template(
+            "release.candidate_tag",
+            &candidate_tag,
+            &[("{version}", 1), ("{rc}", 1)],
+        );
+        let gate_workflow = v.workflow(
+            "release.gate_workflow",
+            release.gate_workflow,
+            "release-gate.yml",
+        );
         let branch_prefix = release
             .branch_prefix
             .unwrap_or_else(|| DEFAULT_BRANCH_PREFIX.to_string());
@@ -601,6 +620,8 @@ impl Config {
                 product,
                 repository,
                 release_tag,
+                candidate_tag,
+                gate_workflow,
                 branch_prefix,
                 version_files,
                 changelog_sections,
