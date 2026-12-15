@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.1](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.2.0...v2.2.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **bridge:** keep passes running during pin updates ([#361](https://github.com/Martin-Rancourt/spl-asdlc/issues/361)) ([8ffb3ea](https://github.com/Martin-Rancourt/spl-asdlc/commit/8ffb3ea2f9c9d05c0cd4a5c587e0600d73ff6e51))
+
 ## [2.2.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.1.0...v2.2.0) (2026-12-14)
 
 Highlights in this release:
