@@ -701,21 +701,7 @@ fn tick(
             Some(p) => ActionLog::at(p),
             None => ActionLog::in_memory(),
         };
-        let mut report = crate::tick::Report::default();
-        if sync_pins {
-            crate::tick::pin_update::complete_updates(&t, &mut log, &mut report);
-        }
-        let aligned = !sync_pins || crate::tick::pin_update::reconcile(&t, &mut log, &mut report);
-        if aligned {
-            let normal = crate::tick::run(&t, &mut log);
-            report.actions += normal.actions;
-            report.failures.extend(normal.failures);
-            report.out_of_time |= normal.out_of_time;
-            report.waiting.extend(normal.waiting);
-            report.paused |= normal.paused;
-            report.notes.extend(normal.notes);
-            report.retracting.extend(normal.retracting);
-        }
+        let report = crate::tick::run_with_pin_sync(&t, &mut log, sync_pins);
         let mut step = Step::Done;
         // A waiting note is said by the report's own line below.
         for e in log
