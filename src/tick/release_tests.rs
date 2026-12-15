@@ -270,6 +270,10 @@ impl World {
     }
 
     fn tick(&self) -> Report {
+        self.tick_with_pin_sync(false)
+    }
+
+    fn tick_with_pin_sync(&self, sync_pins: bool) -> Report {
         let t = Tick {
             config: &self.config,
             repo: repo(),
@@ -284,7 +288,7 @@ impl World {
             low_quota: false,
         };
         let mut log = ActionLog::in_memory();
-        run(&t, &mut log)
+        run_with_pin_sync(&t, &mut log, sync_pins)
     }
 
     fn release_item(&self) -> crate::tracker::Item {
@@ -438,6 +442,30 @@ impl World {
             Ok(report.to_string()),
         );
         pr
+    }
+}
+
+#[test]
+fn a_pending_pin_update_does_not_starve_an_already_cut_release() {
+    let w = World::new();
+    w.github.pin_method(&repo(), "v2.0");
+    {
+        let mut state = w.github.state.borrow_mut();
+        let base = state.commits[&(repo(), "c1".into())].clone();
+        state.commits.insert((repo(), "main".into()), base);
+    }
+    let report = w.tick_with_pin_sync(true);
+    assert!(report.ok(), "{report:?}");
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("pin-update PR")),
+        "the pin update must be pending: {report:?}"
+    );
+    assert_eq!(w.release_item().title, "Release acme v1.2.0");
+    for angle in ["security", "product"] {
+        assert_eq!(w.sub_item(angle).state.status, Some(Status::Ready));
     }
 }
 
