@@ -297,7 +297,8 @@ fn open_pull_is_current(
     }
 }
 
-/// Reconcile the pin. `false` holds all later passes until the PR is merged.
+/// Reconcile the pin. `false` means an update is pending or a read failed;
+/// it must not hold the normal passes that serve the update PR itself.
 pub fn reconcile(t: &Tick, log: &mut ActionLog, report: &mut Report) -> bool {
     let lag = match lag(t) {
         Ok(None) => return true,

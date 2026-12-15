@@ -250,6 +250,25 @@ impl Tick<'_> {
     }
 }
 
+/// Reconcile pins without starving the passes that serve the update PR
+/// itself and already-cut releases. The cut verb keeps its own refusal.
+pub fn run_with_pin_sync(t: &Tick, log: &mut ActionLog, sync_pins: bool) -> Report {
+    let mut report = Report::default();
+    if sync_pins {
+        pin_update::complete_updates(t, log, &mut report);
+        pin_update::reconcile(t, log, &mut report);
+    }
+    let normal = run(t, log);
+    report.actions += normal.actions;
+    report.failures.extend(normal.failures);
+    report.out_of_time |= normal.out_of_time;
+    report.waiting.extend(normal.waiting);
+    report.paused |= normal.paused;
+    report.notes.extend(normal.notes);
+    report.retracting.extend(normal.retracting);
+    report
+}
+
 /// One tick over the repository of `t.config`: the release pass (with its
 /// closure), the PR pass, the sweep, the post-deploy validation (spec 07,
 /// "What a tick does"). Every green PR is merged before a failing one is
