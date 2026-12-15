@@ -436,8 +436,12 @@ fn a_release_branch_refused_by_the_remote_stops_before_any_tag() {
         "#!/bin/sh\nwhile read old new ref; do case \"$ref\" in refs/heads/release/*) echo 'GH013: Repository rule violations found: 2 of 2 required status checks are expected.' >&2; exit 1;; esac; done\n",
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Git for Windows runs a hook without an executable bit.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let forge = FakeForge::new(Err("403".into()), vec![Gate::Success]);
     let e = go(&r, &ready, &forge).unwrap_err();
     assert!(e.contains("was refused"), "{e}");
