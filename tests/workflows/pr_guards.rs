@@ -49,6 +49,10 @@ fn actionlint_is_checksum_pinned_and_proves_missing_needs_are_refused() {
     }
     assert!(body.contains("needs: [minor-tag]"), "{body}");
     assert!(
+        body.contains("\"${ignores[@]}\" - >/dev/null 2>&1"),
+        "the missing-needs proof runs with the repository ignores: {body}"
+    );
+    assert!(
         body.contains("the missing-needs regression was not refused"),
         "{body}"
     );
