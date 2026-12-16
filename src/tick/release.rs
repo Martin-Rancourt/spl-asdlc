@@ -323,6 +323,7 @@ fn cycle_pass(
             Ok(children) => end_consolidations(t, log, report, &children, None),
             Err(e) => t.unreadable(report, &item.key, format!("children: {e}")),
         }
+        super::release_steps::end_at_publication(t, log, report, &item);
         closure::close(t, log, report, shape, &candidate, &item, &published, None);
         return false;
     }

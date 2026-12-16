@@ -383,6 +383,38 @@ pub fn open(
     Some(steps)
 }
 
+/// The release published ends every step of the cycle still open, of
+/// every candidate: an angle step a forced GO skipped, or one of a
+/// candidate the GO did not judge, is otherwise never closed and goes on
+/// being served (as each step's text says, it goes Done when the release
+/// is published). Steps that cannot be read are reported and retried.
+pub fn end_at_publication(t: &Tick, log: &mut ActionLog, report: &mut Report, item: &Item) {
+    if !held(t) {
+        return;
+    }
+    let steps = match t.tracker.release_steps(&item.key) {
+        Ok(s) => s,
+        Err(e) => {
+            t.unreadable(report, &item.key, format!("release steps: {e}"));
+            return;
+        }
+    };
+    for step in steps.iter().filter(|s| !s.item.state.is_resolved()) {
+        t.act(
+            log,
+            report,
+            &step.item.key,
+            "status Done (release published)",
+            json!({"candidate": step.spec.candidate}),
+            || {
+                t.tracker
+                    .set_status(&step.item.key, Status::Done, None)
+                    .map_err(|e| e.to_string())
+            },
+        );
+    }
+}
+
 /// What the candidate's steps say, for the GO.
 #[derive(Debug, Default)]
 pub struct Read {
