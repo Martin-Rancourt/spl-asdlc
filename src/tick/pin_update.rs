@@ -50,6 +50,10 @@ pub struct Lag {
     /// under a 2.x bridge): the repository is not migrated, and no pin
     /// update PR moves it there by itself (ASDLC-7RBK).
     pub older_major: bool,
+    /// The composite-action callers (`<repo>/actions/<name>@<rev>`) not on
+    /// the bridge's line, each `<name>@<rev>` (ASDLC-CRQJ): the workflows may
+    /// be current while one of them is still behind.
+    pub actions: Vec<String>,
 }
 
 /// The major of a ref the callers name (`v2`, `v2.0`, `v2.0.1`); `None` for
@@ -70,6 +74,14 @@ impl Lag {
             .pull
             .map(|n| format!("; pin-update PR #{n} is open"))
             .unwrap_or_default();
+        if self.pin.rev == self.line {
+            return format!(
+                "release cut refused: the action callers {} are not on this bridge's {}; merge the pin update first{}",
+                self.actions.join(", "),
+                self.line,
+                pending
+            );
+        }
         format!(
             "release cut refused: the workflow callers pin {}, but this bridge runs {}; merge the pin update first{}",
             self.pin.rev, self.line, pending
@@ -140,8 +152,10 @@ pub fn lag(t: &Tick) -> Result<Option<Lag>, String> {
             line,
             pull: None,
             older_major: true,
+            actions: Vec::new(),
         }));
     }
+    let actions = actions_off(&files, &pin.repo, &line);
     // Only a caller on a moving minor line (`vX.Y`) gets a pin PR, to the
     // bridge's exact release: Dependabot keeps a ref's precision, so it
     // never turns a moving ref into an exact one. An exact pin is
@@ -154,7 +168,10 @@ pub fn lag(t: &Tick) -> Result<Option<Lag>, String> {
             (Some(_), Some(_), None)
         )
     });
-    if pin.rev == line || !minor {
+    // A workflow pin on the bridge's line with an action caller left behind
+    // still lags: the pin PR moves that caller too (ASDLC-CRQJ).
+    let current = pin.rev == line;
+    if (current && actions.is_empty()) || (!current && !minor) {
         return Ok(None);
     }
     let pull = open_pin_pull(t)?.map(|p| p.number);
@@ -163,6 +180,7 @@ pub fn lag(t: &Tick) -> Result<Option<Lag>, String> {
         line,
         pull,
         older_major: false,
+        actions,
     }))
 }
 
@@ -250,6 +268,40 @@ pub fn cut_refusal(t: &Tick) -> Result<Option<String>, String> {
     )))
 }
 
+/// The composite actions of the method a workflow names,
+/// `<repo>/actions/<name>@<rev>`: the name (group 1) and the rev (group 2).
+fn action_caller(repo: &RepoSlug) -> regex::Regex {
+    regex::Regex::new(&format!(
+        r#"({}/actions/[^\s@"']+)@([^\s"'#]+)"#,
+        regex::escape(&repo.to_string())
+    ))
+    .expect("escaped repo is a regex")
+}
+
+/// `text` with every composite action of the method at `rev`, whatever ref
+/// it named: an action caller follows the workflows' pin (ASDLC-CRQJ).
+fn actions_at(text: &str, repo: &RepoSlug, rev: &str) -> String {
+    action_caller(repo)
+        .replace_all(text, format!("${{1}}@{rev}"))
+        .into_owned()
+}
+
+/// The action callers of `files` not at `rev`, each `<path>@<ref>` once.
+fn actions_off(files: &[(String, String)], repo: &RepoSlug, rev: &str) -> Vec<String> {
+    let caller = action_caller(repo);
+    let prefix = format!("{repo}/");
+    let mut off = BTreeSet::new();
+    for (_, text) in files {
+        for found in caller.captures_iter(text) {
+            if &found[2] != rev {
+                let name = found[1].strip_prefix(&prefix).unwrap_or(&found[1]);
+                off.insert(format!("{name}@{}", &found[2]));
+            }
+        }
+    }
+    off.into_iter().collect()
+}
+
 fn edited(text: &str, pin: &Pin, line: &str) -> String {
     let caller = regex::Regex::new(&format!(
         r"({}/\.github/workflows/asdlc-[^\s@]+\.ya?ml)@{}",
@@ -257,10 +309,11 @@ fn edited(text: &str, pin: &Pin, line: &str) -> String {
         regex::escape(&pin.rev)
     ))
     .expect("escaped pin is a regex");
-    caller.replace_all(text, format!("${{1}}@{line}")).replace(
+    let workflows = caller.replace_all(text, format!("${{1}}@{line}")).replace(
         &format!("spl-asdlc-version: {}", pin.rev),
         &format!("spl-asdlc-version: {line}"),
-    )
+    );
+    actions_at(&workflows, &pin.repo, line)
 }
 
 fn open_pull_is_current(
@@ -586,13 +639,20 @@ fn complete_update(
     base: Option<&Pin>,
     files: Vec<(String, String)>,
 ) -> bool {
-    // A SHA pin names no version an input accepts: its input stays.
-    if let Some(old) = base.filter(|_| pin.rev.starts_with('v')) {
+    // Dependabot may leave a composite action of the method on the old ref:
+    // it follows the workflows' new pin (ASDLC-CRQJ). A SHA pin names no
+    // version an input accepts: its input stays.
+    let old = base.filter(|_| pin.rev.starts_with('v'));
+    {
         for (path, text) in files {
-            let next = text.replace(
-                &format!("spl-asdlc-version: {}", old.rev),
-                &format!("spl-asdlc-version: {}", pin.rev),
-            );
+            let input = match old {
+                Some(old) => text.replace(
+                    &format!("spl-asdlc-version: {}", old.rev),
+                    &format!("spl-asdlc-version: {}", pin.rev),
+                ),
+                None => text.clone(),
+            };
+            let next = actions_at(&input, &pin.repo, &pin.rev);
             if next != text
                 && t.act(
                     log,
@@ -608,7 +668,7 @@ fn complete_update(
                                 &path,
                                 &next,
                                 &format!(
-                                    "chore: name SPL-ASDLC {} in the workflow inputs",
+                                    "chore: name SPL-ASDLC {} in the workflow inputs and actions",
                                     pin.rev
                                 ),
                             )
@@ -741,10 +801,85 @@ mod tests {
             line: "v1.20".into(),
             pull: Some(42),
             older_major: false,
+            actions: Vec::new(),
         };
         assert_eq!(
             lag.refusal(),
             "release cut refused: the workflow callers pin v1.19, but this bridge runs v1.20; merge the pin update first; pin-update PR #42 is open"
+        );
+    }
+
+    /// A pin PR moves the method's composite actions with its workflows,
+    /// one left on an older ref included (ASDLC-CRQJ).
+    #[test]
+    fn a_pin_update_moves_the_action_callers_with_the_workflows() {
+        let old = pin("v1.20");
+        let workflow = "jobs:\n  guards:\n    uses: example-org/spl-asdlc/.github/workflows/asdlc-pr-guards.yml@v1.20\n  required:\n    steps:\n      - uses: example-org/spl-asdlc/actions/required-check@v1.20\n      - uses: example-org/spl-asdlc/actions/other-check@v1.19\n      - uses: example-org/tools/actions/required-check@v1.20\n";
+        let changed = edited(workflow, &old, "v1.21");
+        assert!(changed.contains("asdlc-pr-guards.yml@v1.21"), "{changed}");
+        assert!(
+            changed.contains("spl-asdlc/actions/required-check@v1.21"),
+            "{changed}"
+        );
+        assert!(
+            changed.contains("spl-asdlc/actions/other-check@v1.21"),
+            "{changed}"
+        );
+        assert!(
+            changed.contains("example-org/tools/actions/required-check@v1.20"),
+            "{changed}"
+        );
+        assert!(
+            !changed.contains("spl-asdlc/actions/required-check@v1.20"),
+            "{changed}"
+        );
+    }
+
+    /// Workflows on the bridge's line with an action caller behind still lag:
+    /// the repository is not up to date, and the refusal names the caller.
+    #[test]
+    fn an_action_caller_behind_current_workflows_still_lags() {
+        LINE.with(|l| *l.borrow_mut() = Some("v1.21".into()));
+        let repo = RepoSlug::parse("example-org/acme").unwrap();
+        let github = FakeGitHub::new();
+        github.pin_caller(&repo, "example-org/spl-asdlc", "v1.21");
+        {
+            let mut state = github.state.borrow_mut();
+            state.default_branch.insert(repo.clone(), "main".into());
+            state.open_pulls.insert(repo.clone(), Ok(Vec::new()));
+        }
+        let config = crate::config::spec_example::config();
+        let tracker = FakeTracker::new("ABC");
+        let signal = Recorder::default();
+        let tick = Tick {
+            config: &config,
+            repo: repo.clone(),
+            github: &github,
+            tracker: &tracker,
+            signal: &signal,
+            github_login: "example-app".into(),
+            now: Timestamp::parse("2026-12-01T12:00:00Z").unwrap(),
+            deadline: None,
+            dry_run: false,
+            method_texts: Default::default(),
+            low_quota: false,
+        };
+        assert!(lag(&tick).unwrap().is_none());
+
+        github.state.borrow_mut().everywhere.insert(
+            (repo.clone(), ".github/workflows/pr.yml".to_string()),
+            "on: pull_request\njobs:\n  required:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: example-org/spl-asdlc/actions/required-check@v1.20\n".into(),
+        );
+        let lag = lag(&tick).unwrap().expect("an action behind lags");
+        LINE.with(|l| *l.borrow_mut() = None);
+        assert!(!lag.older_major);
+        assert_eq!(
+            lag.actions,
+            vec!["actions/required-check@v1.20".to_string()]
+        );
+        assert_eq!(
+            lag.refusal(),
+            "release cut refused: the action callers actions/required-check@v1.20 are not on this bridge's v1.21; merge the pin update first"
         );
     }
 
@@ -762,6 +897,7 @@ mod tests {
             line: "v2.0".into(),
             pull: None,
             older_major: true,
+            actions: Vec::new(),
         };
         let why = lag.refusal();
         assert!(
@@ -781,6 +917,7 @@ mod tests {
             line: "v1.20".into(),
             pull: Some(7),
             older_major: false,
+            actions: Vec::new(),
         };
         assert_eq!(lag.refusal().matches("PR #7").count(), 1);
     }
@@ -1014,7 +1151,7 @@ mod tests {
         let path = ".github/workflows/release-cut.yml";
         let caller = |rev: &str| {
             format!(
-                "on: workflow_dispatch\njobs:\n  cut:\n    uses: example-org/spl-asdlc/.github/workflows/asdlc-release-cut.yml@{rev}\n    with:\n      spl-asdlc-version: v1.21.0\n"
+                "on: workflow_dispatch\njobs:\n  cut:\n    uses: example-org/spl-asdlc/.github/workflows/asdlc-release-cut.yml@{rev}\n    with:\n      spl-asdlc-version: v1.21.0\n  required:\n    steps:\n      - uses: example-org/spl-asdlc/actions/required-check@v1.21.0\n"
             )
         };
         let github = FakeGitHub::new();
@@ -1078,6 +1215,11 @@ mod tests {
                 .unwrap()
         };
         assert!(file(path).contains("spl-asdlc-version: v1.22.0"));
+        assert!(
+            file(path).contains("spl-asdlc/actions/required-check@v1.22.0"),
+            "{}",
+            file(path)
+        );
         assert_eq!(file(".spl-asdlc/process.md"), "new page");
         drop(state);
 
