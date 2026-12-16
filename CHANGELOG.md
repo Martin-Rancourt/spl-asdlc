@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.3.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.2.0...v2.3.0) (2026-12-16)
+
+## v2.3.0-rc.1
+
+- Stalled release items no longer wait in silence: when the release process can't move something forward on its own, it now hands it to a named owner right away.
+- Dependency update PRs merge themselves automatically once they're green; the ones that need a closer look go straight to the right person instead of sitting unassigned.
+- Pull requests that touch a workflow with a self-hosted runner or an empty dispatch choice are no longer rejected by mistake.
+- The release coordinator is no longer asked to consolidate a candidate before all of its reviews are actually in.
+- Review steps for a release close automatically once it ships, so nobody is asked to work on a release that's already out.
+- The automated pin-update PR now keeps every workflow reference in sync, including composite actions, so repos don't get stuck half-updated.
+- A few internal reliability fixes: a safer break-glass publish path and a flaky CI test fixed.
+
+## v2.3.0-rc.1
+
+- Les éléments de release bloqués n'attendent plus en silence : quand le processus ne peut plus les faire avancer seul, il les confie aussitôt à une personne désignée.
+- Les PR de mise à jour de dépendances se fusionnent automatiquement dès qu'elles sont vertes ; celles qui demandent un regard de plus près sont assignées directement à la bonne personne au lieu de rester sans propriétaire.
+- Les pull requests qui touchent un workflow avec un runner self-hosted ou un choix de déclenchement vide ne sont plus refusées par erreur.
+- Le coordinateur de release n'est plus sollicité pour consolider une candidate avant que toutes ses revues soient vraiment rendues.
+- Les étapes de revue d'une release se ferment automatiquement une fois qu'elle est publiée : plus personne n'est sollicité pour une release déjà sortie.
+- La PR automatique de mise à jour des pins garde maintenant toutes les références de workflow synchronisées, actions composites incluses, pour éviter des dépôts à moitié mis à jour.
+- Quelques correctifs de fiabilité interne : un chemin de publication de secours plus sûr et un test instable corrigé.
+
 ## [2.2.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.1.0...v2.2.0) (2026-12-14)
 
 Highlights in this release:
