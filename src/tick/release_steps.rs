@@ -527,6 +527,76 @@ pub fn read(
     out
 }
 
+/// Holds the candidate's consolidation step until every offered angle has a
+/// valid report (BR-ASDLC-020, ASDLC-NJJX): each angle step whose report is
+/// missing or invalid blocks the consolidation step, so the tracker serves
+/// it to nobody; the block is removed at the pass that finds that angle's
+/// valid report. An angle step stays open after its report (it goes Done
+/// with the candidate), so the block cannot be freed by the step's status.
+/// Nothing is held once the consolidation step is resolved.
+pub fn hold_consolidation(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    c: &Candidate,
+    steps: &[ReleaseStep],
+    states: &[(String, AngleState)],
+) {
+    let Some(cons) = find(steps, &StepSpec::consolidation(&c.tag)) else {
+        return;
+    };
+    if cons.item.state.is_resolved() {
+        return;
+    }
+    let relations = match t.tracker.relations(&cons.item.key) {
+        Ok(r) => r,
+        Err(e) => {
+            t.unreadable(report, &cons.item.key, format!("relations: {e}"));
+            return;
+        }
+    };
+    for (angle, state) in states {
+        let Some(step) = find(steps, &StepSpec::angle(angle, &c.tag)) else {
+            continue;
+        };
+        let block = relations
+            .blocked_by
+            .iter()
+            .find(|r| r.other.eq_ignore_ascii_case(&step.item.key));
+        match (state, block) {
+            (AngleState::Merged, Some(r)) => {
+                t.act(
+                    log,
+                    report,
+                    &cons.item.key,
+                    &format!("remove the block of {} (its report is in)", step.item.key),
+                    json!({"angle": angle, "step": step.item.key}),
+                    || t.tracker.unrelate(&r.id).map_err(|e| e.to_string()),
+                );
+            }
+            (AngleState::Offered | AngleState::FailedReview, None) => {
+                t.act(
+                    log,
+                    report,
+                    &step.item.key,
+                    &format!("relate Blocks {} (no valid report yet)", cons.item.key),
+                    json!({"angle": angle, "consolidation": cons.item.key}),
+                    || {
+                        t.tracker
+                            .relate(
+                                &step.item.key,
+                                &cons.item.key,
+                                crate::tracker::RelationKind::Blocks,
+                            )
+                            .map_err(|e| e.to_string())
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The review step's result (`{"approved": true|false, "reason": …}`), read
 /// strictly: `Err` says why it is not one.
 pub fn review_call(value: &serde_json::Value) -> Result<bool, String> {
