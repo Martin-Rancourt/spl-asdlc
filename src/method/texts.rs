@@ -1332,7 +1332,7 @@ pub fn escalation_comment(
     };
     format!(
         "### Release-candidate passes exhausted — `{candidate}`\n\nCandidate {rc} of {max} allowed, and {cause}.\n\n{}\n\n\
-         To decide: requalify a finding (`spl-asdlc release requalify`), allow one more candidate, or abandon the cycle \
+         To decide: requalify a finding (`spl-asdlc release requalify`), allow one more candidate (comment `spl-asdlc:allow-candidate candidate={candidate}` on this item), or abandon the cycle \
          (`spl-asdlc release abandon`). Remove the hold label once decided.\n\n{}",
         blockers
             .iter()

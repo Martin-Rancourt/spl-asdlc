@@ -45,6 +45,46 @@ pub fn marker(branch: &str, head: &str) -> String {
     texts::marker("auto-candidate", &[("branch", branch), ("head", head)])
 }
 
+/// A signed, candidate-scoped request for exactly one additional candidate.
+/// Author ids come from the tracker; comment text never supplies identity.
+pub(super) fn extra_candidate(t: &Tick, item: &Item, c: &Candidate) -> Result<bool, String> {
+    let marker = texts::marker("allow-candidate", &[("candidate", &c.tag)]);
+    let comments = t.tracker.comments(&item.key).map_err(|e| e.to_string())?;
+    let requests: Vec<_> = comments
+        .iter()
+        .filter(|comment| {
+            !comment.by_bridge && super::tracker_verdict::opens_with(&comment.body, &marker)
+        })
+        .collect();
+    if requests.is_empty() {
+        return Ok(false);
+    }
+    let owner = t
+        .tracker
+        .user(&t.config.owner.tracker_user)
+        .map_err(|e| e.to_string())?;
+    let signed_by = |id: &str| {
+        requests.iter().any(|comment| {
+            comment
+                .author
+                .as_ref()
+                .is_some_and(|author| author.id == id)
+        })
+    };
+    if signed_by(&owner.id) {
+        return Ok(true);
+    }
+    Ok(cfg_coordinator(t)?.is_some_and(|coordinator| signed_by(&coordinator.id)))
+}
+
+fn cfg_coordinator(t: &Tick) -> Result<Option<crate::tracker::User>, String> {
+    release::section(t)
+        .coordinator_assignee
+        .as_ref()
+        .map(|name| t.tracker.user(name).map_err(|e| e.to_string()))
+        .transpose()
+}
+
 /// Cut the next candidate when the policy lets the bridge and the facts
 /// call for it. `merged_pulls` are the PRs merged into `branch`, as the
 /// release pass read them. Reads fail closed: nothing is dispatched, the
@@ -62,7 +102,21 @@ pub fn cut(
     merged_pulls: &[PullRequest],
 ) {
     let cfg = release::section(t);
-    if !cfg.auto_candidate || decision.go || c.pass() >= u64::from(cfg.max_rc_passes) {
+    let extra = if c.pass() >= u64::from(cfg.max_rc_passes) {
+        match extra_candidate(t, item, c) {
+            Ok(extra) => extra,
+            Err(e) => {
+                t.unreadable(report, &item.key, e);
+                return;
+            }
+        }
+    } else {
+        false
+    };
+    if (!cfg.auto_candidate && !extra)
+        || decision.go
+        || (c.pass() >= u64::from(cfg.max_rc_passes) && !extra)
+    {
         return;
     }
     let moved = match t.github.compare(&t.repo, &c.sha, branch) {
@@ -117,6 +171,17 @@ pub fn cut(
     if !pending.is_empty() || !t.in_time() {
         return;
     }
+    let extra_marker = texts::marker("candidate-allowed", &[("after", &c.tag)]);
+    if extra {
+        match tracker_said(t, &item.key, &extra_marker) {
+            Ok(false) => {}
+            Ok(true) => return,
+            Err(e) => {
+                t.unreadable(report, &item.key, e);
+                return;
+            }
+        }
+    }
     let workflow = &cfg.cut_workflow;
     let dispatched = t.act(
         log,
@@ -138,7 +203,11 @@ pub fn cut(
     if dispatched.is_none() {
         return;
     }
-    let body = for_tracker(t, &comment(branch, &head, &c.tag, workflow, &marker));
+    let mut body = comment(branch, &head, &c.tag, workflow, &marker);
+    if extra {
+        body.push_str(&format!("\n\n{extra_marker}"));
+    }
+    let body = for_tracker(t, &body);
     t.act(
         log,
         report,
@@ -292,7 +361,7 @@ fn branch_head(t: &Tick, branch: &str) -> Result<String, String> {
 fn comment(branch: &str, head: &str, after: &str, workflow: &str, marker: &str) -> String {
     format!(
         "### Next candidate cut\n\n`{branch}` moved past `{after}` (now at `{head}`) and every fix of the release is merged: \
-         the bridge dispatched `{workflow}` (`candidate`) on `{branch}` (`release.auto_candidate`), once for this head. \
+         the bridge dispatched `{workflow}` (`candidate`) on `{branch}`, once for this head. \
          The next candidate is taken over at the next tick once its tag is there.\n\n{marker}"
     )
 }
