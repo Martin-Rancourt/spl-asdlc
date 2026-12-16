@@ -58,6 +58,53 @@ fn actionlint_is_checksum_pinned_and_proves_missing_needs_are_refused() {
     );
 }
 
+/// actionlint's `-ignore` matches the message alone: a pattern that also
+/// names the `[kind]` suffix never matches, and refuses every caller with a
+/// self-hosted label or an empty dispatch choice (ASDLC-3N4G). Both method
+/// checks (the legacy guards and the shared checks) prove their patterns on
+/// such a workflow before linting the repository.
+#[test]
+fn actionlint_ignores_match_the_message_and_are_proved() {
+    for file in [
+        ".github/workflows/asdlc-pr-guards.yml",
+        ".github/workflows/asdlc-pr-checks.yml",
+    ] {
+        let job = if file.ends_with("pr-guards.yml") {
+            "guards"
+        } else {
+            "checks"
+        };
+        let body = run_body(&step(
+            &workflow(file),
+            job,
+            "Refuse invalid GitHub Actions workflows",
+        ));
+        for kind in ["runner-label", "syntax-check"] {
+            assert!(
+                !body.contains(kind),
+                "{file}: an -ignore pattern names the kind {kind}: {body}"
+            );
+        }
+        assert!(
+            body.contains("-ignore 'string should not be empty'"),
+            "{file}: {body}"
+        );
+        assert!(
+            body.contains("options: ['', routine]")
+                && body.contains("runs-on: [self-hosted, custom-label]"),
+            "{file}: the step proves its patterns on an accepted workflow: {body}"
+        );
+        assert!(
+            body.contains("the ignored self-hosted label or empty choice was refused"),
+            "{file}: {body}"
+        );
+        assert!(
+            body.contains("\"${ignores[@]}\" \\\n  \"${workflows[@]}\""),
+            "{file}: the repository is linted with the proved patterns: {body}"
+        );
+    }
+}
+
 #[test]
 fn only_a_prose_only_change_skips_the_tests() {
     let repo = Repo::new();
