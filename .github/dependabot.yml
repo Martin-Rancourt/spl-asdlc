@@ -8,3 +8,12 @@ updates:
       - dependency-name: Martin-Rancourt/spl-asdlc*
         update-types:
           - version-update:semver-major
+    groups:
+      # One PR per spl-asdlc release (ASDLC-56F5): Dependabot counts each workflow
+      # path and composite action of the method as a dependency of its own,
+      # and without this group opens one PR per file, each one leaving the
+      # other files on the old release (its CI red, the bridge unable to
+      # complete it).
+      spl-asdlc:
+        patterns:
+          - 'Martin-Rancourt/spl-asdlc*'
