@@ -399,13 +399,31 @@ jobs:
             exit 1
           fi
 
+          # GitHub accepts custom self-hosted labels and empty workflow_dispatch
+          # choices, so actionlint's stricter portability opinions about those
+          # are ignored. `-ignore` matches the message alone, never the
+          # `[kind]` suffix actionlint prints after it: prove the patterns
+          # still silence both, or fail closed (a pattern that matches nothing
+          # refuses every caller of the method's own release examples).
+          ignores=(
+            -ignore 'label ".+" is unknown\. available labels are'
+            -ignore 'string should not be empty'
+          )
+          if ! printf '%s\n' \
+            'name: accepted-portability' 'on:' '  workflow_dispatch:' \
+            '    inputs:' '      class:' '        type: choice' \
+            "        options: ['', routine]" 'jobs:' '  build:' \
+            '    runs-on: [self-hosted, custom-label]' \
+            '    steps:' '      - run: true' \
+            | "$work/actionlint" -shellcheck= -pyflakes= "${ignores[@]}" - >/dev/null 2>&1; then
+            echo '::error title=actionlint::the ignored self-hosted label or empty choice was refused.'
+            exit 1
+          fi
+
           mapfile -t workflows < <(grep -E '^\.github/workflows/.*\.ya?ml$' "$changed")
-          # ShellCheck and pyflakes belong to project lint jobs. GitHub accepts
-          # custom self-hosted labels and empty workflow_dispatch choices, so
-          # actionlint's stricter portability opinions about those are ignored.
+          # ShellCheck and pyflakes belong to project lint jobs.
           "$work/actionlint" -shellcheck= -pyflakes= \
-            -ignore 'label ".+" is unknown\..+\[runner-label\]' \
-            -ignore 'string should not be empty \[syntax-check\]' \
+            "${ignores[@]}" \
             "${workflows[@]}"
 
       - name: Method callers use an immutable version
