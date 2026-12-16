@@ -5,10 +5,11 @@ Points the specification leaves open, raised to the owner. Until each is decided
 | # | Point | Until decided |
 |---|---|---|
 | 3 | The human GO: the owner's `/go` on the release item is a tracker comment, but spec 08 names `owner.github_login`. The approval is not implemented (spec 05 §8, 08 rule 4, 09). | Under `go_policy = "human"` the GO is never given; a person tags and publishes the release by hand instead (spec 09). |
-| 8 | The format of "one more pass" allowed in the release issue (`max_rc_passes` raised for one cycle). Not implemented (spec 05 §10, 09). | Only the configured `max_rc_passes` counts: one more pass is allowed by raising it in the configuration. |
 | 10 | A rewritten tracking row on trackers that can edit comments (REQ-MERGE-069). | No row on any tracker: informational facts stay in the action log. |
 
 ## Decided
+
+Point 8: a signed `allow-candidate` tracker marker grants one more candidate for the named exhausted candidate (spec 05 §10).
 
 | # | Point | Decision |
 |---|---|---|

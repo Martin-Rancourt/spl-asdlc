@@ -394,3 +394,82 @@ fn a_dry_run_prints_the_cut_it_would_dispatch() {
         format!("github example-org/acme: dispatch release-cut.yml on {BRANCH} action=candidate");
     assert!(intents.lines().contains(&line), "{:?}", intents.lines());
 }
+
+#[test]
+fn exhausted_candidates_require_a_signed_owner_or_coordinator_request() {
+    for (author, allowed) in [("owner", true), ("coordinator", true), ("stranger", false)] {
+        let w = World::opened(&[AUTO, ("max_rc_passes = 2", "max_rc_passes = 1")]);
+        w.owner_known();
+        w.tracker
+            .state
+            .borrow_mut()
+            .users
+            .push(crate::tracker::User {
+                id: "u-coordinator".into(),
+                name: "coordinator".into(),
+            });
+        // This instance maps its coordinator to a tracker participant.
+        let mut w = w;
+        w.config.release.coordinator_assignee = Some("coordinator".into());
+        w.fix_merged("f1");
+        w.tick();
+        assert!(w.dispatches().is_empty());
+        let item = w.release_item();
+        let marker = texts::marker("allow-candidate", &[("candidate", CAND)]);
+        if author == "coordinator" {
+            w.tracker.agent_comment(&item.key, author, &marker);
+        } else {
+            w.tracker.human_comment(&item.key, author, &marker);
+        }
+        w.tick();
+        assert_eq!(!w.dispatches().is_empty(), allowed, "{author}");
+        w.tick();
+        assert_eq!(w.dispatches().len(), usize::from(allowed), "duplicate tick");
+        w.fix_merged("f2");
+        w.tracker.human_comment(&item.key, author, &marker);
+        w.tick();
+        assert_eq!(
+            w.dispatches().len(),
+            usize::from(allowed),
+            "no second grant for this candidate"
+        );
+    }
+}
+
+#[test]
+fn an_extra_candidate_request_cannot_be_replayed_for_another_candidate() {
+    let w = World::opened(&[AUTO, ("max_rc_passes = 2", "max_rc_passes = 1")]);
+    let item = w.release_item();
+    w.tracker.human_comment(
+        &item.key,
+        "me",
+        &texts::marker("allow-candidate", &[("candidate", "acme-v1.2.0-rc.0")]),
+    );
+    w.fix_merged("f1");
+    w.tick();
+    assert!(w.dispatches().is_empty());
+}
+
+#[test]
+fn an_explicit_extra_candidate_works_without_auto_candidate() {
+    let w = World::opened(&[("max_rc_passes = 2", "max_rc_passes = 1")]);
+    w.owner_known();
+    w.fix_merged("f1");
+    let item = w.release_item();
+    let marker = texts::marker("allow-candidate", &[("candidate", CAND)]);
+    w.tracker
+        .human_comment(&item.key, "owner", &texts::visible_markers(&marker));
+    let result = w.tick();
+    assert!(result.ok(), "{result:?}");
+    assert_eq!(w.dispatches().len(), 1);
+    let next = super::super::release::Candidate {
+        tag: "acme-v1.2.0-rc.2".into(),
+        version: crate::method::release::shape::Version::parse("1.2.0").unwrap(),
+        rc: 2,
+        first_rc: 1,
+        sha: "f1".into(),
+        class: "full".into(),
+        tagged_at: None,
+    };
+    assert!(!crate::tick::auto_candidate::extra_candidate(&w.tick_ctx(), &item, &next).unwrap());
+}

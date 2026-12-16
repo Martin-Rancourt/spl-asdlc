@@ -27,7 +27,7 @@
 //!    cycle was cut before it ended, goes on beside it.
 //!
 //! Points the specification leaves open are not settled here; each waits,
-//! as `.spl-asdlc/open-points.md` lists them (the human GO, a raised `max_rc_passes`).
+//! as `.spl-asdlc/open-points.md` lists them (the human GO).
 
 use serde_json::json;
 
@@ -4867,6 +4867,14 @@ pub(super) fn escalate(
     let moved = !d.tip_gaps.is_empty();
     if c.pass() < u64::from(max) || !d.every_angle_answered() || (d.blockers.is_empty() && !moved) {
         return;
+    }
+    match super::auto_candidate::extra_candidate(t, item, c) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => {
+            t.unreadable(report, &item.key, e);
+            return;
+        }
     }
     let marker = texts::marker("qa-escalation", &[("candidate", &c.tag)]);
     let Ok(said) = tracker_said(t, &item.key, &marker) else {
