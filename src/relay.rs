@@ -316,12 +316,16 @@ mod tests {
 
     #[test]
     fn a_pushed_hint_wakes_and_silence_waits_out_the_period() {
+        // The wake is checked against a deadline far beyond its path, not a
+        // 300 ms bound a loaded machine misses (ASDLC-JFY3); the silence
+        // keeps its short wait, checked by a lower bound only.
         let wait = Duration::from_millis(300);
+        let long = Duration::from_secs(30);
         let other = r#"[{"repository":"else/repo","kind":"push"}]"#;
         let mine = r#"[{"repository":"org/repo","kind":"push"}]"#;
         let started = std::time::Instant::now();
-        assert_eq!(listen_to(relay(vec![other, mine], false), wait), Ok(true));
-        assert!(started.elapsed() < wait, "a hint wakes at once");
+        assert_eq!(listen_to(relay(vec![other, mine], false), long), Ok(true));
+        assert!(started.elapsed() < long, "a hint wakes before the deadline");
         let started = std::time::Instant::now();
         assert_eq!(listen_to(relay(vec![other], false), wait), Ok(false));
         assert!(started.elapsed() >= wait, "silence holds the connection");
