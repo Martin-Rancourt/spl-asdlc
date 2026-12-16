@@ -843,24 +843,35 @@ mod tests {
 
     #[test]
     fn a_short_pass_leaves_the_next_one_at_its_start_plus_the_interval() {
+        // No wall-clock upper bound (ASDLC-JFY3): the deadline handed to the
+        // wait is compared with the instants the pass itself saw.
         let interval = Duration::from_millis(300);
-        let started = Instant::now();
-        let mut ended = None;
+        let mut pass_started = None;
+        let mut pass_ended = None;
+        let mut next = None;
         period(
             interval,
             || {
+                pass_started = Some(Instant::now());
                 std::thread::sleep(Duration::from_millis(100));
-                ended = Some(started.elapsed());
+                pass_ended = Some(Instant::now());
                 Ok(())
             },
-            sleep_until,
+            |deadline| {
+                next = Some(deadline);
+                sleep_until(deadline);
+            },
         )
         .unwrap();
-        let next = started.elapsed();
-        assert!(ended.unwrap() >= Duration::from_millis(100));
-        // Counted from the pass's start, not its end (100 + 300 ms).
-        assert!(next >= interval, "{next:?}");
-        assert!(next < Duration::from_millis(390), "{next:?}");
+        let (deadline, started, ended) =
+            (next.unwrap(), pass_started.unwrap(), pass_ended.unwrap());
+        // Counted from the pass's start, not its end.
+        assert!(deadline <= started + interval, "counted from the start");
+        assert!(deadline < ended + interval, "not from the end");
+        assert!(
+            Instant::now() >= deadline,
+            "the wait lasts until the deadline"
+        );
     }
 
     #[test]
@@ -881,7 +892,9 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(waited.unwrap() < Duration::from_millis(20));
+        // Not another interval: a bound as long as the interval itself, which
+        // a loaded machine does not miss on a zero-length sleep (ASDLC-JFY3).
+        assert!(waited.unwrap() < interval, "{:?}", waited.unwrap());
     }
 
     #[test]
@@ -896,9 +909,12 @@ mod tests {
 
     #[test]
     fn a_queue_event_wakes_the_runner_before_the_pass_deadline() {
+        // Ordered against the deadline the wait received, never against a
+        // wall-clock bound a loaded runner can miss (ASDLC-JFY3).
         let interval = Duration::from_millis(400);
-        let started = Instant::now();
         let mut wakes = Vec::new();
+        let mut periodic = None;
+        let mut returned = None;
         let pulled = std::sync::atomic::AtomicBool::new(false);
         period(
             interval,
@@ -907,23 +923,28 @@ mod tests {
                 Ok(())
             },
             |deadline| {
+                periodic = Some(deadline);
                 wait_on_targets(
                     vec![("a.toml".into(), crate::config::spec_example::config())],
                     deadline,
                     &mut Default::default(),
                     &|_, _| Ok(!pulled.swap(true, std::sync::atomic::Ordering::SeqCst)),
-                    &mut |file| wakes.push((file, started.elapsed())),
-                )
+                    &mut |file| wakes.push((file, Instant::now())),
+                );
+                returned = Some(Instant::now());
             },
         )
         .unwrap();
+        let (deadline, returned) = (periodic.unwrap(), returned.unwrap());
         assert_eq!(wakes.len(), 1);
-        assert!(wakes[0].1 < Duration::from_millis(200), "{:?}", wakes[0].1);
-        // The wake does not move the periodic deadline, counted from the start.
-        let next = started.elapsed();
         assert!(
-            next >= interval && next < Duration::from_millis(490),
-            "{next:?}"
+            wakes[0].1 < deadline,
+            "the queue event woke the runner before the deadline"
+        );
+        // The wake does not end the periodic wait: it still lasts until the deadline.
+        assert!(
+            returned >= deadline,
+            "the wake did not cut the periodic wait short"
         );
     }
 
