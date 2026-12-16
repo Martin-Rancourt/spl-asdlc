@@ -852,3 +852,49 @@ fn a_note_step_result_carrying_an_identifier_form_that_check_no_instance_names_r
     s.tick("tag release after a clean note");
     s.assert_tagged("c1");
 }
+
+/// ASDLC-NJJX: the consolidation step is served to nobody while an angle
+/// step has no valid report, and is freed at the pass that finds the last
+/// one, with no human action; one angle reporting late keeps it held.
+#[test]
+fn the_consolidation_is_held_until_every_angle_report_is_in() {
+    use crate::tracker::steps::StepSpec;
+    let mut s = Scenario::new();
+    s.cut_is_observed(CAND);
+    let cons = s.step_item(StepSpec::consolidation(CAND));
+    let security = s.step_item(StepSpec::angle("security", CAND)).key;
+    let product = s.step_item(StepSpec::angle("product", CAND)).key;
+    let blockers = |s: &Scenario| -> Vec<String> {
+        let mut b: Vec<String> = s
+            .world
+            .tracker
+            .relations(&cons.key)
+            .unwrap()
+            .blocked_by
+            .into_iter()
+            .map(|r| r.other)
+            .collect();
+        b.sort();
+        b
+    };
+    let mut both = vec![security.clone(), product.clone()];
+    both.sort();
+    assert_eq!(blockers(&s), both, "held by both angles once created");
+    s.tick("a pass with no report changes nothing");
+    assert_eq!(blockers(&s), both);
+
+    // An invalid report is no report: the block stays.
+    let item = s.step_item(StepSpec::angle("product", CAND));
+    s.give_result(
+        &item,
+        &Scenario::report_json(CAND, "product", "").replace(r#"["the whole project"]"#, "[]"),
+    );
+    s.tick("invalid product report");
+    assert_eq!(blockers(&s), both);
+
+    s.give_angle_report(CAND, "security", "");
+    assert_eq!(blockers(&s), vec![product.clone()], "product still late");
+    s.give_angle_report(CAND, "product", "");
+    assert!(blockers(&s).is_empty(), "freed with no human action");
+    s.give_verdict(CAND, "go", "");
+}

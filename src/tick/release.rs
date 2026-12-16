@@ -711,6 +711,7 @@ fn step_round(
         offered,
         verdict_asked,
     );
+    super::release_steps::hold_consolidation(t, log, report, candidate, &steps, &read.states);
     if let (Some(v), Some(reports)) = (&read.taken, read.reports.as_deref()) {
         file_verdict(t, log, report, item, candidate, label, v, reports);
         super::release_steps::verdict_taken(t, log, report, candidate, &steps, v.call.name());
