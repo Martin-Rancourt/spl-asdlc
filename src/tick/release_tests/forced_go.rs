@@ -212,4 +212,17 @@ fn with_release_steps_a_forced_go_waits_for_the_note_then_publishes() {
         "{r:?}"
     );
     assert_eq!(bridge_said(&w, &release.key, &trace_marker(CAND)).len(), 1);
+    // Published: every step the forced GO skipped is closed, so none is
+    // served again once the release is out.
+    publish(&w);
+    w.tick();
+    let open: Vec<String> = w
+        .tracker
+        .release_steps(&release.key)
+        .unwrap()
+        .into_iter()
+        .filter(|s| !s.item.state.is_resolved())
+        .map(|s| s.item.key)
+        .collect();
+    assert!(open.is_empty(), "steps left open: {open:?}");
 }
