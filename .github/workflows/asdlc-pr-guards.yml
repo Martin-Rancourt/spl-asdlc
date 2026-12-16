@@ -216,27 +216,29 @@ jobs:
           printf '%s  %s\n' "$checksum" "$work/$archive" | sha256sum --check --status
           tar -xzf "$work/$archive" -C "$work" actionlint
 
-          # Exercise the exact regression before checking the repository: if
-          # this actionlint ever accepts a missing job dependency, fail closed.
-          if printf '%s\n' \
-            'name: invalid-needs' 'on: push' 'jobs:' '  close:' \
-            '    needs: [minor-tag]' '    runs-on: ubuntu-latest' \
-            '    steps:' '      - run: true' \
-            | "$work/actionlint" -shellcheck= -pyflakes= - >/dev/null 2>&1; then
-            echo '::error title=actionlint::the missing-needs regression was not refused.'
-            exit 1
-          fi
-
           # GitHub accepts custom self-hosted labels and empty workflow_dispatch
           # choices, so actionlint's stricter portability opinions about those
           # are ignored. `-ignore` matches the message alone, never the
-          # `[kind]` suffix actionlint prints after it: prove the patterns
-          # still silence both, or fail closed (a pattern that matches nothing
-          # refuses every caller of the method's own release examples).
+          # `[kind]` suffix actionlint prints after it.
           ignores=(
             -ignore 'label ".+" is unknown\. available labels are'
             -ignore 'string should not be empty'
           )
+
+          # Exercise the exact regression with the repository's ignores in
+          # place: if they ever hide a missing job dependency, fail closed.
+          if printf '%s\n' \
+            'name: invalid-needs' 'on: push' 'jobs:' '  close:' \
+            '    needs: [minor-tag]' '    runs-on: ubuntu-latest' \
+            '    steps:' '      - run: true' \
+            | "$work/actionlint" -shellcheck= -pyflakes= "${ignores[@]}" - >/dev/null 2>&1; then
+            echo '::error title=actionlint::the missing-needs regression was not refused.'
+            exit 1
+          fi
+
+          # Prove the patterns still silence both portability opinions, or fail
+          # closed (a pattern that matches nothing refuses every caller of the
+          # method's own release examples).
           if ! printf '%s\n' \
             'name: accepted-portability' 'on:' '  workflow_dispatch:' \
             '    inputs:' '      class:' '        type: choice' \
