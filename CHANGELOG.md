@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.3.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.2.0...v2.3.0) (2026-12-16)
+
+
+### Features
+
+* **bridge:** hand a ticket the bridge cannot move on to the escalation owner (ASDLC-W4GR) ([#356](https://github.com/Martin-Rancourt/spl-asdlc/issues/356)) ([76c6605](https://github.com/Martin-Rancourt/spl-asdlc/commit/76c66050e87fae0d47a099da4de5d264dd81742a))
+* **bridge:** route the tickets of an App's PRs to a named participant (ASDLC-385C) ([#358](https://github.com/Martin-Rancourt/spl-asdlc/issues/358)) ([eb391aa](https://github.com/Martin-Rancourt/spl-asdlc/commit/eb391aacbed63de8be94461fc9cd2c8297d4b44a))
+
+
+### Bug Fixes
+
+* **bridge:** keep passes running during pin updates ([#361](https://github.com/Martin-Rancourt/spl-asdlc/issues/361)) ([bf72eac](https://github.com/Martin-Rancourt/spl-asdlc/commit/bf72eaccf1b6e639970fcc10efb92b00d039512f))
+* **pin:** move the method's composite-action callers with its workflow pin (ASDLC-CRQJ) ([#367](https://github.com/Martin-Rancourt/spl-asdlc/issues/367)) ([6c95bbd](https://github.com/Martin-Rancourt/spl-asdlc/commit/6c95bbd12489c950d1175cf3127de2abc8b19279))
+* **release:** a break-glass patch publishes end to end with its own go (ASDLC-9J6P) ([#362](https://github.com/Martin-Rancourt/spl-asdlc/issues/362)) ([e0fd14b](https://github.com/Martin-Rancourt/spl-asdlc/commit/e0fd14b916e3972712725ae9301ca37c4b13df34))
+* **release:** close every open release step when the release is published (ASDLC-2V4J) ([#366](https://github.com/Martin-Rancourt/spl-asdlc/issues/366)) ([2d7cac6](https://github.com/Martin-Rancourt/spl-asdlc/commit/2d7cac6ee713c8dedbe426a194ce00c88c0d4acf))
+* **release:** hold the consolidation step until every angle report is in (ASDLC-NJJX) ([#365](https://github.com/Martin-Rancourt/spl-asdlc/issues/365)) ([7a44e20](https://github.com/Martin-Rancourt/spl-asdlc/commit/7a44e209ea9eb1f6c45426e14452304f36a421ae))
+* **workflows:** match actionlint's ignored messages without their kind (ASDLC-3N4G) ([#363](https://github.com/Martin-Rancourt/spl-asdlc/issues/363)) ([a280e82](https://github.com/Martin-Rancourt/spl-asdlc/commit/a280e82f10c5b08d7f9df29e02ebfb7523de1305))
+
+
+### Tests
+
+* **update:** order the runner's timing tests against their deadline (ASDLC-JFY3) ([#364](https://github.com/Martin-Rancourt/spl-asdlc/issues/364)) ([845cfff](https://github.com/Martin-Rancourt/spl-asdlc/commit/845cfff4ebc9ad108e5d5113ca6a8327549798e7))
+
 ## [2.2.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.1.0...v2.2.0) (2026-12-14)
 
 Highlights in this release:
