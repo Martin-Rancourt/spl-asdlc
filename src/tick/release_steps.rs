@@ -238,10 +238,12 @@ fn create(
     })
 }
 
-/// The candidate's steps, created when missing: one per offered angle and
+/// The candidate's QA steps, created when missing: one per offered angle and
 /// the consolidation (with `verdict_round`, the consolidation alone, as for
 /// a later pass under the lighter policy that frees a blocking finding).
-/// Never a branch nor a PR. `None` when the steps could not be read.
+/// The release note's steps are not among them: [`open_note`] creates them
+/// once the candidate passes its QA (ASDLC-MHAD). Never a branch nor a PR.
+/// `None` when the steps could not be read.
 #[allow(clippy::too_many_arguments)]
 pub fn open(
     t: &Tick,
@@ -340,9 +342,29 @@ pub fn open(
             steps.push(s);
         }
     }
+    Some(steps)
+}
+
+/// The candidate's release-note steps (the writing, and its review when
+/// `release.note_reviewer` is set), created when missing (ASDLC-MHAD). The
+/// caller asks for them only once every other GO condition of the candidate
+/// holds, so the note is written once, for the candidate that passes its
+/// QA: a candidate that fails never gets one. Returns `false` when a step
+/// could not be created (the caller says so on the release item; the GO
+/// keeps waiting for a counted note, as it always did).
+pub fn open_note(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    c: &Candidate,
+    steps: &mut Vec<ReleaseStep>,
+) -> bool {
+    let release = section(t);
+    let mut all = true;
     if let Some(writer) = &release.note_writer {
         let spec = StepSpec::release_note(&c.tag);
-        if find(&steps, &spec).is_none() {
+        if find(steps, &spec).is_none() {
             let new = NewStep {
                 spec,
                 title: format!("Write the release note of {}", c.tag),
@@ -355,14 +377,15 @@ pub fn open(
                 ),
                 assignee: t.tracker.user(writer).ok(),
             };
-            if let Some(s) = create(t, log, report, item, new) {
-                steps.push(s);
+            match create(t, log, report, item, new) {
+                Some(s) => steps.push(s),
+                None => all = false,
             }
         }
     }
     if let Some(reviewer) = &release.note_reviewer {
         let spec = StepSpec::review("release_note", &c.tag);
-        if find(&steps, &spec).is_none() {
+        if find(steps, &spec).is_none() {
             let new = NewStep {
                 spec,
                 title: format!("Review the release note of {}", c.tag),
@@ -375,12 +398,13 @@ pub fn open(
                 ),
                 assignee: t.tracker.user(reviewer).ok(),
             };
-            if let Some(s) = create(t, log, report, item, new) {
-                steps.push(s);
+            match create(t, log, report, item, new) {
+                Some(s) => steps.push(s),
+                None => all = false,
             }
         }
     }
-    Some(steps)
+    all
 }
 
 /// The release published ends every step of the cycle still open, of

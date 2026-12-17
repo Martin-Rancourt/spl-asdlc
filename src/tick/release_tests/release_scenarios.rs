@@ -36,9 +36,10 @@ impl Scenario {
         );
         assert_eq!(
             self.steps(candidate).len(),
-            4,
-            "two angles, verdict and release note"
+            3,
+            "two angles and verdict; the release note waits for the QA (ASDLC-MHAD)"
         );
+        assert!(!self.has_note_step(candidate));
         assert_eq!(self.world.briefs(candidate).len(), 1, "release brief");
         assert!(self.world.go_writes().is_empty());
     }
@@ -68,6 +69,11 @@ impl Scenario {
             .into_iter()
             .filter(|s| s.spec.candidate == candidate)
             .collect()
+    }
+
+    fn has_note_step(&self, candidate: &str) -> bool {
+        let note = crate::tracker::steps::StepSpec::release_note(candidate);
+        self.steps(candidate).iter().any(|step| step.spec == note)
     }
 
     fn step_item(&self, spec: crate::tracker::steps::StepSpec) -> crate::tracker::Item {
@@ -259,6 +265,11 @@ fn blocking_finding_holds_then_fixed_next_candidate_reaches_tag() {
     s.give_angle_report(CAND, "security", &finding("security-1", true));
     s.give_angle_report(CAND, "product", "");
     s.give_verdict(CAND, "hold", &judged("security", "security-1", Some(true)));
+    s.tick("a pass after the hold");
+    assert!(
+        !s.has_note_step(CAND),
+        "a candidate that fails never gets a note step (ASDLC-MHAD)"
+    );
     let blocker = s.finding_ticket("security-1");
     assert!(
         s.world
@@ -268,7 +279,8 @@ fn blocking_finding_holds_then_fixed_next_candidate_reaches_tag() {
     assert!(s.world.go_writes().is_empty());
     s.fix_blocker_and_cut_next_candidate(&blocker);
     s.tick("observe fixed rc.2");
-    assert_eq!(s.steps(CAND2).len(), 4);
+    assert_eq!(s.steps(CAND2).len(), 3);
+    assert!(!s.has_note_step(CAND), "rc.1 never got a note step");
     for step in s.steps(CAND) {
         assert!(
             step.item.state.is_resolved(),
@@ -278,6 +290,10 @@ fn blocking_finding_holds_then_fixed_next_candidate_reaches_tag() {
     }
     s.give_clean_reports(CAND2);
     s.give_verdict(CAND2, "go", "");
+    assert!(
+        s.has_note_step(CAND2),
+        "the candidate that passes gets its note"
+    );
     s.approve_note(CAND2);
     s.tick("tag fixed rc.2");
     s.assert_tagged("c2");
@@ -318,15 +334,26 @@ fn cancelled_release_tags_nothing_and_leaves_no_step_open() {
     }
 }
 
+/// ASDLC-MHAD: the note step comes only once the candidate passed its QA:
+/// not at the cut, not with every report in, but at the pass that takes the
+/// coordinator's `go`. The GO then waits for the note, and tags once it is
+/// written.
 #[test]
-fn note_and_verdict_given_after_cut_reach_the_tag() {
+fn the_note_step_comes_after_the_go_verdict_and_the_go_waits_for_it() {
     let mut s = Scenario::new();
     s.cut_is_observed(CAND);
     s.give_clean_reports(CAND);
-    s.approve_note(CAND);
-    s.tick("note alone cannot tag");
-    assert!(s.world.go_writes().is_empty());
+    s.tick("every report in, no verdict yet");
+    assert!(!s.has_note_step(CAND), "no note before the verdict");
     s.give_verdict(CAND, "go", "");
+    let note = s.step_item(crate::tracker::steps::StepSpec::release_note(CAND));
+    assert_eq!(note.title, format!("Write the release note of {CAND}"));
+    assert_ne!(note.state.status, Some(Status::Done));
+    s.tick("the GO waits for the note");
+    assert!(s.world.go_writes().is_empty());
+    assert_eq!(s.steps(CAND).len(), 4, "the note step is created once");
+    s.approve_note(CAND);
+    s.tick("tag release after note");
     s.assert_tagged("c1");
 }
 
@@ -503,11 +530,9 @@ fn a_step_reassigned_to_another_agent_gives_no_result() {
     let security = s.step_item(StepSpec::angle("security", CAND));
     let product = s.step_item(StepSpec::angle("product", CAND));
     let consolidation = s.step_item(StepSpec::consolidation(CAND));
-    let note = s.step_item(StepSpec::release_note(CAND));
     assert_eq!(security.assignee.as_ref(), Some(&qa));
     assert_eq!(product.assignee, None);
     assert_eq!(consolidation.assignee.as_ref(), Some(&coordinator));
-    assert_eq!(note.assignee.as_ref(), Some(&writer));
 
     let agent_writes = |item: &crate::tracker::Item, json: String| {
         s.world.tracker.assign(&item.key, Some(&rogue)).unwrap();
@@ -525,10 +550,6 @@ fn a_step_reassigned_to_another_agent_gives_no_result() {
         &consolidation,
         Scenario::verdict_json(CAND, "go", "").replace("ABC-9", &consolidation.key),
     );
-    agent_writes(
-        &note,
-        r#"{"en":"Rogue note.","fr":"Note pirate."}"#.to_string(),
-    );
     s.tick("results of an agent that reassigned the steps to itself");
     s.tick("a second pass changes nothing");
     assert!(s.world.go_writes().is_empty(), "nothing is tagged");
@@ -543,7 +564,7 @@ fn a_step_reassigned_to_another_agent_gives_no_result() {
             })
             .count()
     };
-    for item in [&security, &product, &note] {
+    for item in [&security, &product] {
         assert_eq!(told(&s, item), 1, "{} tells the rogue agent once", item.key);
     }
     assert_ne!(
@@ -619,28 +640,43 @@ fn a_step_reassigned_to_another_agent_gives_no_result() {
     );
     assert!(s.world.go_writes().is_empty(), "nothing is tagged");
 
-    // The configured coordinator and writer, agents, give theirs: it tags.
-    for (item, author, json) in [
-        (
-            &consolidation,
-            &coordinator,
-            Scenario::verdict_json(CAND, "go", "").replace("ABC-9", &consolidation.key),
-        ),
-        (
-            &note,
-            &writer,
-            r#"{"en":"You can now ship.","fr":"Vous pouvez maintenant livrer."}"#.to_string(),
-        ),
-    ] {
-        s.world.tracker.give_step_result(
-            &item.key,
-            author,
-            Some(AuthorKind::Agent),
-            serde_json::from_str(&json).unwrap(),
-        );
-    }
-    s.tick("the configured coordinator's verdict and writer's note");
-    s.tick("tag release after note");
+    // The configured coordinator, an agent, gives its verdict: the
+    // candidate passed, its note step comes (ASDLC-MHAD).
+    s.world.tracker.give_step_result(
+        &consolidation.key,
+        &coordinator,
+        Some(AuthorKind::Agent),
+        serde_json::from_str(
+            &Scenario::verdict_json(CAND, "go", "").replace("ABC-9", &consolidation.key),
+        )
+        .unwrap(),
+    );
+    s.tick("the configured coordinator's verdict");
+    let note = s.step_item(StepSpec::release_note(CAND));
+    assert_eq!(note.assignee.as_ref(), Some(&writer));
+
+    // A rogue note does not count; the configured writer's does, and it tags.
+    agent_writes(
+        &note,
+        r#"{"en":"Rogue note.","fr":"Note pirate."}"#.to_string(),
+    );
+    s.tick("a note of an agent that reassigned the step to itself");
+    s.tick("a second pass changes nothing");
+    assert!(!read(&s).notes_ready);
+    assert_eq!(
+        told(&s, &note),
+        1,
+        "the note step tells the rogue agent once"
+    );
+    assert!(s.world.go_writes().is_empty(), "nothing is tagged");
+    s.world.tracker.give_step_result(
+        &note.key,
+        &writer,
+        Some(AuthorKind::Agent),
+        serde_json::from_str(r#"{"en":"You can now ship.","fr":"Vous pouvez maintenant livrer."}"#)
+            .unwrap(),
+    );
+    s.tick("the configured writer's note");
     s.assert_tagged("c1");
 }
 
@@ -658,9 +694,14 @@ fn a_note_review_that_rejects_or_predates_the_note_holds_the_go() {
     let mut s = Scenario::new();
     s.world.note_people(true);
     s.tick("observe candidate cut");
-    assert_eq!(s.steps(CAND).len(), 5, "two angles, verdict, note, review");
+    assert_eq!(s.steps(CAND).len(), 3, "two angles and verdict");
     s.give_clean_reports(CAND);
     s.give_verdict(CAND, "go", "");
+    assert_eq!(
+        s.steps(CAND).len(),
+        5,
+        "the note and its review come with the go (ASDLC-MHAD)"
+    );
     let writer = User {
         id: "u-writer".into(),
         name: "writer-handle".into(),
@@ -897,4 +938,103 @@ fn the_consolidation_is_held_until_every_angle_report_is_in() {
     s.give_angle_report(CAND, "product", "");
     assert!(blockers(&s).is_empty(), "freed with no human action");
     s.give_verdict(CAND, "go", "");
+}
+
+/// ASDLC-MHAD: a candidate with no QA angle asks no consolidation: its note
+/// step comes as soon as its gate is green, and the GO waits for the note.
+#[test]
+fn with_no_qa_angle_the_note_step_comes_with_the_green_gate() {
+    let s = Scenario::new();
+    let mut s = s;
+    s.world.config.release.angles.clear();
+    s.world.config.release.coordinators.clear();
+    s.tick("observe candidate cut");
+    let steps = s.steps(CAND);
+    assert_eq!(steps.len(), 1, "the note step alone: {steps:#?}");
+    assert!(s.has_note_step(CAND));
+    assert!(s.world.go_writes().is_empty(), "the GO waits for the note");
+    s.approve_note(CAND);
+    s.tick("tag release after note");
+    s.assert_tagged("c1");
+}
+
+/// ASDLC-MHAD: a candidate whose gate is red gets no note step, nor any
+/// other step.
+#[test]
+fn a_candidate_with_a_red_gate_gets_no_note_step() {
+    let mut s = Scenario::new();
+    s.world.config.release.angles.clear();
+    s.world.config.release.coordinators.clear();
+    s.world.gate(vec![gate_run(1, CAND, "c1", Some("failure"))]);
+    s.world.tick();
+    s.world.tick();
+    assert!(!s.has_note_step(CAND));
+    assert!(s.world.go_writes().is_empty());
+}
+
+/// ASDLC-MHAD: a later pass under the lighter policy that frees a blocking
+/// finding asks the coordinator's verdict alone; its note step comes once
+/// that verdict is `go`, and the GO then tags.
+#[test]
+fn a_lighter_later_pass_gets_its_note_step_once_its_verdict_is_go() {
+    let mut s = Scenario::new();
+    s.world.config.release.later_passes = crate::config::LaterPasses::GateAndCoordinator;
+    s.cut_is_observed(CAND);
+    s.give_angle_report(CAND, "security", &finding("security-1", true));
+    s.give_angle_report(CAND, "product", "");
+    s.give_verdict(CAND, "hold", &judged("security", "security-1", Some(true)));
+    assert!(!s.has_note_step(CAND));
+    let blocker = s.finding_ticket("security-1");
+    s.fix_blocker_and_cut_next_candidate(&blocker);
+    s.tick("observe fixed rc.2");
+    let spec = crate::tracker::steps::StepSpec::consolidation(CAND2);
+    let steps = s.steps(CAND2);
+    assert!(
+        steps.len() == 1 && steps[0].spec == spec,
+        "the consolidation alone: {steps:#?}"
+    );
+    s.tick("the GO waits for the verdict");
+    assert!(!s.has_note_step(CAND2), "no note before the verdict");
+    s.give_verdict(CAND2, "go", "");
+    assert!(s.has_note_step(CAND2), "the note comes with the go");
+    s.approve_note(CAND2);
+    s.tick("tag rc.2");
+    s.assert_tagged("c2");
+}
+
+/// ASDLC-MHAD (business rule): a note step the tracker refuses to create is
+/// said once on the release item, never a silent hold; the creation is
+/// retried and the release then tags.
+#[test]
+fn a_note_step_that_cannot_be_created_is_said_on_the_release_item() {
+    let mut s = Scenario::new();
+    s.cut_is_observed(CAND);
+    s.give_clean_reports(CAND);
+    s.world
+        .tracker
+        .fail_writes_starting_with(&format!("create step Write the release note of {CAND}"));
+    let item = s.step_item(crate::tracker::steps::StepSpec::consolidation(CAND));
+    let verdict = Scenario::verdict_json(CAND, "go", "").replace("ABC-9", &item.key);
+    s.give_result(&item, &verdict);
+    let report = s.world.tick();
+    assert!(!report.ok(), "the failed creation is reported");
+    s.world.tick();
+    assert!(!s.has_note_step(CAND));
+    let release = s.world.release_item();
+    let said = s
+        .world
+        .tracker
+        .comments(&release.key)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.by_bridge && c.body.contains("note-step-failed"))
+        .count();
+    assert_eq!(said, 1, "said once on the release item");
+    assert!(s.world.go_writes().is_empty());
+    s.world.tracker.clear_failing_writes();
+    s.tick("the note step created at last");
+    assert!(s.has_note_step(CAND));
+    s.approve_note(CAND);
+    s.tick("tag release after note");
+    s.assert_tagged("c1");
 }
