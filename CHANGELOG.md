@@ -1,5 +1,33 @@
 # Changelog
 
+## [2.4.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.3.0...v2.4.0) (2026-12-17)
+
+### v2.4.0
+
+**New**
+- A release owner can now allow one more candidate once the maximum is reached, from any tracker.
+
+**Fixed**
+- Pull requests that change a workflow with a self-hosted runner or an empty dispatch choice are no longer refused by mistake.
+
+**Also**
+- The setup guide now recommends grouping the method's own dependency updates so each release opens a single pull request, instead of one per workflow file.
+
+Stability and maintenance improvements.
+
+### v2.4.0
+
+**Nouveau**
+- Le responsable d'une release peut maintenant autoriser un candidat de plus quand le maximum est atteint, depuis n'importe quel tracker.
+
+**Corrigé**
+- Les pull requests qui modifient un workflow avec un runner self-hosted ou un choix de déclenchement vide ne sont plus refusées par erreur.
+
+**Aussi**
+- Le guide d'installation recommande maintenant de regrouper les mises à jour de dépendances de la méthode, pour que chaque release ouvre une seule pull request plutôt qu'une par fichier de workflow.
+
+Améliorations de stabilité et de maintenance.
+
 ## [2.3.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.2.0...v2.3.0) (2026-12-16)
 
 ## v2.3.0-rc.1
