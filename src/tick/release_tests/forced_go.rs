@@ -182,8 +182,19 @@ fn with_release_steps_a_forced_go_waits_for_the_note_then_publishes() {
     w.note_people(false);
     w.owner_known();
     w.tick();
+    let note_step = |w: &World| {
+        w.tracker
+            .release_steps(&w.release_item().key)
+            .unwrap()
+            .into_iter()
+            .any(|s| s.spec == crate::tracker::steps::StepSpec::release_note(CAND))
+    };
+    // ASDLC-MHAD: no note step while the candidate has not passed its QA;
+    // the forced GO skips the agents' steps, never the note, so it creates it.
+    assert!(!note_step(&w), "no note step before the QA or a forced GO");
     ask(&w, true, "owner");
     w.tick();
+    assert!(note_step(&w), "the forced GO creates the note step");
     assert!(w.go_writes().is_empty(), "no note approved yet");
     let release = w.release_item();
     let note = w

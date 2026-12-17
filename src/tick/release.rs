@@ -663,7 +663,7 @@ fn step_round(
     without_angles: bool,
     round: Round,
 ) -> bool {
-    let steps = match round {
+    let mut steps = match round {
         Round::Wait => match t.tracker.release_steps(&item.key) {
             Ok(s) => s,
             Err(e) => {
@@ -717,6 +717,20 @@ fn step_round(
         file_verdict(t, log, report, item, candidate, label, v, reports);
         super::release_steps::verdict_taken(t, log, report, candidate, &steps, v.call.name());
     }
+    // A later pass under the lighter policy answers with the angles of the
+    // cycle's first candidate, as the PR path does (`first_pass_angles`):
+    // their steps, read as they were left.
+    let (states, without_angles) = if !without_angles && lighter_pass(section(t), candidate) {
+        match first_pass_steps(t, log, report, shape, item, candidate, &steps) {
+            Ok(x) => x,
+            Err(e) => {
+                t.unreadable(report, &item.key, e);
+                return false;
+            }
+        }
+    } else {
+        (read.states.clone(), without_angles)
+    };
     forced_refusals(t, log, report, item, candidate);
     let Some(decision) = decide(
         t,
@@ -724,12 +738,23 @@ fn step_round(
         item,
         candidate,
         branch,
-        &read.states,
+        &states,
         without_angles,
         read.verdict,
     ) else {
         return false;
     };
+    // The note is written once, for the candidate that passes (ASDLC-MHAD):
+    // its steps come only once every other GO condition holds. A forced GO
+    // skips the angles' and the verdict's steps, never the note.
+    if decision.go
+        && (decision.forced
+            || super::release_steps::check_before_tag(candidate, offered, &read, verdict_asked)
+                .is_ok())
+        && !super::release_steps::open_note(t, log, report, item, candidate, &mut steps)
+    {
+        note_step_failed(t, log, report, item, candidate);
+    }
     if decision.go && read.notes_ready {
         // A forced GO skips the angles' and the verdict's steps
         // (ASDLC-BMWU); the note's approval is still required.
@@ -804,6 +829,76 @@ fn step_round(
         &merged_pulls,
     );
     false
+}
+
+/// The angles a later pass under the lighter policy answers with, where the
+/// tracker holds the release steps: those of the cycle's first candidate,
+/// each as its step says (a valid report that counts is merged), as
+/// [`first_pass_angles`] reads them from the angle PRs. A first candidate
+/// recorded with no QA angle leaves none to count: the second value says so.
+fn first_pass_steps(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    shape: &Shape,
+    item: &Item,
+    c: &Candidate,
+    steps: &[crate::tracker::steps::ReleaseStep],
+) -> Result<(Vec<(String, AngleState)>, bool), String> {
+    let first = Candidate {
+        tag: shape.candidate_tag(c.version, c.first_rc),
+        version: c.version,
+        rc: c.first_rc,
+        sha: c.sha.clone(),
+        class: c.class.clone(),
+        tagged_at: None,
+        first_rc: c.first_rc,
+    };
+    if tracker_said(t, &item.key, &texts::no_qa_angle_marker(&first.tag))? {
+        return Ok((Vec::new(), true));
+    }
+    let angles: Vec<String> = section(t).angles.iter().map(|a| a.key.clone()).collect();
+    let read = super::release_steps::read(t, log, report, item, &first, steps, &angles, false);
+    Ok((read.states, false))
+}
+
+/// Says once on the release item that the candidate's release-note step could
+/// not be created, so the GO waiting for the note is never a silence
+/// (ASDLC-MHAD); the creation is retried at every pass.
+fn note_step_failed(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    candidate: &Candidate,
+) {
+    let marker = texts::marker("note-step-failed", &[("candidate", &candidate.tag)]);
+    match tracker_said(t, &item.key, &marker) {
+        Ok(true) => {}
+        Ok(false) => {
+            let body = for_tracker(
+                t,
+                &format!(
+                    "{marker}\n{} passed its QA, but the bridge could not create the step that writes its release note. The GO waits for that note; the bridge retries at every pass, and its log says why the creation failed.",
+                    candidate.tag
+                ),
+            );
+            t.act(
+                log,
+                report,
+                &item.key,
+                "comment note step failed",
+                json!({"candidate": candidate.tag}),
+                || {
+                    t.tracker
+                        .comment(&item.key, &body)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                },
+            );
+        }
+        Err(e) => t.unreadable(report, &item.key, format!("comments: {e}")),
+    }
 }
 
 /// The cycle just below the newest candidate's version, when the next cycle
