@@ -2,27 +2,31 @@
 
 ## [2.4.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.3.0...v2.4.0) (2026-12-17)
 
+### v2.4.0
 
-### Features
+**New**
+- A release owner can now allow one more candidate once the maximum is reached, from any tracker.
 
-* **release:** allow one extra candidate from a signed tracker request ([#374](https://github.com/Martin-Rancourt/spl-asdlc/issues/374)) ([d544606](https://github.com/Martin-Rancourt/spl-asdlc/commit/d5446064c96ffd6164396d79b3704e80c0fb0a9e))
-* **release:** create the release note step once the candidate passed its QA (ASDLC-MHAD) ([#380](https://github.com/Martin-Rancourt/spl-asdlc/issues/380)) ([953cbb4](https://github.com/Martin-Rancourt/spl-asdlc/commit/953cbb42474ea10a97ec6d5d4f01cb876d2a4b9a))
+**Fixed**
+- Pull requests that change a workflow with a self-hosted runner or an empty dispatch choice are no longer refused by mistake.
 
+**Also**
+- The setup guide now recommends grouping the method's own dependency updates so each release opens a single pull request, instead of one per workflow file.
 
-### Bug Fixes
+Stability and maintenance improvements.
 
-* **deps:** group spl-asdlc's Dependabot updates in one PR per release (ASDLC-56F5) ([#375](https://github.com/Martin-Rancourt/spl-asdlc/issues/375)) ([09039fd](https://github.com/Martin-Rancourt/spl-asdlc/commit/09039fd406ea259c7fb4589ec4bc86678b75d382))
-* **workflows:** prove missing needs with ignores ([#379](https://github.com/Martin-Rancourt/spl-asdlc/issues/379)) ([22a5fb5](https://github.com/Martin-Rancourt/spl-asdlc/commit/22a5fb5639f25d54fb55c3496ce41e64bc7b0171))
+### v2.4.0
 
+**Nouveau**
+- Le responsable d'une release peut maintenant autoriser un candidat de plus quand le maximum est atteint, depuis n'importe quel tracker.
 
-### Chores
+**Corrigé**
+- Les pull requests qui modifient un workflow avec un runner self-hosted ou un choix de déclenchement vide ne sont plus refusées par erreur.
 
-* **deps:** bump actions/create-github-app-token from 3.2.0 to 3.4.0 ([#377](https://github.com/Martin-Rancourt/spl-asdlc/issues/377)) ([660bddf](https://github.com/Martin-Rancourt/spl-asdlc/commit/660bddf9a06df00023d988240cf4a57bc5501d34))
+**Aussi**
+- Le guide d'installation recommande maintenant de regrouper les mises à jour de dépendances de la méthode, pour que chaque release ouvre une seule pull request plutôt qu'une par fichier de workflow.
 
-
-### Continuous Integration
-
-* **deps:** check this repository's GitHub Actions daily (ASDLC-7P63) ([#368](https://github.com/Martin-Rancourt/spl-asdlc/issues/368)) ([c518908](https://github.com/Martin-Rancourt/spl-asdlc/commit/c51890890190570122960a4c8e547ddc1b0cb60c))
+Améliorations de stabilité et de maintenance.
 
 ## [2.3.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.2.0...v2.3.0) (2026-12-16)
 
