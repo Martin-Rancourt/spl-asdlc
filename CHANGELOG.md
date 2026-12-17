@@ -1,5 +1,29 @@
 # Changelog
 
+## [2.4.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.3.0...v2.4.0) (2026-12-17)
+
+
+### Features
+
+* **release:** allow one extra candidate from a signed tracker request ([#374](https://github.com/Martin-Rancourt/spl-asdlc/issues/374)) ([d544606](https://github.com/Martin-Rancourt/spl-asdlc/commit/d5446064c96ffd6164396d79b3704e80c0fb0a9e))
+* **release:** create the release note step once the candidate passed its QA (ASDLC-MHAD) ([#380](https://github.com/Martin-Rancourt/spl-asdlc/issues/380)) ([953cbb4](https://github.com/Martin-Rancourt/spl-asdlc/commit/953cbb42474ea10a97ec6d5d4f01cb876d2a4b9a))
+
+
+### Bug Fixes
+
+* **deps:** group spl-asdlc's Dependabot updates in one PR per release (ASDLC-56F5) ([#375](https://github.com/Martin-Rancourt/spl-asdlc/issues/375)) ([09039fd](https://github.com/Martin-Rancourt/spl-asdlc/commit/09039fd406ea259c7fb4589ec4bc86678b75d382))
+* **workflows:** prove missing needs with ignores ([#379](https://github.com/Martin-Rancourt/spl-asdlc/issues/379)) ([22a5fb5](https://github.com/Martin-Rancourt/spl-asdlc/commit/22a5fb5639f25d54fb55c3496ce41e64bc7b0171))
+
+
+### Chores
+
+* **deps:** bump actions/create-github-app-token from 3.2.0 to 3.4.0 ([#377](https://github.com/Martin-Rancourt/spl-asdlc/issues/377)) ([660bddf](https://github.com/Martin-Rancourt/spl-asdlc/commit/660bddf9a06df00023d988240cf4a57bc5501d34))
+
+
+### Continuous Integration
+
+* **deps:** check this repository's GitHub Actions daily (ASDLC-7P63) ([#368](https://github.com/Martin-Rancourt/spl-asdlc/issues/368)) ([c518908](https://github.com/Martin-Rancourt/spl-asdlc/commit/c51890890190570122960a4c8e547ddc1b0cb60c))
+
 ## [2.3.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.2.0...v2.3.0) (2026-12-16)
 
 ## v2.3.0-rc.1
