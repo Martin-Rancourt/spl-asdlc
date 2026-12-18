@@ -912,15 +912,26 @@ mod tests {
             "runner"
         });
         std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
-        let output = Command::new(&exe)
+        let mut child = Command::new(&exe);
+        child
             .args([
                 "--exact",
                 "update::tests::replacement_supervisor_child",
                 "--nocapture",
             ])
-            .env("SPL_TEST_SUPERVISOR", "old")
-            .output()
-            .unwrap();
+            .env("SPL_TEST_SUPERVISOR", "old");
+        // Parallel tests may fork while copy() has the output open: their
+        // pre-exec child briefly retains that fd on Linux (ETXTBSY).
+        let mut attempts = 0;
+        let output = loop {
+            match child.output() {
+                Err(error) if cfg!(unix) && error.raw_os_error() == Some(26) && attempts < 100 => {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => break result.unwrap(),
+            }
+        };
         assert!(output.status.success(), "{output:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(stdout.contains("replacement passes and wait"), "{stdout}");
