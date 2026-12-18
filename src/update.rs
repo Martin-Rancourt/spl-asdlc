@@ -809,6 +809,50 @@ fn period(
     Ok(())
 }
 
+/// Only a completed installation replaces the supervisor. Update failures keep
+/// the current image serving; replacement failures stop before any stale pass.
+fn update_supervisor(
+    exe: &Path,
+    major: u64,
+    install: impl FnOnce(&Path, u64) -> Result<Option<Version>, String>,
+    replace: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    match install(exe, major) {
+        Ok(Some(_)) => replace(),
+        Ok(None) => Ok(()),
+        Err(error) => {
+            eprintln!("update failed; keeping installed binary: {error}");
+            Ok(())
+        }
+    }
+}
+
+fn replace_supervisor(
+    exe: &Path,
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<(), String> {
+    let mut command = Command::new(exe);
+    command.args(args);
+    replace_command(command)
+}
+
+fn replace_command(mut command: Command) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(format!("replace supervisor: {}", command.exec()))
+    }
+    #[cfg(not(unix))]
+    {
+        // The installer moved the mapped old image to its versioned backup.
+        // Keep the service parent alive until its replacement exits.
+        let status = command
+            .status()
+            .map_err(|e| format!("replace supervisor: {e}"))?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
 /// Supervise short-lived ticks and syncs, checking updates before each
 /// pass. The supervisor itself remains tiny; all bridge work runs in the
 /// installed image.
@@ -820,15 +864,9 @@ pub fn runner(file: &Path) -> Result<(), String> {
         period(
             std::time::Duration::from_secs(config.interval_seconds),
             || {
-                let result = Command::new(&exe)
-                    .arg("update")
-                    .arg("--major")
-                    .arg(config.major.to_string())
-                    .status()
-                    .map_err(|e| e.to_string())?;
-                if !result.success() {
-                    eprintln!("update failed; keeping installed binary");
-                }
+                update_supervisor(&exe, config.major, update, || {
+                    replace_supervisor(&exe, std::env::args_os().skip(1))
+                })?;
                 run_passes(&exe, &config)
             },
             |deadline| wait_for_hints(&config, &exe, &mut failed, deadline),
@@ -840,6 +878,112 @@ pub fn runner(file: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn unchanged_or_failed_updates_never_relaunch() {
+        for result in [Ok(None), Err("offline".into())] {
+            update_supervisor(
+                Path::new("unused"),
+                1,
+                |_, _| result,
+                || panic!("must not relaunch without an installation"),
+            )
+            .unwrap();
+        }
+        assert!(
+            update_supervisor(
+                Path::new("unused"),
+                1,
+                |_, _| Ok(Some(Version::new(1, 1, 0))),
+                || Err("cannot launch".into()),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn installed_update_enters_the_replacement_supervisor() {
+        let dir = std::env::temp_dir().join(format!("spl-supervisor-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let cleanup = Stage(dir);
+        let exe = cleanup.0.join(if cfg!(windows) {
+            "runner.exe"
+        } else {
+            "runner"
+        });
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let mut child = Command::new(&exe);
+        child
+            .args([
+                "--exact",
+                "update::tests::replacement_supervisor_child",
+                "--nocapture",
+            ])
+            .env("SPL_TEST_SUPERVISOR", "old");
+        // Parallel tests may fork while copy() has the output open: their
+        // pre-exec child briefly retains that fd on Linux (ETXTBSY).
+        let mut attempts = 0;
+        let output = loop {
+            match child.output() {
+                Err(error) if cfg!(unix) && error.raw_os_error() == Some(26) && attempts < 100 => {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => break result.unwrap(),
+            }
+        };
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("replacement passes and wait"), "{stdout}");
+        assert!(!stdout.contains("stale supervisor continued"), "{stdout}");
+    }
+
+    #[test]
+    fn replacement_supervisor_child() {
+        let Ok(stage) = std::env::var("SPL_TEST_SUPERVISOR") else {
+            return;
+        };
+        if stage == "new" {
+            let config: RunnerConfig =
+                toml::from_str("major = 1\nfiles = ['config.toml']").unwrap();
+            period(
+                Duration::ZERO,
+                || {
+                    assert!(
+                        passes(&config)
+                            .iter()
+                            .any(|args| args.contains(&"--sync-pins".into()))
+                    );
+                    Ok(())
+                },
+                |_| println!("replacement passes and wait"),
+            )
+            .unwrap();
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        update_supervisor(
+            &exe,
+            1,
+            |path, _| {
+                // Exercise the mapped-image rename used by the Windows installer.
+                let backup = path.with_extension("previous-1.0.0");
+                std::fs::rename(path, &backup).unwrap();
+                std::fs::copy(&backup, path).unwrap();
+                Ok(Some(Version::new(1, 1, 0)))
+            },
+            || {
+                // This child is single-threaded except for the test harness;
+                // pass the replacement stage through its command environment.
+                let mut command = Command::new(&exe);
+                command.args(std::env::args_os().skip(1));
+                command.env("SPL_TEST_SUPERVISOR", "new");
+                replace_command(command)
+            },
+        )
+        .unwrap();
+        panic!("stale supervisor continued");
+    }
 
     #[test]
     fn a_short_pass_leaves_the_next_one_at_its_start_plus_the_interval() {
