@@ -92,6 +92,10 @@ impl World {
     }
 
     fn tick(&self, dry_run: bool) -> (Report, ActionLog) {
+        self.tick_with_pin_sync(dry_run, false)
+    }
+
+    fn tick_with_pin_sync(&self, dry_run: bool, sync_pins: bool) -> (Report, ActionLog) {
         let t = Tick {
             config: &self.config,
             repo: repo(),
@@ -111,7 +115,7 @@ impl World {
         } else {
             ActionLog::at(self.log_path.clone())
         };
-        let report = run(&t, &mut log);
+        let report = run_with_pin_sync(&t, &mut log, sync_pins);
         log.flush().unwrap();
         (report, log)
     }
@@ -7075,4 +7079,73 @@ fn a_changed_wait_starts_the_threshold_again() {
     let said = escalations(&w, "ABC-7");
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("head=head-7b"), "{}", said[0]);
+}
+
+/// Reconciliation must not starve the PR that aligns the pin.
+#[test]
+fn a_lagging_pin_with_a_green_approved_pin_pr_merges_through_the_normal_tick() {
+    let w = World::new();
+    w.github.pin_method(&repo(), "v2.0");
+    let mut pr = green(pull_request(7));
+    pr.head_ref = "chore/spl-asdlc-pin-update".into();
+    pr.author = Some(Actor {
+        login: bot("spl-asdlc"),
+        is_bot: true,
+    });
+    w.ticket("ABC-7", Status::InProgress, &pr);
+    w.open(pr.clone());
+    {
+        let mut state = w.github.state.borrow_mut();
+        state.commits.insert(
+            (repo(), "main".into()),
+            Ok(crate::github::Commit {
+                sha: "base".into(),
+                message: "chore: base".into(),
+                committer_date: None,
+                parents: Vec::new(),
+            }),
+        );
+        let path = ".github/workflows/pr-title.yml";
+        let old = state.everywhere[&(repo(), path.into())].clone();
+        state.files.insert(
+            (repo(), pr.head_ref.clone(), path.into()),
+            Ok(old.replace("@v2.0", &format!("@v{}", crate::embed::VERSION))),
+        );
+        state.files.insert(
+            (repo(), pr.head_ref.clone(), ".spl-asdlc/process.md".into()),
+            Ok(include_str!("../../docs/agents/process.md").into()),
+        );
+        state.pull_files.insert(
+            (repo(), pr.number),
+            Ok(vec![path.into(), ".spl-asdlc/process.md".into()]),
+        );
+    }
+    let (report, _) = w.tick_with_pin_sync(false, true);
+    assert!(report.ok(), "{report:?}");
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("pin-update PR #7 is current")),
+        "{report:?}"
+    );
+    assert!(!merged(&w), "the ordinary review must still be required");
+    assert!(!children_of(&w, "ABC-7").is_empty());
+    let pr = approved(&w, w.open_pr(7).unwrap());
+    w.github
+        .state
+        .borrow_mut()
+        .open_pulls
+        .insert(repo(), Ok(vec![pr]));
+    let (report, _) = w.tick_with_pin_sync(false, true);
+    assert!(report.ok(), "{report:?}");
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("pin-update PR #7 is current")),
+        "{report:?}"
+    );
+    assert!(merged(&w), "{:?}", w.github_writes());
+    assert_eq!(w.tracker.item("ABC-7").state.status, Some(Status::ToDeploy));
 }
