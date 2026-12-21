@@ -1201,6 +1201,9 @@ fn a_candidate_takes_the_version_of_its_cycles_newest_candidate() {
         "acme-v9.0.0-rc.1",
         &repo.git(&["commit-tree", "-m", "x", "HEAD^{tree}"]),
     ]);
+    // A fix after the newest candidate: the head carries none.
+    repo.write("src/fix.rs", "pub fn f() { () }\n");
+    repo.commit("another fix");
     let r = version(&repo);
     ok(&r);
     // 1.10.0 > 1.1.0: numeric, not textual.
@@ -1208,6 +1211,25 @@ fn a_candidate_takes_the_version_of_its_cycles_newest_candidate() {
     // Once that version is published, nothing is left to cut.
     repo.git(&["tag", "acme-v1.10.0"]);
     refused(&version(&repo), "is already published (acme-v1.10.0)");
+}
+
+/// ASDLC-32FE: a commit is cut once, whoever cut it. A head that already
+/// carries a candidate refuses the next cut; a fix merged after it cuts.
+#[test]
+fn a_candidate_on_a_head_that_already_carries_one_is_refused() {
+    let (repo, _origin) = cycle(true);
+    repo.write("src/fix.rs", "pub fn f() {}\n");
+    repo.commit("fix");
+    repo.git(&["tag", "-a", "acme-v1.1.0-rc.4", "-m", "Release candidate"]);
+    refused(
+        &version(&repo),
+        "already carries the candidate acme-v1.1.0-rc.4: a commit is cut once",
+    );
+    repo.write("src/fix.rs", "pub fn f() { () }\n");
+    repo.commit("another fix");
+    let r = version(&repo);
+    ok(&r);
+    assert_eq!(r.output("version").as_deref(), Some("1.1.0"), "{}", r.log);
 }
 
 #[test]

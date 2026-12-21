@@ -189,6 +189,16 @@ pub fn cut(
             }
         }
     }
+    // A person's cut since this pass read the candidates (ASDLC-32FE): the
+    // next tick takes their candidate over, never a second one on the head.
+    match newer_candidate(t, c) {
+        Ok(None) => {}
+        Ok(Some(_)) => return,
+        Err(e) => {
+            t.unreadable(report, &item.key, format!("the candidate tags: {e}"));
+            return;
+        }
+    }
     let workflow = &cfg.cut_workflow;
     let dispatched = t.act(
         log,
@@ -359,6 +369,21 @@ fn before_to_deploy(i: &Item) -> bool {
         ),
         None => !i.state.is_resolved(),
     }
+}
+
+/// The candidate tag newer than `c`, read again right before a dispatch: a
+/// cut a person (or another runner) made while this pass ran. `None` when
+/// `c` is still the newest candidate of the product.
+pub fn newer_candidate(t: &Tick, c: &Candidate) -> Result<Option<String>, String> {
+    let shape = Shape::of(&t.config.product.name, release::section(t));
+    let tags = t
+        .github
+        .tags(&t.repo, shape.candidate_tag_prefix())
+        .map_err(|e| e.to_string())?;
+    Ok(shape
+        .newest_candidate(tags.iter().map(|r| r.name.as_str()))
+        .map(|(tag, _, _)| tag)
+        .filter(|tag| *tag != c.tag))
 }
 
 /// Says once per branch head why the next candidate is not cut yet

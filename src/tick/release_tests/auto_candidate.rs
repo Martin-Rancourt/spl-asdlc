@@ -578,3 +578,71 @@ fn a_gate_fix_with_an_open_pr_still_holds_the_cut_and_says_so() {
     w.tick();
     assert_eq!(w.dispatches(), vec![DISPATCH.to_string()]);
 }
+
+/// ASDLC-32FE, the second half of budgetlify v1.52.0: a person cut the next
+/// candidate on the head before the bridge's pass. The bridge takes that
+/// candidate over and cuts nothing more on the same commit.
+#[test]
+fn a_persons_cut_on_the_head_is_taken_over_and_never_cut_again() {
+    let w = World::opened(&[AUTO]);
+    w.gate(vec![gate_run(1, CAND, "c1", Some("cancelled"))]);
+    w.reruns(vec![rerun_run(91, "completed")]);
+    w.suites(r#"{"failed":["unit"],"suites":[]}"#);
+    w.tick();
+    assert_eq!(w.gate_fixes().len(), 1, "the gate fix, with no PR");
+    w.blocking_finding_in("ABC-91", Status::InReview);
+    w.contract("ABC-91", true);
+    w.fix_pr("ABC-91", 42, Fix::Open);
+    w.fix_merged("f1");
+    w.tick();
+    assert!(w.dispatches().is_empty(), "{:?}", w.dispatches());
+    assert_eq!(w.hold_comments().len(), 1);
+
+    // The finding's fix merges, and a person cuts rc.2 on the new head
+    // before the bridge's next pass.
+    w.fix_pr_merges("ABC-91", 42, "c2");
+    w.cut_rc2();
+    let r = w.tick();
+    assert!(
+        w.dispatches().is_empty(),
+        "no second cut: {:?} {r:?}",
+        w.dispatches()
+    );
+    let release = w.release_item();
+    assert!(
+        w.tracker
+            .comments(&release.key)
+            .unwrap()
+            .iter()
+            .any(|c| c.by_bridge && c.body.starts_with(&format!("### Candidate `{CAND2}`"))),
+        "the person's candidate is taken over"
+    );
+    w.tick();
+    assert!(w.dispatches().is_empty(), "{:?}", w.dispatches());
+}
+
+/// ASDLC-32FE: the tags are read again right before a dispatch, so a cut a
+/// person made while the pass ran stops the bridge's.
+#[test]
+fn a_candidate_tagged_while_the_pass_ran_stops_the_dispatch() {
+    let w = World::opened(&[AUTO]);
+    let c = crate::tick::release::Candidate {
+        tag: CAND.into(),
+        version: crate::method::release::shape::Version::parse("1.2.0").unwrap(),
+        rc: 1,
+        sha: "c1".into(),
+        class: "routine".into(),
+        tagged_at: None,
+        first_rc: 1,
+    };
+    let t = w.tick_ctx();
+    assert_eq!(
+        crate::tick::auto_candidate::newer_candidate(&t, &c).unwrap(),
+        None
+    );
+    w.cut_rc2();
+    assert_eq!(
+        crate::tick::auto_candidate::newer_candidate(&w.tick_ctx(), &c).unwrap(),
+        Some(CAND2.to_string())
+    );
+}
