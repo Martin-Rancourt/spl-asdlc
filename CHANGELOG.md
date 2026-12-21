@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.4.1](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.4.0...v2.4.1) (2026-12-21)
+
+v2.4.1 fixes two reliability issues in the release runner:
+
+- After installing a new version on its own, the runner now restarts on that version right away, so the new behaviour applies without anyone restarting the service by hand.
+- When a workflow version update is pending in a repository, everything else keeps moving as usual there — PRs still get reviewed and merged, tickets still advance. Only a new release cut waits for the update to land.
+
+This release also includes internal tooling maintenance.
+
+La v2.4.1 corrige deux problèmes de fiabilité du runner de release :
+
+- Après avoir installé une nouvelle version tout seul, le runner redémarre maintenant aussitôt sur cette version, afin que le nouveau comportement s'applique sans qu'on ait à redémarrer le service à la main.
+- Quand une mise à jour de version des workflows est en attente dans un dépôt, tout le reste continue de bouger normalement — les PR sont toujours revues et fusionnées, les tickets avancent toujours. Seule une nouvelle coupe de release attend que la mise à jour arrive.
+
+Cette version inclut aussi de la maintenance d'outillage interne.
+
 ## [2.4.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.3.0...v2.4.0) (2026-12-17)
 
 ### v2.4.0
