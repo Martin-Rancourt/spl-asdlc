@@ -646,3 +646,137 @@ fn a_candidate_tagged_while_the_pass_ran_stops_the_dispatch() {
         Some(CAND2.to_string())
     );
 }
+
+/// ASDLC-5YDU: on Livela, whose short ids' codes carry letters, a blocking
+/// finding `in_progress` whose fix PR is not merged was lost by the cut:
+/// its blocker marker was read as digits only, so it never named the
+/// release item, while the GO's HOLD, reading the `blocks` relation, listed
+/// it as an open blocking issue. Both now read the release's open blockers
+/// from one source, and the marker is read whole: the cut holds and says
+/// which ticket it waits on.
+#[test]
+fn a_blocking_finding_the_hold_lists_as_open_keeps_the_next_candidate_from_being_cut_on_the_livela_tracker()
+ {
+    use crate::tracker::livela::{Livela, tests::MemStore};
+    use crate::tracker::{NewItem, StatusTable};
+
+    let w = World::opened(&[AUTO]);
+    w.fix_merged("f1");
+    let livela = Livela::new(MemStore::with_letter_codes(), "TD", StatusTable::identity());
+    let new = |title: &str, description: String| NewItem {
+        title: title.into(),
+        description,
+        labels: vec![LABEL.into()],
+        status: Status::InProgress,
+        priority: None,
+        assignee: None,
+        parent: None,
+        kind: ItemKind::Ticket,
+    };
+    let release = livela
+        .create_item(&new("Release acme v1.2.0", String::new()))
+        .unwrap();
+    assert!(
+        release.key.ends_with('T'),
+        "a code with a letter, as the core's: {}",
+        release.key
+    );
+    let finding = livela
+        .create_item(&new(
+            "Finding",
+            format!(
+                "{}\n\n## Goal\nFix the finding.\n\n## Acceptance criteria\n- [x] fixed\n\n## Business rules\nNo new rule.\n",
+                findings::blocker_marker(&release.key)
+            ),
+        ))
+        .unwrap();
+    livela
+        .relate(&finding.key, &release.key, RelationKind::Blocks)
+        .unwrap();
+    assert_eq!(
+        findings::parse_blocker_marker(&finding.description).as_deref(),
+        Some(release.key.as_str()),
+        "the marker names the release item whole"
+    );
+
+    let t = Tick {
+        tracker: &livela,
+        ..w.tick_ctx()
+    };
+    // What the GO's HOLD lists as open is what holds the cut.
+    let open: Vec<String> = crate::tick::release::open_blockers(&t, &release, LABEL)
+        .unwrap()
+        .into_iter()
+        .map(|b| b.item.key)
+        .collect();
+    assert_eq!(open, vec![finding.key.clone()]);
+    let pending =
+        crate::tick::auto_candidate::open_fixes(&t, &release, LABEL, BRANCH, &[]).unwrap();
+    assert_eq!(
+        pending,
+        vec![crate::tick::auto_candidate::Pending {
+            key: finding.key.clone(),
+            why: "no PR of it is merged into the release branch",
+        }]
+    );
+
+    let c = crate::tick::release::Candidate {
+        tag: CAND.into(),
+        version: crate::method::release::shape::Version::parse("1.2.0").unwrap(),
+        rc: 1,
+        sha: "c1".into(),
+        class: "routine".into(),
+        tagged_at: None,
+        first_rc: 1,
+    };
+    let decision = crate::method::release::go::GoDecision {
+        go: false,
+        release: "acme-v1.2.0".into(),
+        gate_green: true,
+        open_angles: Vec::new(),
+        missing_angles: Vec::new(),
+        verdict: VerdictState::NotNeeded,
+        blockers: vec![finding.key.clone()],
+        unlinked_blockers: Vec::new(),
+        fix_gaps: Vec::new(),
+        tip_gaps: Vec::new(),
+        retracted: None,
+        held: None,
+        policy: Default::default(),
+        forced: false,
+        carried: Vec::new(),
+        forced_by: None,
+        reasons: vec![format!("open blocking issues: {}", finding.key)],
+    };
+    let mut log = ActionLog::in_memory();
+    let mut report = Report::default();
+    crate::tick::auto_candidate::cut(
+        &t,
+        &mut log,
+        &mut report,
+        &release,
+        &c,
+        BRANCH,
+        LABEL,
+        &decision,
+        &[],
+    );
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(w.dispatches().is_empty(), "{:?}", w.dispatches());
+    let comments = livela.comments(&release.key).unwrap();
+    assert!(
+        !comments
+            .iter()
+            .any(|c| c.body.contains("spl-asdlc:auto-candidate")),
+        "no cut said"
+    );
+    assert!(
+        comments.iter().any(|c| c.by_bridge
+            && c.body.contains("spl-asdlc:candidate-held")
+            && c.body.contains(&format!(
+                "- {}: no PR of it is merged into the release branch",
+                finding.key
+            ))),
+        "the hold names the finding: {comments:?}"
+    );
+}

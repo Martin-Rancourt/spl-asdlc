@@ -28,6 +28,18 @@ fn the_marker_survives_a_human_reformatting_it() {
 }
 
 #[test]
+fn a_marker_naming_a_key_whose_code_carries_letters_is_read_whole() {
+    for key in ["TD-7T5E", "ABC-Z655", "QA-0A1B"] {
+        let m = blocker_marker(key);
+        assert_eq!(parse_blocker_marker(&m).as_deref(), Some(key), "{m}");
+        assert_eq!(
+            parse_blocker_marker(&format!("release_blocker:: **`{key}`**\n")).as_deref(),
+            Some(key)
+        );
+    }
+}
+
+#[test]
 fn requalifying_away_from_blocking_removes_the_marker_and_keeps_the_rest() {
     let desc = format!(
         "Intro.\n\n{}\n\n## Goal\nFix it.",

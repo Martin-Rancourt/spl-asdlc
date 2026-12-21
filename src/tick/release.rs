@@ -4235,12 +4235,72 @@ fn is_finding(i: &Item, label: &str, release: &str) -> bool {
         && findings::parse_blocker_marker(&i.description).as_deref() == Some(release)
 }
 
+/// An open blocker of the release item: what the GO's HOLD lists as open
+/// and what holds the bridge's next cut, read once by [`open_blockers`] for
+/// both (ASDLC-5YDU).
+pub struct OpenBlocker {
+    pub item: Item,
+    /// Whether it blocks the release item by a `blocks` relation; a blocking
+    /// finding whose relation is missing is not linked.
+    pub linked: bool,
+}
+
+/// The open blockers of the release item: every unresolved item that
+/// blocks it by a `blocks` relation (a finding, the bridge's note task, a
+/// relation a person laid), then every unresolved blocking finding of the
+/// release (the release `label` and the blocker marker naming the release
+/// item) whose relation is missing. The GO's HOLD and the next candidate
+/// cut both read them here, so the cut can never take for merged a blocker
+/// the HOLD calls open (ASDLC-5YDU). `Err((object, detail))` when the
+/// relations, a blocker or the release's items cannot be read.
+pub fn open_blockers(
+    t: &Tick,
+    item: &Item,
+    label: &str,
+) -> Result<Vec<OpenBlocker>, (String, String)> {
+    let relations = t
+        .tracker
+        .relations(&item.key)
+        .map_err(|e| (item.key.clone(), e.to_string()))?;
+    let mut out = Vec::new();
+    for b in &relations.blocked_by {
+        let i = t
+            .tracker
+            .get(&b.other)
+            .map_err(|e| (b.other.clone(), e.to_string()))?;
+        if !i.state.is_resolved() {
+            out.push(OpenBlocker {
+                item: i,
+                linked: true,
+            });
+        }
+    }
+    let items = t
+        .tracker
+        .list_by_label(label)
+        .map_err(|e| (item.key.clone(), e.to_string()))?;
+    for i in items
+        .into_iter()
+        .filter(|i| !i.state.is_resolved())
+        .filter(|i| {
+            findings::parse_blocker_marker(&i.description).as_deref() == Some(item.key.as_str())
+        })
+        .filter(|i| !relations.blocked_by.iter().any(|b| b.other == i.key))
+    {
+        out.push(OpenBlocker {
+            item: i,
+            linked: false,
+        });
+    }
+    Ok(out)
+}
+
 fn blockers_of(t: &Tick, report: &mut Report, item: &Item, c: &Candidate) -> Option<Blockers> {
     let label = vocabulary::release_label(&t.config.product.name, &c.version.to_string());
-    let relations = match t.tracker.relations(&item.key) {
-        Ok(r) => r,
-        Err(e) => {
-            t.unreadable(report, &item.key, e);
+    let open = match open_blockers(t, item, &label) {
+        Ok(open) => open,
+        Err((object, e)) => {
+            t.unreadable(report, &object, e);
             return None;
         }
     };
@@ -4252,54 +4312,34 @@ fn blockers_of(t: &Tick, report: &mut Report, item: &Item, c: &Candidate) -> Opt
         findings: Vec::new(),
     };
     let version = c.version.to_string();
-    for b in &relations.blocked_by {
-        match t.tracker.get(&b.other) {
-            Ok(i) if i.state.is_resolved() => {}
-            Ok(i) if note_merged(t, &i, &item.key, &version) => {}
-            Ok(i) => {
-                let finding = is_finding(&i, &label, &item.key);
-                match blocker_fix(t, report, item, &label, c, &i, true) {
-                    Fix::InCandidate => out.freed.push(i.key),
-                    Fix::Gap(gap) => {
-                        out.fix_gaps.push(gap);
-                        if finding {
-                            out.findings.push(i.key);
-                        }
-                    }
-                    Fix::NotMerged => {
-                        out.blockers.push(b.other.clone());
-                        if finding {
-                            out.findings.push(i.key);
-                        }
+    for OpenBlocker { item: i, linked } in open {
+        if linked {
+            if note_merged(t, &i, &item.key, &version) {
+                continue;
+            }
+            let finding = is_finding(&i, &label, &item.key);
+            match blocker_fix(t, report, item, &label, c, &i, true) {
+                Fix::InCandidate => out.freed.push(i.key),
+                Fix::Gap(gap) => {
+                    out.fix_gaps.push(gap);
+                    if finding {
+                        out.findings.push(i.key);
                     }
                 }
+                Fix::NotMerged => {
+                    if finding {
+                        out.findings.push(i.key.clone());
+                    }
+                    out.blockers.push(i.key);
+                }
             }
-            Err(e) => {
-                t.unreadable(report, &b.other, e);
-                return None;
-            }
-        }
-    }
-    let items = match t.tracker.list_by_label(&label) {
-        Ok(items) => items,
-        Err(e) => {
-            t.unreadable(report, &item.key, e);
-            return None;
-        }
-    };
-    for i in items
-        .into_iter()
-        .filter(|i| !i.state.is_resolved())
-        .filter(|i| {
-            findings::parse_blocker_marker(&i.description).as_deref() == Some(item.key.as_str())
-        })
-        .filter(|i| !relations.blocked_by.iter().any(|b| b.other == i.key))
-    {
-        match blocker_fix(t, report, item, &label, c, &i, false) {
-            Fix::InCandidate => out.freed.push(i.key),
-            _ => {
-                out.findings.push(i.key.clone());
-                out.unlinked.push(i.key);
+        } else {
+            match blocker_fix(t, report, item, &label, c, &i, false) {
+                Fix::InCandidate => out.freed.push(i.key),
+                _ => {
+                    out.findings.push(i.key.clone());
+                    out.unlinked.push(i.key);
+                }
             }
         }
     }

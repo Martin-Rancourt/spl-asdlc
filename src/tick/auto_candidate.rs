@@ -6,8 +6,10 @@
 //!
 //! Every fix of the release is merged when no gate-fix ticket of the
 //! release (a child of the release item carrying the gate-fix marker) and
-//! no blocking finding's ticket of the release (the release label and the
-//! blocker marker naming the release item) is still before To Deploy. A
+//! no open blocker of the release item, read as the GO reads them
+//! ([`release::open_blockers`], ASDLC-5YDU: a ticket that `blocks` it, the
+//! bridge's note task aside, or a blocking finding whose relation is
+//! missing), is still before To Deploy. A
 //! ticket still before To Deploy whose fix is merged into the release
 //! branch counts as merged on the same tick, before the PR pass moves its
 //! status, and a gate-fix ticket that no PR into the release branch names
@@ -30,7 +32,6 @@ use serde_json::json;
 
 use crate::action_log::ActionLog;
 use crate::github::PullRequest;
-use crate::method::release::findings;
 use crate::method::release::go::GoDecision;
 use crate::method::release::shape::Shape;
 use crate::method::texts;
@@ -41,6 +42,7 @@ use crate::tracker::Item;
 use super::link::{self, Linked};
 use super::merge::{for_tracker, tracker_said};
 use super::release::{self, Candidate};
+use super::release_note;
 use super::{Report, Tick};
 
 /// The marker of the cut the bridge dispatched for `branch` at `head`.
@@ -248,7 +250,8 @@ pub struct Pending {
 }
 
 /// The release's fix tickets whose fix is not merged yet: its gate-fix
-/// tickets and its blocking findings' tickets still before To Deploy,
+/// tickets and the release item's open blockers ([`release::open_blockers`],
+/// the very list the GO's HOLD reads, ASDLC-5YDU) still before To Deploy,
 /// unless their fix is merged into the release branch already (a PR merged
 /// into `branch` is linked to the ticket, no open PR into `branch` is, a
 /// draft included, and the state rules would put it To Deploy: every box of
@@ -258,7 +261,8 @@ pub struct Pending {
 /// nothing (ASDLC-32FE): its gate failed for a cause no code change fixes
 /// (the runner's timeout, a cancelled job), and only the next candidate's
 /// green gate closes it, so waiting on it would wait forever. A blocking
-/// finding's ticket always holds until its fix is merged. A state outside
+/// finding's ticket, or any blocker of the release item but the bridge's
+/// note task, always holds until its fix is merged. A state outside
 /// the status table counts as open unless the tracker resolved it, and a
 /// link that cannot be read is an error, never "not linked" (fail-closed).
 pub fn open_fixes(
@@ -269,24 +273,30 @@ pub fn open_fixes(
     merged_pulls: &[PullRequest],
 ) -> Result<Vec<Pending>, String> {
     let children = release::release_children(t, item).map_err(|e| format!("children: {e}"))?;
-    let gate_fixes = children
+    let mut before: Vec<(Item, bool)> = Vec::new();
+    for i in children
         .into_iter()
         .filter(|ch| texts::gate_fix_candidate(&ch.description).is_some())
-        .map(|i| (i, true));
-    let findings = t
-        .tracker
-        .list_by_label(label)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|i| {
-            findings::parse_blocker_marker(&i.description).as_deref() == Some(item.key.as_str())
-        })
-        .map(|i| (i, false));
-    let mut before: Vec<(Item, bool)> = Vec::new();
-    for (i, gate_fix) in gate_fixes.chain(findings) {
-        if !i.archived && before_to_deploy(&i) && !before.iter().any(|(b, _)| b.key == i.key) {
-            before.push((i, gate_fix));
+    {
+        if !i.archived && before_to_deploy(&i) {
+            before.push((i, true));
         }
+    }
+    // The release item's open blockers, as the GO's HOLD reads them
+    // (ASDLC-5YDU): one source, so a blocker the HOLD calls open is never
+    // taken for merged here. The bridge's note task is no fix: its note is
+    // written on the release branch after the cut, as bookkeeping.
+    let blockers =
+        release::open_blockers(t, item, label).map_err(|(object, e)| format!("{object}: {e}"))?;
+    for b in blockers {
+        let i = b.item;
+        if !before_to_deploy(&i) || before.iter().any(|(x, _)| x.key == i.key) {
+            continue;
+        }
+        if b.linked && !release_note::bridge_markers(t, &i, &item.key)?.is_empty() {
+            continue;
+        }
+        before.push((i, false));
     }
     if before.is_empty() {
         return Ok(Vec::new());
