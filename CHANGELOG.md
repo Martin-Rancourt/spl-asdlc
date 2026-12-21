@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.4.1](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.4.0...v2.4.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **runner:** replace supervisor after installing updates (ASDLC-7ME3) ([#382](https://github.com/Martin-Rancourt/spl-asdlc/issues/382)) ([7601ebc](https://github.com/Martin-Rancourt/spl-asdlc/commit/7601ebca51a354e14f516fa337ec9b9698a3d2b7))
+
+
+### Chores
+
+* **deps:** bump taiki-e/install-action from 2.91.1 to 2.91.3 ([#384](https://github.com/Martin-Rancourt/spl-asdlc/issues/384)) ([c88a9fd](https://github.com/Martin-Rancourt/spl-asdlc/commit/c88a9fdbe7e76cabaae7bc93df839ae59cc6ffb7))
+
+
+### Tests
+
+* **bridge:** merge approved pin updates during lag (ASDLC-NPRS) ([#383](https://github.com/Martin-Rancourt/spl-asdlc/issues/383)) ([117b4b5](https://github.com/Martin-Rancourt/spl-asdlc/commit/117b4b5b95be212cedd8618f74d692580558c78a))
+
 ## [2.4.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.3.0...v2.4.0) (2026-12-17)
 
 ### v2.4.0
