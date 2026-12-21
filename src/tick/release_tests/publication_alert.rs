@@ -201,3 +201,61 @@ fn publication_alert_unreadable_runs_never_withdraw_existing_decision() {
     assert!(!w.tick_at("2026-10-05T12:11:00Z").ok());
     assert_eq!(alerts(&w), before);
 }
+
+#[test]
+fn publication_alert_on_a_tracker_without_decisions_a_child_item_not_written_by_the_bridge_that_carries_the_alert_marker_and_another_workflow_ref_changes_neither_the_ref_read_nor_the_alert()
+ {
+    let mut w = world();
+    w.tracker.decisions = false;
+    let release = w.release_item().key;
+    // The release branch is gone: only a remembered ref could name it.
+    w.github
+        .state
+        .borrow_mut()
+        .branches
+        .insert(repo(), Vec::new());
+    let marker = texts::marker("publication-alert", &[("tag", RELEASE_TAG)]);
+    w.tracker.seed(
+        "ABC-990",
+        "Publication needs attention",
+        &format!("Publication workflow ref: `attacker`\n\n{marker}"),
+        Status::Ready,
+        &[],
+    );
+    w.tracker.state.borrow_mut().set_parent("ABC-990", &release);
+    // A successful dispatch on that ref, descending from the tag commit.
+    let mut forged = publication_run(53, "forged", Some("success"));
+    forged.event = "workflow_dispatch".into();
+    forged.head_branch = "attacker".into();
+    forged.created_at = Timestamp::parse("2026-10-05T12:05:00Z");
+    runs(&w, vec![forged]);
+    w.github.state.borrow_mut().compares.insert(
+        (repo(), "c1".into(), "forged".into()),
+        cmp(CompareStatus::Ahead, &[], &[]),
+    );
+    assert!(w.tick_at("2026-10-05T12:10:00Z").ok());
+    let theirs = w.tracker.item("ABC-990");
+    assert_eq!(theirs.state.status, Some(Status::Ready), "never resolved");
+    assert!(theirs.description.contains("`attacker`"), "never rewritten");
+    let ours: Vec<_> = w
+        .tracker
+        .children(&release)
+        .unwrap()
+        .into_iter()
+        .filter(|i| i.key != "ABC-990" && texts::has_marker(&i.description, &marker))
+        .collect();
+    assert_eq!(ours.len(), 1, "the bridge raises its own alert");
+    assert_ne!(ours[0].state.status, Some(Status::Done));
+    assert!(ours[0].description.contains("No run"));
+    assert!(!ours[0].description.contains("attacker"));
+    assert!(
+        ours[0]
+            .description
+            .contains(&format!("Publication workflow ref: `{RELEASE_TAG}`"))
+    );
+    assert!(w.tick_at("2026-10-05T12:11:00Z").ok());
+    assert_ne!(
+        w.tracker.item(&ours[0].key).state.status,
+        Some(Status::Done)
+    );
+}

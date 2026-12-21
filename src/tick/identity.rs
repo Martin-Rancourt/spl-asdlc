@@ -106,7 +106,7 @@ pub fn is(
 }
 
 /// Whether one of the bridge's comments on the item carries the marker.
-fn said(t: &Tick, key: &str, marker: &str) -> Result<bool, String> {
+pub(super) fn said(t: &Tick, key: &str, marker: &str) -> Result<bool, String> {
     let comments = t
         .tracker
         .comments(key)
