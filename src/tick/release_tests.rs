@@ -7639,7 +7639,12 @@ fn a_ticket_with_no_release_note_is_flagged_at_the_cut_and_the_release_goes_on()
 #[test]
 fn an_automatic_prs_ticket_keeps_the_generic_note_and_is_not_flagged() {
     let w = World::new();
-    let (_, description) = texts::pr_ticket(5, "Bump a dependency", "dependabot[bot]", PR5);
+    let (_, description) = texts::pr_ticket(
+        5,
+        "Bump a dependency",
+        &format!("{}[bot]", "dependabot"),
+        PR5,
+    );
     w.tracker
         .seed("ABC-5", "PR #5: Bump", &description, Status::ToDeploy, &[]);
     w.tracker.link("ABC-5", PR5);
