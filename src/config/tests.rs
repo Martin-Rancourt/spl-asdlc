@@ -1461,3 +1461,24 @@ fn the_automation_owners_are_optional_instance_keys() {
     let both = format!("{NEUTRAL}\n[automation]\nassignee = \"another-handle\"\n");
     assert_merge_refused_with(&both, &overlay, "automation.assignee: is set in both");
 }
+
+/// ASDLC-Z655. The binaries workflow is optional: none by default, a
+/// workflow file name when given.
+#[test]
+fn the_binaries_workflow_is_optional_and_a_workflow_file_name() {
+    let c = Config::parse(MINIMAL).unwrap();
+    assert_eq!(c.release.binaries_workflow, None);
+    let set = MINIMAL.replace(
+        "[release]\n",
+        "[release]\nbinaries_workflow = \"binaries.yml\"\n",
+    );
+    let c = Config::parse(&set).unwrap();
+    assert_eq!(c.release.binaries_workflow.as_deref(), Some("binaries.yml"));
+    assert_refused_with(
+        &MINIMAL.replace(
+            "[release]\n",
+            "[release]\nbinaries_workflow = \"binaries\"\n",
+        ),
+        "release.binaries_workflow",
+    );
+}

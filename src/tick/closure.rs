@@ -44,12 +44,7 @@ pub fn close(
     newer: Option<&Candidate>,
 ) {
     let readiness = ready_to_close(t, shape, c, published, newer);
-    let branch = readiness
-        .as_ref()
-        .ok()
-        .and_then(|w| w.as_ref())
-        .and_then(|w| w.branch.as_deref());
-    super::publication_alert::check(t, log, report, item, published, branch);
+    super::publication_alert::check(t, log, report, item, published);
     let object = item.key.clone();
     match readiness {
         Ok(None) => {}
