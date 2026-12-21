@@ -2,20 +2,19 @@
 
 ## [2.4.1](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.4.0...v2.4.1) (2026-12-21)
 
+v2.4.1 fixes two reliability issues in the release runner:
 
-### Bug Fixes
+- After installing a new version on its own, the runner now restarts on that version right away, so the new behaviour applies without anyone restarting the service by hand.
+- When a workflow version update is pending in a repository, everything else keeps moving as usual there — PRs still get reviewed and merged, tickets still advance. Only a new release cut waits for the update to land.
 
-* **runner:** replace supervisor after installing updates (ASDLC-7ME3) ([#382](https://github.com/Martin-Rancourt/spl-asdlc/issues/382)) ([7601ebc](https://github.com/Martin-Rancourt/spl-asdlc/commit/7601ebca51a354e14f516fa337ec9b9698a3d2b7))
+This release also includes internal tooling maintenance.
 
+La v2.4.1 corrige deux problèmes de fiabilité du runner de release :
 
-### Chores
+- Après avoir installé une nouvelle version tout seul, le runner redémarre maintenant aussitôt sur cette version, afin que le nouveau comportement s'applique sans qu'on ait à redémarrer le service à la main.
+- Quand une mise à jour de version des workflows est en attente dans un dépôt, tout le reste continue de bouger normalement — les PR sont toujours revues et fusionnées, les tickets avancent toujours. Seule une nouvelle coupe de release attend que la mise à jour arrive.
 
-* **deps:** bump taiki-e/install-action from 2.91.1 to 2.91.3 ([#384](https://github.com/Martin-Rancourt/spl-asdlc/issues/384)) ([c88a9fd](https://github.com/Martin-Rancourt/spl-asdlc/commit/c88a9fdbe7e76cabaae7bc93df839ae59cc6ffb7))
-
-
-### Tests
-
-* **bridge:** merge approved pin updates during lag (ASDLC-NPRS) ([#383](https://github.com/Martin-Rancourt/spl-asdlc/issues/383)) ([117b4b5](https://github.com/Martin-Rancourt/spl-asdlc/commit/117b4b5b95be212cedd8618f74d692580558c78a))
+Cette version inclut aussi de la maintenance d'outillage interne.
 
 ## [2.4.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.3.0...v2.4.0) (2026-12-17)
 
