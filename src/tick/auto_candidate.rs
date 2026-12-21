@@ -10,7 +10,10 @@
 //! blocker marker naming the release item) is still before To Deploy. A
 //! ticket still before To Deploy whose fix is merged into the release
 //! branch counts as merged on the same tick, before the PR pass moves its
-//! status ([`merged_on_branch`]). The
+//! status, and a gate-fix ticket that no PR into the release branch names
+//! holds nothing (ASDLC-32FE, [`open_fixes`]). While a ticket holds the
+//! cut, the bridge says which on the release item, once per branch head.
+//! The
 //! bridge never cuts a candidate already reaching its GO (the GO computed,
 //! or the release tag already there), nor past the last allowed pass
 //! (`release.max_rc_passes`): there the escalation hands the cycle to the
@@ -168,7 +171,11 @@ pub fn cut(
             return;
         }
     };
-    if !pending.is_empty() || !t.in_time() {
+    if !t.in_time() {
+        return;
+    }
+    if !pending.is_empty() {
+        hold(t, log, report, item, c, branch, &head, &pending);
         return;
     }
     let extra_marker = texts::marker("candidate-allowed", &[("after", &c.tag)]);
@@ -180,6 +187,16 @@ pub fn cut(
                 t.unreadable(report, &item.key, e);
                 return;
             }
+        }
+    }
+    // A person's cut since this pass read the candidates (ASDLC-32FE): the
+    // next tick takes their candidate over, never a second one on the head.
+    match newer_candidate(t, c) {
+        Ok(None) => {}
+        Ok(Some(_)) => return,
+        Err(e) => {
+            t.unreadable(report, &item.key, format!("the candidate tags: {e}"));
+            return;
         }
     }
     let workflow = &cfg.cut_workflow;
@@ -223,22 +240,39 @@ pub fn cut(
     );
 }
 
+/// A fix ticket of the release that holds the next cut, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub key: String,
+    pub why: &'static str,
+}
+
 /// The release's fix tickets whose fix is not merged yet: its gate-fix
 /// tickets and its blocking findings' tickets still before To Deploy,
-/// unless their fix is merged into the release branch already
-/// ([`merged_on_branch`]). A state outside the status table counts as
-/// open unless the tracker resolved it (fail-closed).
+/// unless their fix is merged into the release branch already (a PR merged
+/// into `branch` is linked to the ticket, no open PR into `branch` is, a
+/// draft included, and the state rules would put it To Deploy: every box of
+/// its contract outside `## Post deploy` checked, `ticket_state::decide`).
+///
+/// A gate-fix ticket that no PR into `branch` names, open or merged, holds
+/// nothing (ASDLC-32FE): its gate failed for a cause no code change fixes
+/// (the runner's timeout, a cancelled job), and only the next candidate's
+/// green gate closes it, so waiting on it would wait forever. A blocking
+/// finding's ticket always holds until its fix is merged. A state outside
+/// the status table counts as open unless the tracker resolved it, and a
+/// link that cannot be read is an error, never "not linked" (fail-closed).
 pub fn open_fixes(
     t: &Tick,
     item: &Item,
     label: &str,
     branch: &str,
     merged_pulls: &[PullRequest],
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<Pending>, String> {
     let children = release::release_children(t, item).map_err(|e| format!("children: {e}"))?;
     let gate_fixes = children
         .into_iter()
-        .filter(|ch| texts::gate_fix_candidate(&ch.description).is_some());
+        .filter(|ch| texts::gate_fix_candidate(&ch.description).is_some())
+        .map(|i| (i, true));
     let findings = t
         .tracker
         .list_by_label(label)
@@ -246,73 +280,65 @@ pub fn open_fixes(
         .into_iter()
         .filter(|i| {
             findings::parse_blocker_marker(&i.description).as_deref() == Some(item.key.as_str())
-        });
-    let mut before: Vec<Item> = Vec::new();
-    for i in gate_fixes.chain(findings) {
-        if !i.archived && before_to_deploy(&i) && !before.iter().any(|b| b.key == i.key) {
-            before.push(i);
+        })
+        .map(|i| (i, false));
+    let mut before: Vec<(Item, bool)> = Vec::new();
+    for (i, gate_fix) in gate_fixes.chain(findings) {
+        if !i.archived && before_to_deploy(&i) && !before.iter().any(|(b, _)| b.key == i.key) {
+            before.push((i, gate_fix));
         }
     }
     if before.is_empty() {
         return Ok(Vec::new());
     }
-    let merged = merged_on_branch(t, branch, merged_pulls, &before)?;
-    Ok(before
-        .into_iter()
-        .filter(|i| !merged.contains(&i.key))
-        .map(|i| i.key)
-        .collect())
-}
-
-/// The tickets of `pending` (each still before To Deploy) whose fix is
-/// merged into the release branch, though the PR pass, which runs after the
-/// release pass, has not moved their status yet: a PR merged into `branch`
-/// is linked to the ticket, no open PR into `branch` is (a draft included),
-/// and the state rules would put it To Deploy (every box of its contract
-/// outside `## Post deploy` checked, `ticket_state::decide`). A ticket
-/// whose fix PR is still open, or with no merged PR, stays pending. A link
-/// that cannot be read is an error, never "not linked" (fail-closed).
-fn merged_on_branch(
-    t: &Tick,
-    branch: &str,
-    merged_pulls: &[PullRequest],
-    pending: &[Item],
-) -> Result<Vec<String>, String> {
     let on_branch: Vec<&PullRequest> = merged_pulls
         .iter()
         .filter(|p| p.base_ref == branch)
         .collect();
-    if on_branch.is_empty() {
-        return Ok(Vec::new());
-    }
     let merged = tickets_of(t, &on_branch)?;
-    let complete: Vec<&Item> = pending
-        .iter()
-        .filter(|i| merged.iter().any(|k| k.eq_ignore_ascii_case(&i.key)))
-        .filter(|i| {
-            let facts = Facts {
-                open: &[],
-                open_known: true,
-                description: &i.description,
-                merged: true,
-            };
-            matches!(ticket_state::decide(&facts), Some((Status::ToDeploy, _)))
-        })
-        .collect();
-    if complete.is_empty() {
-        return Ok(Vec::new());
+    let linked = |keys: &[String], i: &Item| keys.iter().any(|k| k.eq_ignore_ascii_case(&i.key));
+    let complete = |i: &Item| {
+        let facts = Facts {
+            open: &[],
+            open_known: true,
+            description: &i.description,
+            merged: true,
+        };
+        matches!(ticket_state::decide(&facts), Some((Status::ToDeploy, _)))
+    };
+    // The open PRs into the branch matter only for a ticket that may be
+    // merged already or for a gate fix that no merged PR names.
+    let needs_open = before.iter().any(|(i, gate_fix)| {
+        (linked(&merged, i) && complete(i)) || (*gate_fix && !linked(&merged, i))
+    });
+    let in_flight = if needs_open {
+        let open = t
+            .github
+            .open_pulls(&t.repo, Some(branch))
+            .map_err(|e| format!("the open PRs of {branch}: {e}"))?;
+        let open: Vec<&PullRequest> = open.iter().filter(|p| p.base_ref == branch).collect();
+        tickets_of(t, &open)?
+    } else {
+        Vec::new()
+    };
+    let mut pending = Vec::new();
+    for (i, gate_fix) in before {
+        let is_merged = linked(&merged, &i);
+        let is_open = linked(&in_flight, &i);
+        let why = if is_open {
+            "a PR of it into the release branch is still open"
+        } else if is_merged && complete(&i) {
+            continue;
+        } else if is_merged {
+            "its PR is merged but a box of its contract is still open"
+        } else if gate_fix {
+            continue;
+        } else {
+            "no PR of it is merged into the release branch"
+        };
+        pending.push(Pending { key: i.key, why });
     }
-    let open = t
-        .github
-        .open_pulls(&t.repo, Some(branch))
-        .map_err(|e| format!("the open PRs of {branch}: {e}"))?;
-    let open: Vec<&PullRequest> = open.iter().filter(|p| p.base_ref == branch).collect();
-    let in_flight = tickets_of(t, &open)?;
-    Ok(complete
-        .into_iter()
-        .filter(|i| !in_flight.iter().any(|k| k.eq_ignore_ascii_case(&i.key)))
-        .map(|i| i.key.clone())
-        .collect())
+    Ok(pending)
 }
 
 /// The tickets `prs` are linked to (`link::ticket_item`), each PR resolved
@@ -343,6 +369,83 @@ fn before_to_deploy(i: &Item) -> bool {
         ),
         None => !i.state.is_resolved(),
     }
+}
+
+/// The candidate tag newer than `c`, read again right before a dispatch: a
+/// cut a person (or another runner) made while this pass ran. `None` when
+/// `c` is still the newest candidate of the product.
+pub fn newer_candidate(t: &Tick, c: &Candidate) -> Result<Option<String>, String> {
+    let shape = Shape::of(&t.config.product.name, release::section(t));
+    let tags = t
+        .github
+        .tags(&t.repo, shape.candidate_tag_prefix())
+        .map_err(|e| e.to_string())?;
+    Ok(shape
+        .newest_candidate(tags.iter().map(|r| r.name.as_str()))
+        .map(|(tag, _, _)| tag)
+        .filter(|tag| *tag != c.tag))
+}
+
+/// Says once per branch head why the next candidate is not cut yet
+/// (ASDLC-32FE): which fix tickets of the release it waits on, so that a
+/// held cut is never silent. A failed comment is retried at the next tick.
+#[allow(clippy::too_many_arguments)]
+fn hold(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    c: &Candidate,
+    branch: &str,
+    head: &str,
+    pending: &[Pending],
+) {
+    let marker = hold_marker(branch, head);
+    match tracker_said(t, &item.key, &marker) {
+        Ok(false) => {}
+        Ok(true) => return,
+        Err(e) => {
+            t.unreadable(report, &item.key, format!("comments: {e}"));
+            return;
+        }
+    }
+    let body = for_tracker(t, &hold_comment(branch, head, &c.tag, pending, &marker));
+    t.act(
+        log,
+        report,
+        &item.key,
+        "comment next candidate held",
+        json!({"ref": branch, "head": head, "waits_on": pending.iter().map(|p| p.key.as_str()).collect::<Vec<_>>()}),
+        || {
+            t.tracker
+                .comment(&item.key, &body)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    );
+}
+
+/// The marker of the hold the bridge said for `branch` at `head`.
+pub fn hold_marker(branch: &str, head: &str) -> String {
+    texts::marker("candidate-held", &[("branch", branch), ("head", head)])
+}
+
+/// The release item's record of a held cut.
+fn hold_comment(
+    branch: &str,
+    head: &str,
+    after: &str,
+    pending: &[Pending],
+    marker: &str,
+) -> String {
+    let lines: String = pending
+        .iter()
+        .map(|p| format!("- {}: {}\n", p.key, p.why))
+        .collect();
+    format!(
+        "### Next candidate held\n\n`{branch}` moved past `{after}` (now at `{head}`), but a fix of the release is not merged yet: \
+         the bridge cuts the next candidate once these are.\n\n{lines}\n{marker}"
+    )
 }
 
 /// The commit the release branch names now.
