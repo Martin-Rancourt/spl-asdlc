@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.5.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.4.1...v2.5.0) (2026-12-21)
+
+
+### Features
+
+* **runner:** wake a repository's pass on a local wake file (ASDLC-FUW6) ([#392](https://github.com/Martin-Rancourt/spl-asdlc/issues/392)) ([989bd33](https://github.com/Martin-Rancourt/spl-asdlc/commit/989bd336975deb1be1bdb0f5c05071ef3f465cbd))
+
+
+### Bug Fixes
+
+* **auto-candidate:** no hold on a gate fix with no PR, one candidate per commit (ASDLC-32FE) ([#389](https://github.com/Martin-Rancourt/spl-asdlc/issues/389)) ([c5b91f5](https://github.com/Martin-Rancourt/spl-asdlc/commit/c5b91f56ef7a61fcbb71c772420a1cf119f6f42a))
+* **auto-candidate:** the cut and the GO's hold read the release's open blockers from one source (ASDLC-5YDU) ([#394](https://github.com/Martin-Rancourt/spl-asdlc/issues/394)) ([7961eba](https://github.com/Martin-Rancourt/spl-asdlc/commit/7961ebac88ea3ec2c2eca2cf2db3616222000d2a))
+* **publication-alert:** retry on the tag or the default branch, then re-attest the binaries from the tag (ASDLC-Z655) ([#393](https://github.com/Martin-Rancourt/spl-asdlc/issues/393)) ([60741ef](https://github.com/Martin-Rancourt/spl-asdlc/commit/60741efc080a09c3437dafff44c890789adbe01a))
+* **publication-alert:** trust only the bridge's own alert tasks on a tracker without decisions (ASDLC-52RQ) ([#387](https://github.com/Martin-Rancourt/spl-asdlc/issues/387)) ([8b2939c](https://github.com/Martin-Rancourt/spl-asdlc/commit/8b2939c075aef636eb895aff1ca2f60df57c42c6))
+* **release-cut:** a second cut on the same head is a no-op, not a failure (ASDLC-4Q8D) ([#391](https://github.com/Martin-Rancourt/spl-asdlc/issues/391)) ([1db8762](https://github.com/Martin-Rancourt/spl-asdlc/commit/1db8762f478a0b3e3d43ef29b1156b7ced8770f0))
+* **release-note:** flag a ticket with no release note at the cut, never blocking (ASDLC-85UQ) ([#390](https://github.com/Martin-Rancourt/spl-asdlc/issues/390)) ([33e0e3b](https://github.com/Martin-Rancourt/spl-asdlc/commit/33e0e3b3df04c946c801364045645729726046a5))
+
+
+### Tests
+
+* **release-cut:** copy the origin with a mirror clone, not cp -R (ASDLC-5AYN) ([#385](https://github.com/Martin-Rancourt/spl-asdlc/issues/385)) ([770ad9b](https://github.com/Martin-Rancourt/spl-asdlc/commit/770ad9bab97d77cf9aeb4f43fe47bcece7058a8a))
+
 ## [2.4.1](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.4.0...v2.4.1) (2026-12-21)
 
 v2.4.1 fixes two reliability issues in the release runner:
