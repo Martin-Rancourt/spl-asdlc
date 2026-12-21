@@ -185,6 +185,7 @@ fn author_trap_dry_run_and_a_qualifying_person_approval_write_no_notices() {
         dry_run: true,
         method_texts: Default::default(),
         low_quota: false,
+        forbidden_words: Vec::new(),
     };
     let mut log = ActionLog::in_memory();
     run(&t, &mut log);

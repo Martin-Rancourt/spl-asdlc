@@ -376,6 +376,9 @@ impl<'a> Project<'a> {
             dry_run: false,
             method_texts: Default::default(),
             low_quota: false,
+            forbidden_words: crate::tick::release_note::parse_forbidden_words(
+                (self.env)(crate::tick::release_note::FORBIDDEN_WORDS_ENV).as_deref(),
+            ),
         })
     }
 }

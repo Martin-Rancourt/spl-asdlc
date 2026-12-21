@@ -527,16 +527,18 @@ pub fn read(
             .and_then(|step| counted(t, log, report, step, &owners).map(|w| (step, w)))
         {
             None => out.notes_ready = false,
-            Some((step, w)) => match super::release_note::Approved::parse(&w.value) {
-                Ok(note) => {
-                    out.note = Some(note);
-                    note_at = Some(w.at);
+            Some((step, w)) => {
+                match super::release_note::Approved::parse(&w.value, &t.forbidden_words) {
+                    Ok(note) => {
+                        out.note = Some(note);
+                        note_at = Some(w.at);
+                    }
+                    Err(e) => {
+                        say_invalid(t, log, report, step, w, &[e]);
+                        out.notes_ready = false;
+                    }
                 }
-                Err(e) => {
-                    say_invalid(t, log, report, step, w, &[e]);
-                    out.notes_ready = false;
-                }
-            },
+            }
         }
     }
     if release.note_reviewer.is_some()

@@ -71,6 +71,12 @@ pub struct Tick<'a> {
     /// Little is left of the GitHub quota ([`crate::quota::Pace::Low`]):
     /// the sweep of merged and closed PRs waits for a later tick.
     pub low_quota: bool,
+    /// Words no committed release note may carry, read from the host's
+    /// `SPL_ASDLC_FORBIDDEN_WORDS` ([`release_note::parse_forbidden_words`]):
+    /// the same list `scripts/check-no-instance-names.sh` reads in CI, which
+    /// never runs on a note the GO commits straight to the release branch
+    /// (ASDLC-8D5N). Empty when the host sets none.
+    pub forbidden_words: Vec<String>,
 }
 
 /// What a tick did, for its host.
