@@ -8,6 +8,7 @@ use crate::method::texts;
 use crate::method::vocabulary::Status;
 use crate::tracker::{Item, ItemKind, NewItem, Priority};
 
+use super::identity;
 use super::merge::for_tracker;
 use super::release::release_tag_commit;
 use super::{Report, Tick};
@@ -139,10 +140,15 @@ fn reconcile(
         .iter()
         .filter(|d| d.by_bridge && texts::has_marker(&d.question, &marker))
         .collect();
-    let tasks: Vec<_> = children
-        .iter()
-        .filter(|i| texts::has_marker(&i.description, &marker))
-        .collect();
+    // Only the alerts the bridge created: their identity comment, which
+    // only the bridge writes, carries the marker. A child item anyone else
+    // wrote with the marker is neither read nor written (ASDLC-52RQ).
+    let mut tasks = Vec::new();
+    for i in &children {
+        if texts::has_marker(&i.description, &marker) && identity::said(t, &i.key, &marker)? {
+            tasks.push(i);
+        }
+    }
     // A successful dispatch can delete its release branch before the
     // next tick; remember the workflow ref on the signal itself.
     let remembered = ours
@@ -243,25 +249,22 @@ fn reconcile(
                     .as_deref()
                     .unwrap_or(&t.config.owner.tracker_user);
                 let assignee = t.tracker.user(reference).ok();
-                t.act(
+                identity::create(
+                    t,
                     log,
                     report,
                     &item.key,
                     "create publication alert",
                     json!({"tag": release.tag}),
-                    || {
-                        t.tracker
-                            .create_item(&NewItem {
-                                title: format!("Publication needs attention: {}", release.tag),
-                                description: body,
-                                labels: Vec::new(),
-                                status: Status::Ready,
-                                priority: Some(Priority::Urgent),
-                                assignee,
-                                parent: Some(item.key.clone()),
-                                kind: ItemKind::Task,
-                            })
-                            .map_err(|e| e.to_string())
+                    &NewItem {
+                        title: format!("Publication needs attention: {}", release.tag),
+                        description: body,
+                        labels: Vec::new(),
+                        status: Status::Ready,
+                        priority: Some(Priority::Urgent),
+                        assignee,
+                        parent: Some(item.key.clone()),
+                        kind: ItemKind::Task,
                     },
                 )
                 .ok_or("could not create publication alert")?;
