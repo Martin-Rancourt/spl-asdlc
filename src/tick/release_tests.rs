@@ -14,6 +14,7 @@ use crate::github::{
 };
 use crate::method::release::gate;
 use crate::method::release::go::VerdictState;
+use crate::method::release::note;
 use crate::method::texts::{self, BridgeItem, protocol};
 use crate::method::vocabulary::Status;
 use crate::tracker::ItemKind;
@@ -2754,7 +2755,7 @@ fn a_ticket_with_nothing_to_deploy_is_never_embarked() {
     w.tracker.seed(
         "ABC-5",
         "Documentation",
-        "## Goal\nDocument it.\n\n## Acceptance criteria\n- [x] documented\n\n## Business rules\nNo new rule.\n",
+        "## Goal\nDocument it.\n\n## Acceptance criteria\n- [x] documented\n\n## Business rules\nNo new rule.\n\n## Release note\nThe guide explains it.\n",
         Status::Done,
         &["no-deploy"],
     );
@@ -2779,7 +2780,7 @@ fn a_ticket_with_nothing_to_deploy_is_never_embarked() {
     assert!(
         release
             .description
-            .contains("- **ABC-5** — Documentation: Document it. (#5)"),
+            .contains("- **ABC-5** — Documentation: The guide explains it. (#5)"),
         "{}",
         release.description
     );
@@ -7581,7 +7582,9 @@ fn repeated_ticks_over_two_candidates_list_each_candidate_once() {
 }
 
 #[test]
-fn the_note_names_a_readable_ticket_with_no_release_note_section_by_its_goal() {
+fn a_ticket_with_no_release_note_is_flagged_at_the_cut_and_the_release_goes_on() {
+    // ASDLC-85UQ: never described by its Goal, flagged in the note and on the
+    // release item with its link, and never blocking.
     let w = World::new();
     w.tracker.seed(
         "ABC-5",
@@ -7593,17 +7596,67 @@ fn the_note_names_a_readable_ticket_with_no_release_note_section_by_its_goal() {
     w.tracker.link("ABC-5", PR5);
     // The PR's review round, labelled with the release by an older bridge.
     linked_round(&w, Status::Done, true);
-    w.tick();
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
     let release = w.release_item();
+    let url = w.tracker.item("ABC-5").url;
+    let flagged = |key: &str| {
+        w.tracker
+            .comments(key)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.body.contains("have no release note"))
+            .collect::<Vec<_>>()
+    };
+    let said = flagged(&release.key);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].body.contains(&format!("[ABC-5]({url})")),
+        "{}",
+        said[0].body
+    );
+    assert!(said[0].body.contains("never blocks"), "{}", said[0].body);
+    let d = w.tracker.item(&release.key).description;
+    assert!(d.contains("- **ABC-5** — Shipped (#5)"), "{d}");
+    assert!(d.contains(note::MISSING_HEADING), "{d}");
+    assert!(d.contains(&format!("[ABC-5]({url})")), "{d}");
+    assert!(!d.contains("Ship it."), "the Goal is never the note: {d}");
     publish(&w);
     let r = w.tick();
     assert!(r.ok(), "{r:?}");
     let d = w.tracker.item(&release.key).description;
-    assert!(d.contains("- **ABC-5** — Shipped: Ship it. (#5)"), "{d}");
     assert!(!d.contains("ticket unreadable"), "{d}");
     assert!(!d.contains("ABC-21") && !d.contains("ABC-22"), "{d}");
     let sent = w.signal.sent.borrow().join("\n");
+    assert!(
+        sent.contains("ABC-5"),
+        "the release is published and its note sent: {sent}"
+    );
     assert!(!sent.contains("ticket unreadable"), "{sent}");
+    assert_eq!(flagged(&release.key).len(), 1, "said once per candidate");
+}
+
+#[test]
+fn an_automatic_prs_ticket_keeps_the_generic_note_and_is_not_flagged() {
+    let w = World::new();
+    let (_, description) = texts::pr_ticket(5, "Bump a dependency", "dependabot[bot]", PR5);
+    w.tracker
+        .seed("ABC-5", "PR #5: Bump", &description, Status::ToDeploy, &[]);
+    w.tracker.link("ABC-5", PR5);
+    linked_round(&w, Status::Done, true);
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    let release = w.release_item();
+    let d = w.tracker.item(&release.key).description;
+    assert!(d.contains("Internal tooling improvements."), "{d}");
+    assert!(!d.contains(note::MISSING_HEADING), "{d}");
+    assert!(
+        !w.tracker
+            .comments(&release.key)
+            .unwrap()
+            .iter()
+            .any(|c| c.body.contains("have no release note")),
+    );
 }
 
 const NEXT: &str = "acme-v1.3.0-rc.1";

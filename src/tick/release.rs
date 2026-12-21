@@ -4509,8 +4509,14 @@ fn note_into_item(
             return false;
         }
     };
-    match closure::note_block(t, shape, c) {
-        Ok(block) => closure::describe_note(t, log, report, &fresh, &block),
+    match closure::note_parts(t, shape, c) {
+        Ok(parts) => {
+            let carried = closure::describe_note(t, log, report, &fresh, &parts.block);
+            // Flagged, never blocking: whatever this comment does, what the
+            // caller waits on is the note in the item (ASDLC-85UQ).
+            closure::flag_missing_notes(t, log, report, &fresh, c, &parts.missing);
+            carried
+        }
         Err(e) => {
             t.unreadable(report, &item.key, format!("the release note: {e}"));
             false
