@@ -473,3 +473,108 @@ fn an_explicit_extra_candidate_works_without_auto_candidate() {
     };
     assert!(!crate::tick::auto_candidate::extra_candidate(&w.tick_ctx(), &item, &next).unwrap());
 }
+
+impl World {
+    /// The bridge's comments on the release item that say a cut is held.
+    fn hold_comments(&self) -> Vec<String> {
+        let release = self.release_item();
+        self.tracker
+            .comments(&release.key)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.by_bridge && c.body.contains("spl-asdlc:candidate-held"))
+            .map(|c| c.body)
+            .collect()
+    }
+
+    /// PR #`number` of `key` into the release branch, open until now,
+    /// merged: the branch at `head`.
+    fn fix_pr_merges(&self, key: &str, number: u64, head: &str) {
+        self.github
+            .state
+            .borrow_mut()
+            .open_pulls
+            .get_mut(&repo())
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .retain(|p| p.number != number);
+        self.fix_pr(key, number, Fix::Merged);
+        self.fix_merged(head);
+    }
+}
+
+/// ASDLC-32FE, the case of budgetlify v1.52.0: the candidate's gate is
+/// cancelled by the runner (a job's timeout), so every suite reads red and
+/// the bridge opens a gate-fix ticket that no PR will ever carry. A
+/// blocking finding's fix holds the cut while its PR is open, and the
+/// release item says so; once it merges, the next candidate is cut, the
+/// gate-fix ticket still open.
+#[test]
+fn a_gate_fix_with_no_pr_does_not_hold_the_cut_once_the_findings_fixes_are_merged() {
+    let w = World::opened(&[AUTO]);
+    w.gate(vec![gate_run(1, CAND, "c1", Some("cancelled"))]);
+    w.reruns(vec![rerun_run(91, "completed")]);
+    w.suites(r#"{"failed":["unit","integration"],"suites":[]}"#);
+    w.tick();
+    let fixes = w.gate_fixes();
+    assert_eq!(fixes.len(), 1, "the bridge opened the gate fix");
+    let gate_fix = fixes[0].key.clone();
+
+    w.blocking_finding_in("ABC-91", Status::InReview);
+    w.contract("ABC-91", true);
+    w.fix_pr("ABC-91", 42, Fix::Open);
+    w.fix_merged("f1");
+    w.tick();
+    assert!(w.dispatches().is_empty(), "{:?}", w.dispatches());
+    let holds = w.hold_comments();
+    assert_eq!(holds.len(), 1, "the hold is said: {holds:?}");
+    assert!(
+        holds[0].contains("- ABC-91: a PR of it into the release branch is still open"),
+        "{}",
+        holds[0]
+    );
+    assert!(
+        !holds[0].contains(&gate_fix),
+        "the gate fix with no PR holds nothing: {}",
+        holds[0]
+    );
+    // The same head: said once.
+    w.tick();
+    assert_eq!(w.hold_comments().len(), 1);
+
+    // The finding's fix merges into the release branch: the cut.
+    w.fix_pr_merges("ABC-91", 42, "f2");
+    let r = w.tick();
+    assert_eq!(w.dispatches(), vec![DISPATCH.to_string()], "{r:?}");
+    assert_eq!(w.cut_comments(), 1);
+    assert_eq!(w.hold_comments().len(), 1, "no hold said for the cut head");
+    assert_ne!(
+        w.tracker.item(&gate_fix).state.status,
+        Some(Status::Done),
+        "the next candidate's gate closes the gate fix, not the cut"
+    );
+}
+
+/// ASDLC-32FE: a gate-fix ticket that a PR into the release branch names
+/// still holds the cut while that PR is open, and the hold names it.
+#[test]
+fn a_gate_fix_with_an_open_pr_still_holds_the_cut_and_says_so() {
+    let w = red(&[AUTO]);
+    w.gate_fix_in("ABC-90", Status::InReview);
+    w.contract("ABC-90", true);
+    w.fix_pr("ABC-90", 41, Fix::Draft);
+    w.fix_merged("f1");
+    w.tick();
+    assert!(w.dispatches().is_empty(), "{:?}", w.dispatches());
+    let holds = w.hold_comments();
+    assert_eq!(holds.len(), 1, "{holds:?}");
+    assert!(
+        holds[0].contains("- ABC-90: a PR of it into the release branch is still open"),
+        "{}",
+        holds[0]
+    );
+    w.fix_pr_merges("ABC-90", 41, "f2");
+    w.tick();
+    assert_eq!(w.dispatches(), vec![DISPATCH.to_string()]);
+}
