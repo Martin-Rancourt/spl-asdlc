@@ -959,14 +959,23 @@ jobs:
           if [ ! -s "$work/ranked" ]; then
             refuse "No candidate of this cycle is on $BRANCH to take the version from: 'open' tags the first one. Abandon the cycle with git push origin --delete $BRANCH, then open a new one."
           fi
-          # One candidate per commit, whoever cut it (ASDLC-32FE): a head
-          # that already carries a candidate is gated already.
+          # One candidate per commit, whoever asks (ASDLC-32FE, ASDLC-4Q8D):
+          # a head that already carries a candidate is gated already. A
+          # second request is a no-op, not a failure: the run succeeds, cuts
+          # nothing and says so (a notice and the job summary).
           if ! git tag --points-at HEAD --list "$cand_glob" > "$work/on-head"; then
             refuse "Could not list the candidate tags on the head of $BRANCH."
           fi
           while read -r t; do
             if [[ "$t" =~ $cand_re ]]; then
-              refuse "The head of $BRANCH already carries the candidate $t: a commit is cut once. Merge a fix into $BRANCH, then cut the next candidate."
+              said="Nothing cut: the head of $BRANCH already carries the candidate $t, and a commit is cut once. Merge a fix into $BRANCH, then cut the next candidate."
+              echo "::notice title=Release cut skipped::$said"
+              echo "$said" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+              {
+                echo "proceed=false"
+                echo "skipped=$t"
+              } >> "$out"
+              exit 0
             fi
           done < "$work/on-head"
           sort "$work/ranked" > "$work/sorted"

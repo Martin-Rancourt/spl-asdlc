@@ -1213,23 +1213,31 @@ fn a_candidate_takes_the_version_of_its_cycles_newest_candidate() {
     refused(&version(&repo), "is already published (acme-v1.10.0)");
 }
 
-/// ASDLC-32FE: a commit is cut once, whoever cut it. A head that already
-/// carries a candidate refuses the next cut; a fix merged after it cuts.
+/// ASDLC-32FE, ASDLC-4Q8D: a commit is cut once, whoever asks. A second
+/// cut on a head that already carries a candidate succeeds, cuts nothing
+/// and says so; a fix merged after it cuts.
 #[test]
-fn a_candidate_on_a_head_that_already_carries_one_is_refused() {
+fn a_second_cut_on_the_same_head_creates_no_tag() {
     let (repo, _origin) = cycle(true);
     repo.write("src/fix.rs", "pub fn f() {}\n");
     repo.commit("fix");
     repo.git(&["tag", "-a", "acme-v1.1.0-rc.4", "-m", "Release candidate"]);
-    refused(
-        &version(&repo),
-        "already carries the candidate acme-v1.1.0-rc.4: a commit is cut once",
+    let r = version(&repo);
+    ok(&r);
+    assert!(
+        r.log.contains("::notice title=Release cut skipped::Nothing cut: the head of release/2026-10-07-12-00-utc already carries the candidate acme-v1.1.0-rc.4"),
+        "{}",
+        r.log
     );
+    assert_eq!(r.output("proceed").as_deref(), Some("false"), "{}", r.log);
+    assert_eq!(r.output("skipped").as_deref(), Some("acme-v1.1.0-rc.4"));
+    assert_eq!(r.output("version"), None, "no candidate is computed");
     repo.write("src/fix.rs", "pub fn f() { () }\n");
     repo.commit("another fix");
     let r = version(&repo);
     ok(&r);
     assert_eq!(r.output("version").as_deref(), Some("1.1.0"), "{}", r.log);
+    assert_eq!(r.output("proceed").as_deref(), Some("true"));
 }
 
 #[test]
