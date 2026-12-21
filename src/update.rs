@@ -629,44 +629,52 @@ impl QueueFailures {
 }
 
 /// Waits until `deadline`, the start of the next periodic pass. Queue
-/// workers only produce coalesced wake flags. GitHub work stays on the
-/// supervisor thread; event bodies can never become command arguments.
+/// workers and the local wake directory only produce coalesced wake flags.
+/// GitHub work stays on the supervisor thread; event bodies and wake files
+/// can never become command arguments.
 fn wait_for_hints(
     config: &RunnerConfig,
     exe: &Path,
     failed: &mut QueueFailures,
+    wake_dir: Option<&Path>,
     deadline: std::time::Instant,
 ) {
-    if config.queue_url.is_none() {
-        sleep_until(deadline);
-        return;
-    }
     let mut targets = Vec::new();
     let mut groups: std::collections::BTreeMap<String, Vec<PathBuf>> = Default::default();
     for file in &config.files {
-        if failed.skips(file) {
-            continue;
-        }
+        let queued = config.queue_url.is_some() && !failed.skips(file);
         match crate::config::Config::load(file) {
             Ok(mut project) => {
-                config.apply_queue(&mut project.bridge);
                 let group = groups
                     .entry(project.product.repository.to_ascii_lowercase())
                     .or_default();
-                if group.is_empty() {
+                let first = group.is_empty();
+                group.push(file.clone());
+                if queued && first {
+                    config.apply_queue(&mut project.bridge);
                     targets.push((file.clone(), project));
                 }
-                group.push(file.clone());
             }
-            Err(_) => {
+            Err(_) if queued => {
                 eprintln!(
                     "runner webhook queue: cannot load served configuration; periodic polling for an hour"
                 );
                 failed.insert(file.clone());
             }
+            // Without a queue, the periodic pass reports the configuration.
+            Err(_) => {}
         }
     }
-    wait_on_targets(
+    let mut wake = wake_dir.map(|dir| {
+        LocalWake::new(
+            dir,
+            groups
+                .iter()
+                .filter_map(|(repo, files)| Some((repo.clone(), files.first()?.clone())))
+                .collect(),
+        )
+    });
+    wait_on(
         targets,
         deadline,
         failed,
@@ -678,6 +686,7 @@ fn wait_for_hints(
                 &crate::host::process_env,
             )
         },
+        &mut || wake.as_mut().map(LocalWake::due).unwrap_or_default(),
         &mut |file| {
             let one = RunnerConfig {
                 major: config.major,
@@ -697,11 +706,95 @@ fn wait_for_hints(
     );
 }
 
+/// The local wake directory of the runner (`wake/` beside its runner file):
+/// a process on the same host (the tracker's runner, after a write the
+/// bridge acts on) creates the empty file `wake/<owner>__<repo>` (lowercase)
+/// to wake that repository's pass before the periodic deadline. The runner
+/// creates the directory, so its presence says the runner reads it; it
+/// removes a file as it takes the wake, and wakes a repository at most once
+/// per [`LocalWake::MIN_GAP`] (a file that comes sooner waits for it). A
+/// file's content is never read; a name no served repository has is left
+/// alone.
+struct LocalWake {
+    dir: PathBuf,
+    repos: Vec<(String, PathBuf)>,
+    last: std::collections::HashMap<String, std::time::Instant>,
+}
+
+impl LocalWake {
+    const MIN_GAP: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// `repos`: each served repository (lowercase `owner/name`) and the first
+    /// runner file that serves it.
+    fn new(dir: &Path, repos: Vec<(String, PathBuf)>) -> LocalWake {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("runner wake directory {}: {e}", dir.display());
+        }
+        LocalWake {
+            dir: dir.to_path_buf(),
+            repos,
+            last: Default::default(),
+        }
+    }
+
+    /// The file that wakes `repository` (`owner/name`).
+    fn file_name(repository: &str) -> String {
+        repository.to_ascii_lowercase().replace('/', "__")
+    }
+
+    /// The runner files to wake now: each repository whose wake file is
+    /// there and whose last local wake is older than the gap. Their files
+    /// are removed first, so a write after this read wakes again.
+    fn due(&mut self) -> Vec<PathBuf> {
+        let now = std::time::Instant::now();
+        let mut due = Vec::new();
+        for (repo, file) in &self.repos {
+            let path = self.dir.join(Self::file_name(repo));
+            if !path.exists() {
+                continue;
+            }
+            if self
+                .last
+                .get(repo)
+                .is_some_and(|at| now.duration_since(*at) < Self::MIN_GAP)
+            {
+                continue;
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    eprintln!("runner wake {}: {e}", path.display());
+                    continue;
+                }
+            }
+            self.last.insert(repo.clone(), now);
+            due.push(file.clone());
+        }
+        due
+    }
+}
+
+/// How often the wait looks at the local wake directory.
+const LOCAL_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[cfg(test)]
 fn wait_on_targets(
     targets: Vec<(PathBuf, crate::config::Config)>,
     deadline: std::time::Instant,
     failed: &mut QueueFailures,
     pull: &(impl Fn(&crate::config::Config, std::time::Duration) -> Result<bool, String> + Sync),
+    run: &mut impl FnMut(PathBuf),
+) {
+    wait_on(targets, deadline, failed, pull, &mut Vec::new, run)
+}
+
+fn wait_on(
+    targets: Vec<(PathBuf, crate::config::Config)>,
+    deadline: std::time::Instant,
+    failed: &mut QueueFailures,
+    pull: &(impl Fn(&crate::config::Config, std::time::Duration) -> Result<bool, String> + Sync),
+    local: &mut impl FnMut() -> Vec<PathBuf>,
     run: &mut impl FnMut(PathBuf),
 ) {
     use std::sync::{
@@ -745,8 +838,13 @@ fn wait_on_targets(
             }));
         }
         drop(tx);
-        while Instant::now() < deadline {
-            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let step = left.min(LOCAL_POLL);
+            match rx.recv_timeout(step) {
                 Ok((file, Some(e))) => {
                     if failed.insert(file) {
                         eprintln!("runner webhook queue: {e}; periodic polling for an hour");
@@ -758,10 +856,12 @@ fn wait_on_targets(
                     }
                     run(file);
                 }
-                Err(_) => {
-                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-                    break;
-                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                // No queue worker left: the local wake directory alone.
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(step),
+            }
+            for file in local() {
+                run(file);
             }
         }
         for worker in workers {
@@ -790,6 +890,7 @@ fn run_passes(exe: &Path, config: &RunnerConfig) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn sleep_until(deadline: std::time::Instant) {
     std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
 }
@@ -859,6 +960,8 @@ fn replace_command(mut command: Command) -> Result<(), String> {
 pub fn runner(file: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut failed = QueueFailures::default();
+    // `wake/` beside the runner file (`LocalWake`).
+    let wake_dir = file.parent().unwrap_or_else(|| Path::new("")).join("wake");
     loop {
         let config = RunnerConfig::read(file)?;
         period(
@@ -869,7 +972,7 @@ pub fn runner(file: &Path) -> Result<(), String> {
                 })?;
                 run_passes(&exe, &config)
             },
-            |deadline| wait_for_hints(&config, &exe, &mut failed, deadline),
+            |deadline| wait_for_hints(&config, &exe, &mut failed, Some(&wake_dir), deadline),
         )?;
     }
 }
@@ -1089,6 +1192,77 @@ mod tests {
         assert!(
             returned >= deadline,
             "the wake did not cut the periodic wait short"
+        );
+    }
+
+    /// A scratch directory under the system's temporary directory.
+    fn wake_scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "spl-asdlc-wake-{name}-{}-{:?}",
+            std::process::id(),
+            Instant::now()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn a_local_wake_file_wakes_its_repository_once_and_is_taken() {
+        let dir = wake_scratch("once");
+        let mut wake = LocalWake::new(
+            &dir,
+            vec![
+                ("acme/app".into(), "a.toml".into()),
+                ("acme/other".into(), "b.toml".into()),
+            ],
+        );
+        assert!(dir.is_dir(), "the runner creates its wake directory");
+        assert!(wake.due().is_empty(), "no file, no wake");
+        // A name no served repository has is left alone.
+        std::fs::write(dir.join("someone__else"), "").unwrap();
+        std::fs::write(dir.join(LocalWake::file_name("Acme/App")), "ignored").unwrap();
+        assert_eq!(wake.due(), vec![PathBuf::from("a.toml")]);
+        assert!(!dir.join("acme__app").exists(), "the wake is taken");
+        assert!(dir.join("someone__else").exists());
+        // Within the gap, a new file waits; it is not lost.
+        std::fs::write(dir.join("acme__app"), "").unwrap();
+        assert!(wake.due().is_empty());
+        assert!(dir.join("acme__app").exists());
+        // The gap past, it wakes.
+        wake.last.insert(
+            "acme/app".into(),
+            Instant::now() - LocalWake::MIN_GAP - Duration::from_secs(1),
+        );
+        assert_eq!(wake.due(), vec![PathBuf::from("a.toml")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_local_wake_runs_its_pass_before_the_deadline_without_a_queue() {
+        let started = Instant::now();
+        let duration = Duration::from_millis(1500);
+        let mut given = false;
+        let mut wakes = Vec::new();
+        wait_on(
+            Vec::new(),
+            started + duration,
+            &mut Default::default(),
+            &|_, _| panic!("no queue to pull"),
+            &mut || {
+                if given {
+                    Vec::new()
+                } else {
+                    given = true;
+                    vec![PathBuf::from("a.toml")]
+                }
+            },
+            &mut |file| wakes.push((file, started.elapsed())),
+        );
+        assert_eq!(wakes.len(), 1, "{wakes:?}");
+        assert!(wakes[0].1 < duration, "{wakes:?}");
+        assert!(
+            started.elapsed() >= duration,
+            "a wake does not cut the periodic wait short"
         );
     }
 
