@@ -282,6 +282,13 @@ pub struct Release {
     /// one, with every job that deploys skipped, retracts the release as a
     /// refused verification does (`05-release-cycle.md` §9). Empty: none.
     pub build_jobs: Vec<String>,
+    /// The workflow that builds the release's binaries and attests them,
+    /// dispatched on the release tag with `-f tag=<tag>`: the updaters
+    /// install only binaries attested from the tag. A publication resumed
+    /// from another ref must be followed by a run of it on the tag, which
+    /// the publication alert recommends and waits for. `None`: the project
+    /// attests no binaries, and the alert neither names nor waits for one.
+    pub binaries_workflow: Option<String>,
     /// The files besides Rust's own that `release prepare` writes the
     /// version into.
     pub version_files: Vec<VersionFile>,
@@ -1225,6 +1232,9 @@ impl Validator {
             raw.publish_workflow,
             "release-publish.yml",
         );
+        let binaries_workflow = raw
+            .binaries_workflow
+            .map(|w| self.workflow("release.binaries_workflow", Some(w), ""));
         let build_jobs = self.list("release.build_jobs", raw.build_jobs, Vec::new(), false);
         let gate_rerun_wait_minutes = self.positive(
             "release.gate_rerun_wait_minutes",
@@ -1257,6 +1267,7 @@ impl Validator {
             gate_rerun_workflow,
             gate_rerun_wait_minutes,
             publish_workflow,
+            binaries_workflow,
             build_jobs,
             version_files,
             changelog_sections,
