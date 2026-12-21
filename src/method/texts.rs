@@ -486,11 +486,13 @@ pub fn pr_ticket(number: u64, title: &str, author: &str, pr_url: &str) -> (Strin
          ## Non-goals\n- Anything beyond the PR's diff.\n\n\
          ## Acceptance criteria\n- [x] The PR's change is reviewed and merged with its checks green.\n\n\
          ## Business rules\n{absence}\n\n\
+         ## Release note\n{note}\n\n\
          ## Context\n- {keep}",
         marker = pr_ticket_marker(pr_url),
         keep = KEEP_MARKER,
         author = inert(author),
         absence = crate::method::business_rules::ABSENCE_DECLARATION,
+        note = INTERNAL_RELEASE_NOTE,
     );
     (title, body)
 }

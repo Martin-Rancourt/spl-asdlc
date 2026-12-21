@@ -788,25 +788,99 @@ fn release_note(
 
 /// The release note of a candidate (spec 05 §12): every PR of its range, the
 /// release's own bookkeeping apart. A ticket is named once with its PRs, by
-/// its `## Release note` snippet (its Goal when it has none), a ticket with
-/// nothing to deploy included; a PR no ticket describes is announced by its
-/// own `## Release note` section, or its title. `Err` when the range or a
-/// ticket could not be read: the note is never guessed.
+/// its `## Release note` snippet, a ticket with nothing to deploy included;
+/// one with none is flagged, never described by its Goal (ASDLC-85UQ), but
+/// the ticket of an automatic PR, which takes the generic note; a PR no
+/// ticket describes is announced by its own `## Release note` section, or
+/// its title. `Err` when the range or a ticket could not be read: the note
+/// is never guessed.
 pub(super) fn note_block(t: &Tick, shape: &Shape, c: &Candidate) -> Result<String, String> {
+    note_parts(t, shape, c).map(|n| n.block)
+}
+
+/// The note of a candidate and the tickets it flags for a missing note.
+pub(super) struct NoteParts {
+    pub block: String,
+    pub missing: Vec<TicketEntry>,
+}
+
+pub(super) fn note_parts(t: &Tick, shape: &Shape, c: &Candidate) -> Result<NoteParts, String> {
     let range = embarked_items(t, shape, c)?;
     let mut tickets = Vec::new();
     for (key, prs) in range.tickets.into_iter().chain(range.delivered) {
         let ticket = t.tracker.get(&key).map_err(|e| format!("{key}: {e}"))?;
         let snippet = crate::method::contract::release_note_snippet(&ticket.description);
+        let automatic = texts::identity_marker(&ticket.description)
+            .is_some_and(|m| m.starts_with("<!-- spl-asdlc:pr-ticket"));
         tickets.push(TicketEntry {
             id: key,
             title: ticket.title,
             snippet: Some(snippet),
-            goal: crate::method::contract::goal_summary(&ticket.description, 280),
+            url: ticket.url,
+            automatic,
             prs,
         });
     }
-    Ok(note::block(&c.tag, &tickets, &range.untracked))
+    let block = note::block(&c.tag, &tickets, &range.untracked);
+    let missing = note::missing(&tickets).into_iter().cloned().collect();
+    Ok(NoteParts { block, missing })
+}
+
+/// Say on the release item, once per candidate and list, which tickets have
+/// no release note (ASDLC-85UQ). Never blocking: a failed comment is a
+/// failure of this tick's report, retried at the next, and the cut, the GO
+/// and the publication go on.
+pub(super) fn flag_missing_notes(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    c: &Candidate,
+    missing: &[TicketEntry],
+) {
+    if missing.is_empty() {
+        return;
+    }
+    let ids = missing
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let marker = texts::marker("notes-missing", &[("tag", &c.tag), ("tickets", &ids)]);
+    match tracker_said(t, &item.key, &marker) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => {
+            t.unreadable(report, &item.key, e);
+            return;
+        }
+    }
+    let lines = missing
+        .iter()
+        .map(note::missing_line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let said = format!(
+        "{n} ticket(s) of `{tag}` have no release note. The release goes on: this never blocks the cut, \
+         the GO nor the publication. Write each ticket's `## Release note` section before publication; \
+         the note is rewritten at the next candidate and at the GO.\n\n{lines}",
+        n = missing.len(),
+        tag = c.tag,
+    );
+    let body = for_tracker(t, &format!("{said}\n\n{marker}"));
+    t.act(
+        log,
+        report,
+        &item.key,
+        "comment release notes missing",
+        json!({"tag": c.tag, "tickets": ids}),
+        || {
+            t.tracker
+                .comment(&item.key, &body)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    );
 }
 
 /// Splice the note's block into the release item's `## Release note`

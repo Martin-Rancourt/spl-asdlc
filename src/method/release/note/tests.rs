@@ -3,18 +3,19 @@
 
 use super::*;
 
-fn ticket(id: &str, snippet: Option<&str>, goal: &str, prs: &[u64]) -> TicketEntry {
+fn ticket(id: &str, snippet: Option<&str>, _goal: &str, prs: &[u64]) -> TicketEntry {
     TicketEntry {
         id: id.into(),
         title: format!("Title of {id}"),
         snippet: snippet.map(str::to_string),
-        goal: goal.into(),
+        url: format!("https://tracker.example/{id}"),
+        automatic: false,
         prs: prs.to_vec(),
     }
 }
 
 #[test]
-fn a_ticket_is_described_by_its_snippet_then_its_goal() {
+fn a_ticket_is_described_by_its_snippet_and_flagged_without_one() {
     let b = block(
         "acme-v1.2.3-rc.1",
         &[
@@ -25,8 +26,16 @@ fn a_ticket_is_described_by_its_snippet_then_its_goal() {
     );
     assert!(b.contains("- **ABC-2** — Title of ABC-2: You can now export. (#12)"));
     assert!(
-        b.contains("- **ABC-10** — Title of ABC-10: The goal says it. (#13, #14)"),
-        "a ticket of several PRs is one entry"
+        b.contains("- **ABC-10** — Title of ABC-10 (#13, #14)"),
+        "a ticket of several PRs is one entry, never described by its Goal: {b}"
+    );
+    assert!(!b.contains("The goal says it."), "{b}");
+    assert!(b.contains(&format!(
+        "{MISSING_HEADING}\n\n- [ABC-10](https://tracker.example/ABC-10) — Title of ABC-10: no release note"
+    )));
+    assert!(
+        !b.contains("[ABC-2]("),
+        "a ticket with its note is not flagged: {b}"
     );
     assert!(
         b.find("ABC-2").unwrap() < b.find("ABC-10").unwrap(),
@@ -241,4 +250,37 @@ fn an_end_marker_the_tracker_indented_into_the_last_bullet_is_found_and_rewritte
         );
         assert!(out.contains("Human text."), "{out}");
     }
+}
+
+// ---- ASDLC-85UQ ----
+
+#[test]
+fn an_automatic_prs_ticket_takes_the_generic_note_and_is_not_flagged() {
+    let mut bot = ticket("ABC-3", Some(""), "Ship https://x/pull/7", &[7]);
+    bot.automatic = true;
+    let b = block("rc", &[bot.clone()], &[]);
+    assert!(
+        b.contains("- **ABC-3** — Title of ABC-3: EN: Internal tooling improvements. FR: Amélioration de l'outillage interne. (#7)"),
+        "{b}"
+    );
+    assert!(!b.contains(MISSING_HEADING), "{b}");
+    assert!(missing(std::slice::from_ref(&bot)).is_empty());
+}
+
+#[test]
+fn an_unread_ticket_is_not_flagged_as_missing_its_note() {
+    let unread = ticket("ABC-1", None, "", &[7]);
+    assert!(missing(std::slice::from_ref(&unread)).is_empty());
+    assert!(!block("rc", &[unread], &[]).contains(MISSING_HEADING));
+}
+
+#[test]
+fn a_blank_section_counts_as_missing_and_the_list_is_in_the_notes_order() {
+    let tickets = [
+        ticket("ABC-10", Some("  \n "), "", &[2]),
+        ticket("ABC-2", Some(""), "", &[1]),
+        ticket("ABC-5", Some("Done."), "", &[3]),
+    ];
+    let ids: Vec<&str> = missing(&tickets).iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["ABC-2", "ABC-10"]);
 }

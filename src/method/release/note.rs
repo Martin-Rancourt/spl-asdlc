@@ -3,7 +3,8 @@
 //! shipped ticket's `## Release note` snippet, and for a PR no ticket
 //! describes its own `## Release note` section or its title — written into
 //! the release item before the GO publishes the release, and sent through
-//! the notifier when the release is published.
+//! the notifier when the release is published. A ticket with no snippet is
+//! flagged, never described by its Goal (ASDLC-85UQ).
 
 use crate::method::markdown::clip_words;
 
@@ -21,9 +22,50 @@ pub struct TicketEntry {
     /// The ticket's `## Release note` snippet, or `None` when the ticket could
     /// not be read.
     pub snippet: Option<String>,
-    /// The first paragraph of its Goal, used when it carries no snippet.
-    pub goal: String,
+    /// Where people read the ticket: the link the flag of a missing note
+    /// gives.
+    pub url: String,
+    /// The bridge opened it for the PR of an App that needs no ticket
+    /// (`spl-asdlc:pr-ticket`, a Dependabot PR say): with no snippet of its
+    /// own it takes the generic note, never flagged.
+    pub automatic: bool,
     pub prs: Vec<u64>,
+}
+
+impl TicketEntry {
+    /// Its release note is missing: read, not an automatic PR's ticket, and
+    /// its `## Release note` section absent or empty.
+    pub fn note_missing(&self) -> bool {
+        !self.automatic && self.snippet.as_deref().is_some_and(|s| s.trim().is_empty())
+    }
+}
+
+/// The tickets of the release whose release note is missing, in the note's
+/// order (ASDLC-85UQ): flagged, never blocking.
+pub fn missing(tickets: &[TicketEntry]) -> Vec<&TicketEntry> {
+    let mut out: Vec<&TicketEntry> = tickets.iter().filter(|t| t.note_missing()).collect();
+    out.sort_by_key(|t| ticket_order(&t.id));
+    out
+}
+
+/// The heading of the block's section that flags the missing notes.
+pub const MISSING_HEADING: &str = "### Release notes missing";
+
+/// One line per ticket with no release note, its link included.
+pub fn missing_line(t: &TicketEntry) -> String {
+    let title = if t.title.trim().is_empty() {
+        "(untitled)".to_string()
+    } else {
+        one_line(&t.title)
+    };
+    let link = if t.url.trim().is_empty() {
+        format!("**{}**", t.id)
+    } else {
+        format!("[{}]({})", t.id, one_line(&t.url))
+    };
+    format!(
+        "- {link} — {title}: no release note; write its `## Release note` section before publication."
+    )
 }
 
 /// A PR of the range that no ticket describes: the note announces it by its
@@ -77,10 +119,14 @@ pub fn block(candidate: &str, tickets: &[TicketEntry], untracked: &[Untracked]) 
                     t.id
                 )),
                 Some(snippet) => {
-                    let summary = if snippet.trim().is_empty() {
-                        one_line(&t.goal)
-                    } else {
+                    let summary = if !snippet.trim().is_empty() {
                         clip_words(&one_line(snippet), SUMMARY_MAX)
+                    } else if t.automatic {
+                        one_line(crate::method::texts::INTERNAL_RELEASE_NOTE)
+                    } else {
+                        // Never the Goal in its place: the ticket is flagged
+                        // below (ASDLC-85UQ).
+                        String::new()
                     };
                     if summary.is_empty() {
                         out.push(format!("- **{}** — {title}{prs}", t.id));
@@ -90,6 +136,13 @@ pub fn block(candidate: &str, tickets: &[TicketEntry], untracked: &[Untracked]) 
                 }
             }
         }
+    }
+    let missing = missing(&tickets);
+    if !missing.is_empty() {
+        out.push(String::new());
+        out.push(MISSING_HEADING.to_string());
+        out.push(String::new());
+        out.extend(missing.into_iter().map(missing_line));
     }
     if !untracked.is_empty() {
         out.push(String::new());
