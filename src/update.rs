@@ -1197,11 +1197,11 @@ mod tests {
 
     /// A scratch directory under the system's temporary directory.
     fn wake_scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "spl-asdlc-wake-{name}-{}-{:?}",
-            std::process::id(),
-            Instant::now()
-        ));
+        // Only characters every platform accepts in a file name.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("spl-asdlc-wake-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
