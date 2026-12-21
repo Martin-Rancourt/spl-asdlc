@@ -13,7 +13,7 @@ use super::report::Finding;
 use crate::method::business_rules::ABSENCE_DECLARATION;
 
 static BLOCKER_MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"release_blocker::\s*\**\s*`?([A-Z][A-Z0-9]{1,9}-\d+)`?").unwrap()
+    Regex::new(r"release_blocker::\s*\**\s*`?([A-Z][A-Z0-9]{1,9}-[A-Z0-9]+)`?").unwrap()
 });
 static FINDING_MARKER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -34,7 +34,10 @@ pub fn blocker_marker(release: &str) -> String {
 }
 
 /// The release a description says it blocks, read tolerantly (bold,
-/// backticks, spaces around the identifier).
+/// backticks, spaces around the identifier). The identifier is a tracker
+/// key whose code may carry letters (`TD-7T5E` on Livela) as well as digits
+/// (`ABC-100` on Linear): read as digits only, a Livela release key was
+/// never matched and its blocking findings were lost (ASDLC-5YDU).
 pub fn parse_blocker_marker(description: &str) -> Option<String> {
     BLOCKER_MARKER
         .captures(description)

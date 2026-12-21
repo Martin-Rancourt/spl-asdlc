@@ -54,6 +54,9 @@ pub(crate) struct MemStore {
     /// release id.
     steps: bool,
     step_items: Vec<(String, LivelaStep)>,
+    /// Whether its short ids' codes end with a letter (`TD-001T`), as the
+    /// core's do, rather than digits only (ASDLC-5YDU).
+    letter_codes: bool,
 }
 
 impl Default for MemStore {
@@ -82,11 +85,28 @@ impl Default for MemStore {
             keeps_links: false,
             steps: false,
             step_items: Vec::new(),
+            letter_codes: false,
         }
     }
 }
 
 impl MemStore {
+    /// A store whose short ids' codes carry a letter, as the core's do.
+    pub(crate) fn with_letter_codes() -> MemStore {
+        MemStore {
+            letter_codes: true,
+            ..MemStore::default()
+        }
+    }
+
+    fn short_id(&self, prefix: &str, id: &str) -> String {
+        if self.letter_codes {
+            format!("{prefix}-{}T", &id[5..])
+        } else {
+            format!("{prefix}-{}", &id[4..])
+        }
+    }
+
     fn id(&mut self) -> String {
         self.next += 1;
         format!("{:08}", self.next)
@@ -215,7 +235,7 @@ impl LivelaStore for MemStore {
         self.priorities.insert(id.clone(), priority);
         let item = LivelaItem {
             id: id.clone(),
-            short_id: format!("{prefix}-{}", &id[4..]),
+            short_id: self.short_id(&prefix, &id),
             title: title.into(),
             description: description.into(),
             status: status.into(),
@@ -409,7 +429,7 @@ impl LivelaStore for MemStore {
         self.fact(format!("create milestone {id}"));
         let item = LivelaItem {
             id: id.clone(),
-            short_id: format!("{prefix}-{}", &id[4..]),
+            short_id: self.short_id(&prefix, &id),
             title: title.into(),
             description: description.into(),
             status: "Open".into(),
