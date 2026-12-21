@@ -1627,23 +1627,33 @@ fn an_unreadable_default_branch_refuses_a_later_round() {
     let (repo, origin) = delta("docs/a.md");
     repo.git(&["tag", "acme-v1.1.0-rc.1"]);
     repo.git(&["push", "-q", "origin", "--tags"]);
-    // Tags still fetch from the copy; main cannot.
+    // Tags still fetch from the copy; main cannot. The copy is a mirror clone,
+    // not a file copy: the push may leave git's auto-maintenance running on
+    // the origin, whose lock files a `cp -R` can catch half-gone.
     let copy = Scratch::new("copy");
-    let out = std::process::Command::new("cp")
-        .args([
-            "-R",
-            &format!("{}/.", origin.0.display()),
-            &copy.0.display().to_string(),
-        ])
+    let out = std::process::Command::new("git")
+        .args(["clone", "-q", "--mirror"])
+        .arg(&origin.0)
+        .arg(&copy.0)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "git clone --mirror: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let out = std::process::Command::new("git")
         .args(["update-ref", "-d", "refs/heads/main"])
         .current_dir(&copy.0)
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "git update-ref: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     repo.git(&["remote", "set-url", "origin", &copy.0.display().to_string()]);
     refused(&compute(&repo, &[]), "Could not read origin/main");
 }
