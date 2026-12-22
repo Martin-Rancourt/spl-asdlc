@@ -2,18 +2,19 @@
 
 ## [2.6.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.5.0...v2.6.0) (2026-12-22)
 
+## v2.6.0
 
-### Bug Fixes
+- **Release QA now blocks only on real risk.** A finding only holds up a release when it comes from the candidate itself and risks losing data or an irreversible action. Everything else — including serious pre-existing issues — becomes a high-priority or urgent follow-up ticket instead of stalling the release, so fixes ship faster and more often.
+- **More reliable release consolidation.** The consolidation step now waits, from the moment a release candidate is created, for every QA angle to report in, and keeps a trace of what it waited for — closing a gap where consolidation could run before all the QA angles had finished.
+- **Release notes are now screened for forbidden words before they reach the release branch.** The same check already applied to pull requests now also runs on release notes committed directly to the release branch, so a careless or malicious note can no longer leak a private name or install detail.
+- Internal tooling improvements (CI dependency updates).
 
-* **release:** only hold candidates for new irreversible harm (ASDLC-B7DY) ([#398](https://github.com/Martin-Rancourt/spl-asdlc/issues/398)) ([6fcedf9](https://github.com/Martin-Rancourt/spl-asdlc/commit/6fcedf995b3d26a8f58ef04411fb8ce9d1c74010))
-* **release:** the consolidation step is born blocked by its angles, and its blocks stay (ASDLC-AW5J) ([#399](https://github.com/Martin-Rancourt/spl-asdlc/issues/399)) ([3c6c260](https://github.com/Martin-Rancourt/spl-asdlc/commit/3c6c260baea3ba2c0f7b266c53cc6b9af7c1d102))
-* **release-note:** check forbidden installation words too (ASDLC-WA4U) ([#388](https://github.com/Martin-Rancourt/spl-asdlc/issues/388)) ([06bbb06](https://github.com/Martin-Rancourt/spl-asdlc/commit/06bbb060dbfc47c495ae568dc6193d1084633070))
+## v2.6.0
 
-
-### Chores
-
-* **deps:** bump actions/create-github-app-token from 3.4.0 to 3.5.0 ([#397](https://github.com/Martin-Rancourt/spl-asdlc/issues/397)) ([314483b](https://github.com/Martin-Rancourt/spl-asdlc/commit/314483b769104a6ae5d5380f9505d030f5f65221))
-* **deps:** bump taiki-e/install-action from 2.91.3 to 2.91.4 ([#396](https://github.com/Martin-Rancourt/spl-asdlc/issues/396)) ([c4938e2](https://github.com/Martin-Rancourt/spl-asdlc/commit/c4938e295066a2c0c998c1e6a7cc2f378af3d0ed))
+- **La QA de release ne bloque plus que sur un vrai risque.** Un constat ne retient une release que s'il vient du candidat lui-même et risque une perte de données ou un geste irréversible. Tout le reste — y compris des problèmes sérieux déjà en production — devient un ticket de suivi prioritaire ou urgent plutôt que de retarder la release, pour livrer les correctifs plus vite et plus souvent.
+- **Consolidation de release plus fiable.** L'étape de consolidation attend désormais, dès la création d'un candidat de release, le rapport de chaque angle de QA, et garde la trace de ce qu'elle a attendu — ce qui ferme une brèche où la consolidation pouvait démarrer avant que tous les angles de QA aient terminé.
+- **Les notes de release sont maintenant filtrées contre les mots interdits avant d'atteindre la branche de release.** La même vérification déjà appliquée aux pull requests s'applique désormais aussi aux notes de release committées directement sur la branche de release, pour qu'une note négligente ou malveillante ne puisse plus faire fuiter un nom privé ou un détail d'installation.
+- Amélioration de l'outillage interne (mises à jour de dépendances CI).
 
 ## [2.5.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.4.1...v2.5.0) (2026-12-21)
 
