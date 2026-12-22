@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.6.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.5.0...v2.6.0) (2026-12-22)
+
+
+### Bug Fixes
+
+* **release:** only hold candidates for new irreversible harm (ASDLC-B7DY) ([#398](https://github.com/Martin-Rancourt/spl-asdlc/issues/398)) ([6fcedf9](https://github.com/Martin-Rancourt/spl-asdlc/commit/6fcedf995b3d26a8f58ef04411fb8ce9d1c74010))
+* **release:** the consolidation step is born blocked by its angles, and its blocks stay (ASDLC-AW5J) ([#399](https://github.com/Martin-Rancourt/spl-asdlc/issues/399)) ([3c6c260](https://github.com/Martin-Rancourt/spl-asdlc/commit/3c6c260baea3ba2c0f7b266c53cc6b9af7c1d102))
+* **release-note:** check forbidden installation words too (ASDLC-WA4U) ([#388](https://github.com/Martin-Rancourt/spl-asdlc/issues/388)) ([06bbb06](https://github.com/Martin-Rancourt/spl-asdlc/commit/06bbb060dbfc47c495ae568dc6193d1084633070))
+
+
+### Chores
+
+* **deps:** bump actions/create-github-app-token from 3.4.0 to 3.5.0 ([#397](https://github.com/Martin-Rancourt/spl-asdlc/issues/397)) ([314483b](https://github.com/Martin-Rancourt/spl-asdlc/commit/314483b769104a6ae5d5380f9505d030f5f65221))
+* **deps:** bump taiki-e/install-action from 2.91.3 to 2.91.4 ([#396](https://github.com/Martin-Rancourt/spl-asdlc/issues/396)) ([c4938e2](https://github.com/Martin-Rancourt/spl-asdlc/commit/c4938e295066a2c0c998c1e6a7cc2f378af3d0ed))
+
 ## [2.5.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.4.1...v2.5.0) (2026-12-21)
 
 This release makes the release pipeline itself more reliable and harder to fool. A gate failure caused by the CI runner no longer stalls progress for 18 minutes or risks producing two candidates on the same commit, and two simultaneous requests for a new candidate on unchanged code can no longer create duplicates either. A new candidate is never cut while a blocking security finding still waits for its fix. When a release fails to publish, the retry instructions it gives now actually work: they point to the right reference instead of one the publishing services refuse. Missing release notes are now flagged before publication instead of being silently replaced by technical text. On trackers without decision requests, a publication alert can no longer be cleared or redirected by an unrelated item someone else created. Finally, the release bridge can now react within about a second of a step it was waiting on finishing, instead of waiting up to five minutes for its next check — and a flaky internal test that could derail a release was fixed.
