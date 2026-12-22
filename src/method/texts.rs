@@ -180,7 +180,7 @@ fn marked_item(description: &str) -> Option<BridgeItem> {
 /// never a fact about it.
 static IDENTITY_MARKER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"spl-asdlc:(release-note|release|angle|consolidation|gate-fix|merge-back-fix|finding|pr-ticket|post-deploy-validation)((?: [a-z]+=[^\s`>]+)*)(?:[\s`]|$)",
+        r"spl-asdlc:(release-note|release|angle|consolidation|gate-fix|merge-back-fix|finding|pr-ticket|post-deploy-validation|publication-alert)((?: [a-z]+=[^\s`>]+)*)(?:[\s`]|$)",
     )
     .unwrap()
 });
@@ -486,11 +486,13 @@ pub fn pr_ticket(number: u64, title: &str, author: &str, pr_url: &str) -> (Strin
          ## Non-goals\n- Anything beyond the PR's diff.\n\n\
          ## Acceptance criteria\n- [x] The PR's change is reviewed and merged with its checks green.\n\n\
          ## Business rules\n{absence}\n\n\
+         ## Release note\n{note}\n\n\
          ## Context\n- {keep}",
         marker = pr_ticket_marker(pr_url),
         keep = KEEP_MARKER,
         author = inert(author),
         absence = crate::method::business_rules::ABSENCE_DECLARATION,
+        note = INTERNAL_RELEASE_NOTE,
     );
     (title, body)
 }
@@ -1529,7 +1531,8 @@ pub fn release_angle_step(
          participant the configuration gives this step to, or by a person who is its assignee, the coordinator or the \
          release's owner, counts: reassigning this step lets no other agent give its result. Any other author is told \
          once why it is ignored. An invalid report is said in a comment here and counts as a failed review until a valid one is \
-         written. The step goes Done when the release is published or a newer candidate is tagged. The coordinator \
+         written. Once the bridge takes your valid report, it moves the step To Deploy where the tracker has that status: \
+         nobody is served it again. The step goes Done when the release is published or a newer candidate is tagged. The coordinator \
          judges your findings afterwards, in the candidate's consolidation step.\n\n\
          ## Context\n- Candidate: `{candidate}`\n- Release label: `{label}`\n- Project notes: {notes}\n- The brief is on the release item.\n\n\
          {protocol}",

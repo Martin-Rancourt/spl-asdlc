@@ -18,7 +18,7 @@ Parts: LLM instructions only; this angle ships no workflow. A project's notes ad
 
 Grade against the project as it is configured. A protection the method lets a project turn off (a PR review, an approval, a required check, branch protection) makes a finding `should-fix` only when the project has it on for the path of the attack: read it where it is configured (`.spl-asdlc/config.toml`, the repository's rulesets, the workflow) before you count on it. Off, or not on that path (`review.angles = []`, a PR the bridge merges with no review), it stops nothing, the attack needs no other flaw, and the finding is a `blocker`. In the finding's `evidence`, name the protection you counted on and where you read its configuration.
 
-At a release candidate a `blocker` is blocking and the others are not (`review-release.md`).
+At a release candidate, a finding blocks only when the candidate introduces or worsens it compared with production AND shipping risks user data loss or an irreversible action or harm. All others are non-blocking, including pre-existing security findings, whatever their PR grade. Unknown provenance counts as introduced only on candidate-changed code. Record production evidence and propose urgent/high/normal priority as `review-release.md` and report schema 4 specify.
 
 ## Evidence
 

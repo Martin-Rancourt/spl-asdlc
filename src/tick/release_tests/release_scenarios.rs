@@ -16,6 +16,7 @@ impl Scenario {
         world.tracker.implementation_blocks = true;
         world.tracker.implementation_in_blocked_by = true;
         world.tracker.release_steps = true;
+        world.tracker.blocked_steps = true;
         world.note_people(false);
         world.owner_known();
         Self { world }
@@ -958,13 +959,169 @@ fn with_a_forbidden_words_list_configured_a_note_step_result_carrying_one_of_the
     s.assert_tagged("c1");
 }
 
-/// ASDLC-NJJX: the consolidation step is served to nobody while an angle
-/// step has no valid report, and is freed at the pass that finds the last
-/// one, with no human action; one angle reporting late keeps it held.
+/// ASDLC-AW5J: what was seen at a candidate of a real release, replayed. The
+/// coordinator's agent asks for its next item right after each write of the
+/// pass that creates the steps, and is never given the consolidation; once
+/// the last angle's report is taken it is given it at once. The blocks are
+/// there from the creation to the end.
 #[test]
 fn the_consolidation_is_held_until_every_angle_report_is_in() {
     use crate::tracker::steps::StepSpec;
     let mut s = Scenario::new();
+    s.cut_is_observed(CAND);
+    let cons = s.step_item(StepSpec::consolidation(CAND));
+    let security = s.step_item(StepSpec::angle("security", CAND)).key;
+    let product = s.step_item(StepSpec::angle("product", CAND)).key;
+    let status = |s: &Scenario, key: &str| s.world.tracker.item(key).state.status;
+    let mut both = vec![security.clone(), product.clone()];
+    both.sort();
+    let held = |s: &Scenario| {
+        let r = s.world.tracker.relations(&cons.key).unwrap();
+        let mut b: Vec<String> = r
+            .blocked_by_implementation
+            .into_iter()
+            .map(|r| r.other)
+            .collect();
+        b.sort();
+        assert_eq!(b, both, "every block stays, freed or not");
+        !s.world.tracker.servable(&cons.key)
+    };
+    let created: Vec<String> = s
+        .world
+        .tracker
+        .writes()
+        .into_iter()
+        .filter(|w| w.starts_with("create step") && w.contains("onsolidation"))
+        .collect();
+    assert!(
+        created.len() == 1 && both.iter().all(|k| created[0].contains(k.as_str())),
+        "created with both blocks: {created:?}"
+    );
+    assert!(held(&s));
+    assert!(
+        s.world.tracker.consolidations_served().is_empty(),
+        "never served between two writes of the pass"
+    );
+    let before = s.world.tracker.writes().len();
+    s.tick("a pass with no report changes nothing");
+    assert_eq!(s.world.tracker.writes().len(), before);
+
+    // An invalid report is no report.
+    let item = s.step_item(StepSpec::angle("product", CAND));
+    let invalid =
+        Scenario::report_json(CAND, "product", "").replace(r#"["the whole project"]"#, "[]");
+    s.give_result(&item, &invalid);
+    s.tick("invalid product report");
+    assert!(held(&s));
+    assert_eq!(status(&s, &product), Some(Status::Ready));
+
+    s.give_angle_report(CAND, "security", "");
+    assert_eq!(status(&s, &security), Some(Status::ToDeploy));
+    assert!(held(&s), "product still late");
+    s.give_angle_report(CAND, "product", "");
+    assert_eq!(status(&s, &product), Some(Status::ToDeploy));
+    assert!(!held(&s), "served at once, with no human action");
+
+    // A report written again, invalid: its angle works again, and holds.
+    s.give_result(&item, &invalid);
+    s.tick("product report no longer valid");
+    assert_eq!(status(&s, &product), Some(Status::InProgress));
+    assert!(held(&s));
+    s.give_angle_report(CAND, "product", "");
+    assert!(!held(&s));
+
+    s.give_verdict(CAND, "go", "");
+    held(&s);
+    assert!(
+        !s.world
+            .tracker
+            .writes()
+            .iter()
+            .any(|w| w.starts_with("unrelate")),
+        "no block is ever removed"
+    );
+    // The candidate over, its angle steps close as every step does.
+    s.approve_note(CAND);
+    s.tick("tag");
+    s.tick("after the publication");
+    for key in [&security, &product] {
+        assert_eq!(status(&s, key), Some(Status::Done), "{key}");
+    }
+}
+
+/// ASDLC-AW5J: a step closed with no report is no report: it is served
+/// again and holds the consolidation, while one a person canceled is left.
+#[test]
+fn an_angle_step_done_without_a_report_goes_back_to_work() {
+    use crate::tracker::steps::StepSpec;
+    let s = Scenario::new();
+    s.cut_is_observed(CAND);
+    let cons = s.step_item(StepSpec::consolidation(CAND)).key;
+    let security = s.step_item(StepSpec::angle("security", CAND)).key;
+    let product = s.step_item(StepSpec::angle("product", CAND)).key;
+    s.world
+        .tracker
+        .set_status(&security, Status::Done, None)
+        .unwrap();
+    s.world
+        .tracker
+        .set_status(&product, Status::Canceled, None)
+        .unwrap();
+    s.tick("a pass after the two closings");
+    let status = |key: &str| s.world.tracker.item(key).state.status;
+    assert_eq!(status(&security), Some(Status::InProgress));
+    assert_eq!(status(&product), Some(Status::Canceled));
+    assert!(!s.world.tracker.servable(&cons));
+}
+
+/// ASDLC-AW5J: a candidate in flight when the runner learns to create
+/// blocked steps: the blocks an older bridge laid become implementation
+/// blocks, those it removed come back, already freed.
+#[test]
+fn a_candidate_created_before_blocked_steps_gets_its_blocks() {
+    use crate::tracker::steps::StepSpec;
+    let mut s = Scenario::new();
+    s.world.tracker.blocked_steps = false;
+    s.cut_is_observed(CAND);
+    s.give_angle_report(CAND, "security", "");
+    s.world.tracker.blocked_steps = true;
+    s.tick("the runner is updated");
+    let cons = s.step_item(StepSpec::consolidation(CAND)).key;
+    let r = s.world.tracker.relations(&cons).unwrap();
+    assert_eq!(r.blocked_by_implementation.len(), 2, "{r:?}");
+    assert!(!s.world.tracker.servable(&cons), "product still late");
+    s.give_angle_report(CAND, "product", "");
+    assert!(s.world.tracker.servable(&cons));
+}
+
+/// ASDLC-AW5J: an angle step that could not be created would not block the
+/// consolidation: neither exists until the pass that creates both.
+#[test]
+fn the_consolidation_waits_for_every_angle_step_to_exist() {
+    let s = Scenario::new();
+    s.world
+        .tracker
+        .state
+        .borrow_mut()
+        .failing_writes
+        .push("create step".into());
+    s.world.tick();
+    s.world.tick();
+    assert!(s.steps(CAND).is_empty());
+    s.world.tracker.state.borrow_mut().failing_writes.clear();
+    s.tick("the tracker is back");
+    assert_eq!(s.steps(CAND).len(), 3);
+    assert!(s.world.tracker.consolidations_served().is_empty());
+}
+
+/// ASDLC-NJJX: the consolidation step is served to nobody while an angle
+/// step has no valid report, and is freed at the pass that finds the last
+/// one, with no human action; one angle reporting late keeps it held.
+#[test]
+fn a_runner_that_creates_no_blocked_step_has_its_blocks_laid_and_removed_by_hand() {
+    use crate::tracker::steps::StepSpec;
+    let mut s = Scenario::new();
+    s.world.tracker.blocked_steps = false;
     s.cut_is_observed(CAND);
     let cons = s.step_item(StepSpec::consolidation(CAND));
     let security = s.step_item(StepSpec::angle("security", CAND)).key;
@@ -985,6 +1142,23 @@ fn the_consolidation_is_held_until_every_angle_report_is_in() {
     let mut both = vec![security.clone(), product.clone()];
     both.sort();
     assert_eq!(blockers(&s), both, "held by both angles once created");
+    // Laid right after the creation, before any other write of the pass.
+    let writes = s.world.tracker.writes();
+    let created = writes
+        .iter()
+        .position(|w| w.starts_with("create step") && w.contains("onsolidation"))
+        .expect("the consolidation is created");
+    assert!(
+        writes[created + 1..created + 3]
+            .iter()
+            .all(|w| w.starts_with("relate ") && w.ends_with(&cons.key)),
+        "{writes:#?}"
+    );
+    assert_eq!(
+        s.world.tracker.consolidations_served(),
+        vec![cons.key.clone()],
+        "between its creation and its blocks, an older runner still serves it"
+    );
     s.tick("a pass with no report changes nothing");
     assert_eq!(blockers(&s), both);
 

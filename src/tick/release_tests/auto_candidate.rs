@@ -474,3 +474,310 @@ fn an_explicit_extra_candidate_works_without_auto_candidate() {
     };
     assert!(!crate::tick::auto_candidate::extra_candidate(&w.tick_ctx(), &item, &next).unwrap());
 }
+
+impl World {
+    /// The bridge's comments on the release item that say a cut is held.
+    fn hold_comments(&self) -> Vec<String> {
+        let release = self.release_item();
+        self.tracker
+            .comments(&release.key)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.by_bridge && c.body.contains("spl-asdlc:candidate-held"))
+            .map(|c| c.body)
+            .collect()
+    }
+
+    /// PR #`number` of `key` into the release branch, open until now,
+    /// merged: the branch at `head`.
+    fn fix_pr_merges(&self, key: &str, number: u64, head: &str) {
+        self.github
+            .state
+            .borrow_mut()
+            .open_pulls
+            .get_mut(&repo())
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .retain(|p| p.number != number);
+        self.fix_pr(key, number, Fix::Merged);
+        self.fix_merged(head);
+    }
+}
+
+/// ASDLC-32FE, the case of budgetlify v1.52.0: the candidate's gate is
+/// cancelled by the runner (a job's timeout), so every suite reads red and
+/// the bridge opens a gate-fix ticket that no PR will ever carry. A
+/// blocking finding's fix holds the cut while its PR is open, and the
+/// release item says so; once it merges, the next candidate is cut, the
+/// gate-fix ticket still open.
+#[test]
+fn a_gate_fix_with_no_pr_does_not_hold_the_cut_once_the_findings_fixes_are_merged() {
+    let w = World::opened(&[AUTO]);
+    w.gate(vec![gate_run(1, CAND, "c1", Some("cancelled"))]);
+    w.reruns(vec![rerun_run(91, "completed")]);
+    w.suites(r#"{"failed":["unit","integration"],"suites":[]}"#);
+    w.tick();
+    let fixes = w.gate_fixes();
+    assert_eq!(fixes.len(), 1, "the bridge opened the gate fix");
+    let gate_fix = fixes[0].key.clone();
+
+    w.blocking_finding_in("ABC-91", Status::InReview);
+    w.contract("ABC-91", true);
+    w.fix_pr("ABC-91", 42, Fix::Open);
+    w.fix_merged("f1");
+    w.tick();
+    assert!(w.dispatches().is_empty(), "{:?}", w.dispatches());
+    let holds = w.hold_comments();
+    assert_eq!(holds.len(), 1, "the hold is said: {holds:?}");
+    assert!(
+        holds[0].contains("- ABC-91: a PR of it into the release branch is still open"),
+        "{}",
+        holds[0]
+    );
+    assert!(
+        !holds[0].contains(&gate_fix),
+        "the gate fix with no PR holds nothing: {}",
+        holds[0]
+    );
+    // The same head: said once.
+    w.tick();
+    assert_eq!(w.hold_comments().len(), 1);
+
+    // The finding's fix merges into the release branch: the cut.
+    w.fix_pr_merges("ABC-91", 42, "f2");
+    let r = w.tick();
+    assert_eq!(w.dispatches(), vec![DISPATCH.to_string()], "{r:?}");
+    assert_eq!(w.cut_comments(), 1);
+    assert_eq!(w.hold_comments().len(), 1, "no hold said for the cut head");
+    assert_ne!(
+        w.tracker.item(&gate_fix).state.status,
+        Some(Status::Done),
+        "the next candidate's gate closes the gate fix, not the cut"
+    );
+}
+
+/// ASDLC-32FE: a gate-fix ticket that a PR into the release branch names
+/// still holds the cut while that PR is open, and the hold names it.
+#[test]
+fn a_gate_fix_with_an_open_pr_still_holds_the_cut_and_says_so() {
+    let w = red(&[AUTO]);
+    w.gate_fix_in("ABC-90", Status::InReview);
+    w.contract("ABC-90", true);
+    w.fix_pr("ABC-90", 41, Fix::Draft);
+    w.fix_merged("f1");
+    w.tick();
+    assert!(w.dispatches().is_empty(), "{:?}", w.dispatches());
+    let holds = w.hold_comments();
+    assert_eq!(holds.len(), 1, "{holds:?}");
+    assert!(
+        holds[0].contains("- ABC-90: a PR of it into the release branch is still open"),
+        "{}",
+        holds[0]
+    );
+    w.fix_pr_merges("ABC-90", 41, "f2");
+    w.tick();
+    assert_eq!(w.dispatches(), vec![DISPATCH.to_string()]);
+}
+
+/// ASDLC-32FE, the second half of budgetlify v1.52.0: a person cut the next
+/// candidate on the head before the bridge's pass. The bridge takes that
+/// candidate over and cuts nothing more on the same commit.
+#[test]
+fn a_persons_cut_on_the_head_is_taken_over_and_never_cut_again() {
+    let w = World::opened(&[AUTO]);
+    w.gate(vec![gate_run(1, CAND, "c1", Some("cancelled"))]);
+    w.reruns(vec![rerun_run(91, "completed")]);
+    w.suites(r#"{"failed":["unit"],"suites":[]}"#);
+    w.tick();
+    assert_eq!(w.gate_fixes().len(), 1, "the gate fix, with no PR");
+    w.blocking_finding_in("ABC-91", Status::InReview);
+    w.contract("ABC-91", true);
+    w.fix_pr("ABC-91", 42, Fix::Open);
+    w.fix_merged("f1");
+    w.tick();
+    assert!(w.dispatches().is_empty(), "{:?}", w.dispatches());
+    assert_eq!(w.hold_comments().len(), 1);
+
+    // The finding's fix merges, and a person cuts rc.2 on the new head
+    // before the bridge's next pass.
+    w.fix_pr_merges("ABC-91", 42, "c2");
+    w.cut_rc2();
+    let r = w.tick();
+    assert!(
+        w.dispatches().is_empty(),
+        "no second cut: {:?} {r:?}",
+        w.dispatches()
+    );
+    let release = w.release_item();
+    assert!(
+        w.tracker
+            .comments(&release.key)
+            .unwrap()
+            .iter()
+            .any(|c| c.by_bridge && c.body.starts_with(&format!("### Candidate `{CAND2}`"))),
+        "the person's candidate is taken over"
+    );
+    w.tick();
+    assert!(w.dispatches().is_empty(), "{:?}", w.dispatches());
+}
+
+/// ASDLC-32FE: the tags are read again right before a dispatch, so a cut a
+/// person made while the pass ran stops the bridge's.
+#[test]
+fn a_candidate_tagged_while_the_pass_ran_stops_the_dispatch() {
+    let w = World::opened(&[AUTO]);
+    let c = crate::tick::release::Candidate {
+        tag: CAND.into(),
+        version: crate::method::release::shape::Version::parse("1.2.0").unwrap(),
+        rc: 1,
+        sha: "c1".into(),
+        class: "routine".into(),
+        tagged_at: None,
+        first_rc: 1,
+    };
+    let t = w.tick_ctx();
+    assert_eq!(
+        crate::tick::auto_candidate::newer_candidate(&t, &c).unwrap(),
+        None
+    );
+    w.cut_rc2();
+    assert_eq!(
+        crate::tick::auto_candidate::newer_candidate(&w.tick_ctx(), &c).unwrap(),
+        Some(CAND2.to_string())
+    );
+}
+
+/// ASDLC-5YDU: on Livela, whose short ids' codes carry letters, a blocking
+/// finding `in_progress` whose fix PR is not merged was lost by the cut:
+/// its blocker marker was read as digits only, so it never named the
+/// release item, while the GO's HOLD, reading the `blocks` relation, listed
+/// it as an open blocking issue. Both now read the release's open blockers
+/// from one source, and the marker is read whole: the cut holds and says
+/// which ticket it waits on.
+#[test]
+fn a_blocking_finding_the_hold_lists_as_open_keeps_the_next_candidate_from_being_cut_on_the_livela_tracker()
+ {
+    use crate::tracker::livela::{Livela, tests::MemStore};
+    use crate::tracker::{NewItem, StatusTable};
+
+    let w = World::opened(&[AUTO]);
+    w.fix_merged("f1");
+    let livela = Livela::new(MemStore::with_letter_codes(), "TD", StatusTable::identity());
+    let new = |title: &str, description: String| NewItem {
+        title: title.into(),
+        description,
+        labels: vec![LABEL.into()],
+        status: Status::InProgress,
+        priority: None,
+        assignee: None,
+        parent: None,
+        kind: ItemKind::Ticket,
+    };
+    let release = livela
+        .create_item(&new("Release acme v1.2.0", String::new()))
+        .unwrap();
+    assert!(
+        release.key.ends_with('T'),
+        "a code with a letter, as the core's: {}",
+        release.key
+    );
+    let finding = livela
+        .create_item(&new(
+            "Finding",
+            format!(
+                "{}\n\n## Goal\nFix the finding.\n\n## Acceptance criteria\n- [x] fixed\n\n## Business rules\nNo new rule.\n",
+                findings::blocker_marker(&release.key)
+            ),
+        ))
+        .unwrap();
+    livela
+        .relate(&finding.key, &release.key, RelationKind::Blocks)
+        .unwrap();
+    assert_eq!(
+        findings::parse_blocker_marker(&finding.description).as_deref(),
+        Some(release.key.as_str()),
+        "the marker names the release item whole"
+    );
+
+    let t = Tick {
+        tracker: &livela,
+        ..w.tick_ctx()
+    };
+    // What the GO's HOLD lists as open is what holds the cut.
+    let open: Vec<String> = crate::tick::release::open_blockers(&t, &release, LABEL)
+        .unwrap()
+        .into_iter()
+        .map(|b| b.item.key)
+        .collect();
+    assert_eq!(open, vec![finding.key.clone()]);
+    let pending =
+        crate::tick::auto_candidate::open_fixes(&t, &release, LABEL, BRANCH, &[]).unwrap();
+    assert_eq!(
+        pending,
+        vec![crate::tick::auto_candidate::Pending {
+            key: finding.key.clone(),
+            why: "no PR of it is merged into the release branch",
+        }]
+    );
+
+    let c = crate::tick::release::Candidate {
+        tag: CAND.into(),
+        version: crate::method::release::shape::Version::parse("1.2.0").unwrap(),
+        rc: 1,
+        sha: "c1".into(),
+        class: "routine".into(),
+        tagged_at: None,
+        first_rc: 1,
+    };
+    let decision = crate::method::release::go::GoDecision {
+        go: false,
+        release: "acme-v1.2.0".into(),
+        gate_green: true,
+        open_angles: Vec::new(),
+        missing_angles: Vec::new(),
+        verdict: VerdictState::NotNeeded,
+        blockers: vec![finding.key.clone()],
+        unlinked_blockers: Vec::new(),
+        fix_gaps: Vec::new(),
+        tip_gaps: Vec::new(),
+        retracted: None,
+        held: None,
+        policy: Default::default(),
+        forced: false,
+        carried: Vec::new(),
+        forced_by: None,
+        reasons: vec![format!("open blocking issues: {}", finding.key)],
+    };
+    let mut log = ActionLog::in_memory();
+    let mut report = Report::default();
+    crate::tick::auto_candidate::cut(
+        &t,
+        &mut log,
+        &mut report,
+        &release,
+        &c,
+        BRANCH,
+        LABEL,
+        &decision,
+        &[],
+    );
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(w.dispatches().is_empty(), "{:?}", w.dispatches());
+    let comments = livela.comments(&release.key).unwrap();
+    assert!(
+        !comments
+            .iter()
+            .any(|c| c.body.contains("spl-asdlc:auto-candidate")),
+        "no cut said"
+    );
+    assert!(
+        comments.iter().any(|c| c.by_bridge
+            && c.body.contains("spl-asdlc:candidate-held")
+            && c.body.contains(&format!(
+                "- {}: no PR of it is merged into the release branch",
+                finding.key
+            ))),
+        "the hold names the finding: {comments:?}"
+    );
+}

@@ -39,10 +39,42 @@ pub struct FakeState {
     pub writes: Vec<String>,
     pub failing_writes: Vec<String>,
     pub unreadable: Vec<String>,
+    consolidations_served: Vec<String>,
     next: u64,
 }
 
 impl FakeState {
+    fn servable(&self, key: &str) -> bool {
+        let status = |k: &str| self.items.get(k).and_then(|st| st.item.state.status);
+        matches!(status(key), Some(Status::Ready | Status::InProgress))
+            && self.relations.iter().all(|(_, a, b, kind)| {
+                b != key
+                    || match kind {
+                        RelationKind::Blocks => status(a).is_none_or(Status::is_resolved),
+                        RelationKind::BlocksImplementation => status(a).is_none_or(|s| {
+                            matches!(s, Status::ToDeploy | Status::PostDeploy) || s.is_resolved()
+                        }),
+                        _ => true,
+                    }
+            })
+    }
+
+    /// Before each write, what the one before it let an agent be given.
+    fn note_served(&mut self) {
+        let served: Vec<String> = self
+            .items
+            .iter()
+            .filter(|(_, st)| {
+                st.step
+                    .as_ref()
+                    .is_some_and(|s| s.kind == StepKind::Consolidation)
+            })
+            .map(|(k, _)| k.clone())
+            .filter(|k| self.servable(k) && !self.consolidations_served.contains(k))
+            .collect();
+        self.consolidations_served.extend(served);
+    }
+
     /// Make `key` a child of `parent` (as the tracker would show it).
     pub fn set_parent(&mut self, key: &str, parent: &str) {
         if let Some(st) = self.items.get_mut(key) {
@@ -71,6 +103,11 @@ pub struct FakeTracker {
     /// Whether it holds release steps (false by default, as Linear); true
     /// plays Livela (ASDLC-RM8S).
     pub release_steps: bool,
+    /// Whether it creates a step with its blockers in one write and gives a
+    /// step the status To Deploy (false by default); true plays a Livela
+    /// runner that does (ASDLC-AW5J). As Livela, it then keeps one block per
+    /// pair of items: a block laid again with another kind changes its kind.
+    pub blocked_steps: bool,
     /// Whether it keeps blocks freed at the blocker's merge (false by
     /// default, as Linear); true plays a Livela that keeps them.
     pub implementation_blocks: bool,
@@ -105,6 +142,7 @@ impl FakeTracker {
             milestones: false,
             decisions: false,
             release_steps: false,
+            blocked_steps: false,
             implementation_blocks: false,
             implementation_in_blocked_by: false,
             unlinking: true,
@@ -309,8 +347,21 @@ impl FakeTracker {
         }
     }
 
+    /// Whether an agent asking for its next item now is given `key`: Ready
+    /// or In Progress, and every block freed.
+    pub fn servable(&self, key: &str) -> bool {
+        self.state.borrow().servable(key)
+    }
+
+    /// The consolidation steps an agent would have been given had it asked
+    /// right after any of the writes so far but the last.
+    pub fn consolidations_served(&self) -> Vec<String> {
+        self.state.borrow().consolidations_served.clone()
+    }
+
     fn record(&self, line: String) -> TResult<()> {
         let mut s = self.state.borrow_mut();
+        s.note_served();
         if s.failing_writes
             .iter()
             .any(|p| line.starts_with(p.as_str()))
@@ -522,12 +573,32 @@ impl Tracker for FakeTracker {
         self.release_steps
     }
 
+    fn creates_blocked_steps(&self) -> bool {
+        self.blocked_steps
+    }
+
     fn create_release_step(&self, release: &str, step: &NewStep) -> TResult<Item> {
         if !self.release_steps {
             return Err(TrackerError::refused(&step.title, "no release steps"));
         }
         self.read(release)?;
-        self.record(format!("create step {} under {release}", step.title))?;
+        if !step.blocked_by.is_empty() && !self.blocked_steps {
+            return Err(TrackerError::refused(
+                &step.title,
+                "no step created already blocked",
+            ));
+        }
+        for b in &step.blocked_by {
+            self.read(b)?;
+        }
+        let blocked = match step.blocked_by.as_slice() {
+            [] => String::new(),
+            keys => format!(" blocked by {}", keys.join(", ")),
+        };
+        self.record(format!(
+            "create step {} under {release}{blocked}",
+            step.title
+        ))?;
         let key = {
             let mut s = self.state.borrow_mut();
             s.next += 1;
@@ -540,6 +611,18 @@ impl Tracker for FakeTracker {
             st.kind = ItemKind::Task;
             st.step = Some(step.spec.clone());
         })?;
+        let mut s = self.state.borrow_mut();
+        for b in &step.blocked_by {
+            s.next += 1;
+            let id = format!("r{}", s.next);
+            s.relations.push((
+                id,
+                b.clone(),
+                key.clone(),
+                RelationKind::BlocksImplementation,
+            ));
+        }
+        drop(s);
         Ok(self.item(&key))
     }
 
@@ -642,7 +725,16 @@ impl Tracker for FakeTracker {
         assignee: Option<Option<&User>>,
     ) -> TResult<()> {
         let current = self.read(key)?.item;
-        if self.kind(key) == ItemKind::Task && !ItemKind::Task.holds(status) {
+        // A step born blocked is To Deploy once its report is taken.
+        let step = self.blocked_steps
+            && status == Status::ToDeploy
+            && self
+                .state
+                .borrow()
+                .items
+                .get(key)
+                .is_some_and(|st| st.step.is_some());
+        if self.kind(key) == ItemKind::Task && !ItemKind::Task.holds(status) && !step {
             return Err(TrackerError::refused(
                 key,
                 format!("a task has no status {status}"),
@@ -745,6 +837,19 @@ impl Tracker for FakeTracker {
         }
         self.record(format!("relate {a} {kind:?} {b}"))?;
         let mut s = self.state.borrow_mut();
+        let block = |k: RelationKind| {
+            matches!(k, RelationKind::Blocks | RelationKind::BlocksImplementation)
+        };
+        if self.blocked_steps
+            && block(kind)
+            && let Some(r) = s
+                .relations
+                .iter_mut()
+                .find(|(_, x, y, k)| block(*k) && x == a && y == b)
+        {
+            r.3 = kind;
+            return Ok(());
+        }
         s.next += 1;
         let id = format!("r{}", s.next);
         s.relations.push((id, a.to_string(), b.to_string(), kind));
@@ -951,6 +1056,7 @@ mod step_tests {
             spec,
             description: String::new(),
             assignee: None,
+            blocked_by: Vec::new(),
         };
         let a = t
             .create_release_step("ABC-1", &new(StepSpec::angle("qa", "v1.0.0-rc.1")))
@@ -996,6 +1102,7 @@ mod step_tests {
                     title: "Verdict".into(),
                     description: String::new(),
                     assignee: None,
+                    blocked_by: Vec::new(),
                 },
             )
             .is_err()

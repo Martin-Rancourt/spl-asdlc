@@ -282,6 +282,15 @@ pub enum Call {
         description: String,
         assignee: Option<String>,
     },
+    CreatesBlockedSteps,
+    CreateBlockedReleaseStep {
+        release: String,
+        step: StepSpec,
+        title: String,
+        description: String,
+        assignee: Option<String>,
+        blockers: Vec<String>,
+    },
     ReleaseSteps {
         release: String,
     },
@@ -588,6 +597,22 @@ fn call<S: LivelaStore + ?Sized>(s: &mut S, call: Call) -> Response {
             &title,
             &description,
             assignee.as_deref(),
+        )),
+        Call::CreatesBlockedSteps => ok(to_value(s.creates_blocked_steps())),
+        Call::CreateBlockedReleaseStep {
+            release,
+            step,
+            title,
+            description,
+            assignee,
+            blockers,
+        } => answer(s.create_blocked_release_step(
+            &release,
+            &step,
+            &title,
+            &description,
+            assignee.as_deref(),
+            &blockers,
         )),
         Call::ReleaseSteps { release } => answer(s.release_steps(&release)),
     }
@@ -1161,6 +1186,27 @@ impl LivelaStore for SocketStore {
             title: title.into(),
             description: description.into(),
             assignee: assignee.map(str::to_string),
+        })
+    }
+    fn creates_blocked_steps(&self) -> bool {
+        self.offered(Call::CreatesBlockedSteps)
+    }
+    fn create_blocked_release_step(
+        &mut self,
+        release: &str,
+        step: &StepSpec,
+        title: &str,
+        description: &str,
+        assignee: Option<&str>,
+        blockers: &[String],
+    ) -> Result<String, String> {
+        self.request(Call::CreateBlockedReleaseStep {
+            release: release.into(),
+            step: step.clone(),
+            title: title.into(),
+            description: description.into(),
+            assignee: assignee.map(str::to_string),
+            blockers: blockers.to_vec(),
         })
     }
     fn release_steps(&self, release: &str) -> Result<Vec<LivelaStep>, String> {

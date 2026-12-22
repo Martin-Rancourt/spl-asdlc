@@ -357,7 +357,7 @@ jobs:
       # the tag push must start the gate.
       - name: Mint the App token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.SPL_ASDLC_APP_ID }}
           private-key: ${{ secrets.SPL_ASDLC_APP_PRIVATE_KEY }}
@@ -656,7 +656,7 @@ jobs:
         id: method-token
         if: (inputs.action == 'open' && steps.cycle.outputs.proceed == 'true') || steps.pick.outputs.proceed == 'true'
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.SPL_ASDLC_APP_ID }}
           private-key: ${{ secrets.SPL_ASDLC_APP_PRIVATE_KEY }}
@@ -959,6 +959,25 @@ jobs:
           if [ ! -s "$work/ranked" ]; then
             refuse "No candidate of this cycle is on $BRANCH to take the version from: 'open' tags the first one. Abandon the cycle with git push origin --delete $BRANCH, then open a new one."
           fi
+          # One candidate per commit, whoever asks (ASDLC-32FE, ASDLC-4Q8D):
+          # a head that already carries a candidate is gated already. A
+          # second request is a no-op, not a failure: the run succeeds, cuts
+          # nothing and says so (a notice and the job summary).
+          if ! git tag --points-at HEAD --list "$cand_glob" > "$work/on-head"; then
+            refuse "Could not list the candidate tags on the head of $BRANCH."
+          fi
+          while read -r t; do
+            if [[ "$t" =~ $cand_re ]]; then
+              said="Nothing cut: the head of $BRANCH already carries the candidate $t, and a commit is cut once. Merge a fix into $BRANCH, then cut the next candidate."
+              echo "::notice title=Release cut skipped::$said"
+              echo "$said" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+              {
+                echo "proceed=false"
+                echo "skipped=$t"
+              } >> "$out"
+              exit 0
+            fi
+          done < "$work/on-head"
           sort "$work/ranked" > "$work/sorted"
           version="$(tail -n 1 "$work/sorted" | awk '{ print $5 }')"
           released="$(printf '%s' "$RELEASE_TAG" | sed -e "s/{version}/$version/")"

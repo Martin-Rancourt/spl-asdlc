@@ -323,6 +323,23 @@ fn the_release_consolidation_item_is_the_overall_review_after_every_angle() {
     assert!(body.contains("for the accepted findings only"));
 }
 
+/// ASDLC-AW5J: an agent served the consolidation too early leaves it Ready.
+#[test]
+fn the_consolidation_step_says_to_check_every_report_before_in_progress() {
+    let body = consolidation_step(
+        "acme-v1.2.0-rc.1",
+        &protocol::Texts::of_this_build(AT, Consolidating::Candidate.job(), None),
+    );
+    let check = body
+        .find("check that every angle has reported")
+        .expect("the check");
+    let ready = body.find("leave your item **Ready**").expect("left Ready");
+    let start = body
+        .find("Move your consolidation item to **In Progress**")
+        .expect("the start");
+    assert!(check < ready && ready < start, "the check comes first");
+}
+
 #[test]
 fn a_validation_sub_task_is_recognised_by_its_marker_whatever_key_it_names() {
     for key in ["ABC-5", "SID-1185"] {
@@ -880,7 +897,7 @@ fn a_release_angle_sub_item_embeds_the_release_protocol_its_angles_notes_and_the
         "{body}"
     );
     assert!(
-        body.contains("\"schema\": \"spl-asdlc/qa-report/3\""),
+        body.contains("\"schema\": \"spl-asdlc/qa-report/4\""),
         "{body}"
     );
     assert!(body.contains("- Project notes: none"), "{body}");
@@ -927,7 +944,7 @@ fn a_consolidation_item_embeds_the_consolidation_protocol_and_says_what_closes_i
     assert_one_contract(&rc);
     assert!(rc.contains(&embedded(protocol::CONSOLIDATE)), "{rc}");
     assert!(rc.contains("its part \"For a release candidate\""), "{rc}");
-    assert!(rc.contains("\"schema\": \"spl-asdlc/qa-report/3\""), "{rc}");
+    assert!(rc.contains("\"schema\": \"spl-asdlc/qa-report/4\""), "{rc}");
     assert!(
         rc.contains("The bridge sets it Done when it merges your verdict PR")
             && rc.contains("move this item In Review yourself once your verdict PR is opened"),

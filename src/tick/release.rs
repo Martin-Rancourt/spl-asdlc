@@ -3282,7 +3282,7 @@ fn candidate_verdict(
     };
     let (trusted, any_merged) = merged_verdict_pr(t, c, merged_pulls);
     if let Some(pr) = trusted {
-        let v = match read_merged_verdict(t, c, pr) {
+        let v = match read_merged_verdict(t, c, pr, merged_pulls) {
             Ok(v) => v,
             Err(e) => {
                 t.unreadable(
@@ -3343,16 +3343,52 @@ fn read_merged_verdict(
     t: &Tick,
     c: &Candidate,
     pr: &PullRequest,
+    merged_pulls: &[PullRequest],
 ) -> Result<verdict::Verdict, String> {
     let path = verdict::path(&section(t).record, &c.tag);
     let rev = pr
         .merge_commit_sha
         .clone()
         .unwrap_or_else(|| pr.head_sha.clone());
-    t.github
+    let text = t
+        .github
         .file(&t.repo, &path, &rev)
-        .map_err(|e| e.to_string())
-        .and_then(|text| verdict::parse(&text, &c.tag).map_err(|e| e.join("; ")))
+        .map_err(|e| e.to_string())?;
+    let mut v = verdict::parse(&text, &c.tag).map_err(|e| e.join("; "))?;
+    let mut findings = Vec::new();
+    for angle_pr in merged_pulls {
+        let Some((candidate, angle)) = prs::parse_angle_branch(&angle_pr.head_ref) else {
+            continue;
+        };
+        if candidate != c.tag
+            || angle == verdict::KEY
+            || angle_pr.cross_repository
+            || !angle_pr
+                .merged_by
+                .as_ref()
+                .is_some_and(|a| a.is_bot && same_login(&a.login, &t.github_login))
+        {
+            continue;
+        }
+        let path = report::report_path(&section(t).record, &c.tag, &angle);
+        let at = angle_pr
+            .merge_commit_sha
+            .as_ref()
+            .unwrap_or(&angle_pr.head_sha);
+        let text = t
+            .github
+            .file(&t.repo, &path, at)
+            .map_err(|e| e.to_string())?;
+        let r = report::read_merged(&text, &c.tag, &angle).map_err(|e| e.join("; "))?;
+        findings.extend(r.findings.into_iter().map(|f| (angle.clone(), f)));
+    }
+    let mut errors = Vec::new();
+    verdict::apply_release_policy(&mut v, &findings, &mut errors);
+    if errors.is_empty() {
+        Ok(v)
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 /// Where the candidate's merged verdict stands, read-only (`release
@@ -3368,7 +3404,7 @@ pub fn merged_verdict_state(
         (None, true) => return Ok(VerdictState::Untrusted),
         (None, false) => return Ok(VerdictState::Missing),
     };
-    let v = read_merged_verdict(t, c, pr)
+    let v = read_merged_verdict(t, c, pr, merged_pulls)
         .map_err(|e| format!("the merged verdict of {}: {e}", pr.url))?;
     Ok(match v.call {
         verdict::Call::Go => VerdictState::Go,
@@ -3400,7 +3436,16 @@ fn file_verdict(
                     .iter()
                     .find(|f| f.id == j.id)
                     .map(|f| Finding {
-                        blocking: j.blocking,
+                        blocking: j.blocking
+                            && f.release_context
+                                .as_ref()
+                                .is_none_or(report::ReleaseContext::may_block),
+                        release_context: f.release_context.clone().map(|mut context| {
+                            if let Some(priority) = j.priority {
+                                context.priority = priority;
+                            }
+                            context
+                        }),
                         class: f.class.clone().or_else(|| j.class.clone()),
                         variants: f.variants.iter().chain(&j.variants).cloned().collect(),
                         ..f.clone()
@@ -3697,7 +3742,7 @@ fn file_findings(
         .cloned()
         .collect();
     let release_id = item.key.as_str();
-    // Read once, and only when a blocking finding is filed.
+    // Read once, only for a blocking or serious non-blocking finding.
     let mut fixer_of: Option<Option<crate::tracker::User>> = None;
     for f in to_file {
         // Filed once, whatever became of it: a finding canceled as a false
@@ -3726,18 +3771,22 @@ fn file_findings(
             continue;
         }
         // A blocking finding: an urgent fix ticket for the release fixer,
-        // which blocks the release issue. A non-blocking one: a ticket
-        // logged for later, related to it (BR-ASDLC-022).
+        // which blocks the release issue. Serious non-blocking findings are
+        // Ready for the fixer too; normal ones stay in Triage (H7QW).
         let (title, body) = findings::finding_ticket(release_id, &c.tag, angle, f, pr_url, path);
         let mut labels = vec![label.to_string()];
         if !f.blocking {
             labels.push(vocabulary::QA_FINDING_LABEL.to_string());
         }
+        let serve_fixer = f.blocking
+            || f.release_context
+                .as_ref()
+                .is_some_and(|c| c.priority != Priority::Normal);
         let new = NewItem {
             title,
             description: for_tracker(t, &body),
             labels,
-            status: if f.blocking {
+            status: if serve_fixer {
                 Status::Ready
             } else {
                 Status::Triage
@@ -3745,9 +3794,11 @@ fn file_findings(
             priority: Some(if f.blocking {
                 Priority::Urgent
             } else {
-                Priority::Normal
+                f.release_context
+                    .as_ref()
+                    .map_or(Priority::Normal, |c| c.priority)
             }),
-            assignee: if f.blocking {
+            assignee: if serve_fixer {
                 fixer_of.get_or_insert_with(|| fixer(t)).clone()
             } else {
                 None
@@ -4235,12 +4286,72 @@ fn is_finding(i: &Item, label: &str, release: &str) -> bool {
         && findings::parse_blocker_marker(&i.description).as_deref() == Some(release)
 }
 
+/// An open blocker of the release item: what the GO's HOLD lists as open
+/// and what holds the bridge's next cut, read once by [`open_blockers`] for
+/// both (ASDLC-5YDU).
+pub struct OpenBlocker {
+    pub item: Item,
+    /// Whether it blocks the release item by a `blocks` relation; a blocking
+    /// finding whose relation is missing is not linked.
+    pub linked: bool,
+}
+
+/// The open blockers of the release item: every unresolved item that
+/// blocks it by a `blocks` relation (a finding, the bridge's note task, a
+/// relation a person laid), then every unresolved blocking finding of the
+/// release (the release `label` and the blocker marker naming the release
+/// item) whose relation is missing. The GO's HOLD and the next candidate
+/// cut both read them here, so the cut can never take for merged a blocker
+/// the HOLD calls open (ASDLC-5YDU). `Err((object, detail))` when the
+/// relations, a blocker or the release's items cannot be read.
+pub fn open_blockers(
+    t: &Tick,
+    item: &Item,
+    label: &str,
+) -> Result<Vec<OpenBlocker>, (String, String)> {
+    let relations = t
+        .tracker
+        .relations(&item.key)
+        .map_err(|e| (item.key.clone(), e.to_string()))?;
+    let mut out = Vec::new();
+    for b in &relations.blocked_by {
+        let i = t
+            .tracker
+            .get(&b.other)
+            .map_err(|e| (b.other.clone(), e.to_string()))?;
+        if !i.state.is_resolved() {
+            out.push(OpenBlocker {
+                item: i,
+                linked: true,
+            });
+        }
+    }
+    let items = t
+        .tracker
+        .list_by_label(label)
+        .map_err(|e| (item.key.clone(), e.to_string()))?;
+    for i in items
+        .into_iter()
+        .filter(|i| !i.state.is_resolved())
+        .filter(|i| {
+            findings::parse_blocker_marker(&i.description).as_deref() == Some(item.key.as_str())
+        })
+        .filter(|i| !relations.blocked_by.iter().any(|b| b.other == i.key))
+    {
+        out.push(OpenBlocker {
+            item: i,
+            linked: false,
+        });
+    }
+    Ok(out)
+}
+
 fn blockers_of(t: &Tick, report: &mut Report, item: &Item, c: &Candidate) -> Option<Blockers> {
     let label = vocabulary::release_label(&t.config.product.name, &c.version.to_string());
-    let relations = match t.tracker.relations(&item.key) {
-        Ok(r) => r,
-        Err(e) => {
-            t.unreadable(report, &item.key, e);
+    let open = match open_blockers(t, item, &label) {
+        Ok(open) => open,
+        Err((object, e)) => {
+            t.unreadable(report, &object, e);
             return None;
         }
     };
@@ -4252,54 +4363,34 @@ fn blockers_of(t: &Tick, report: &mut Report, item: &Item, c: &Candidate) -> Opt
         findings: Vec::new(),
     };
     let version = c.version.to_string();
-    for b in &relations.blocked_by {
-        match t.tracker.get(&b.other) {
-            Ok(i) if i.state.is_resolved() => {}
-            Ok(i) if note_merged(t, &i, &item.key, &version) => {}
-            Ok(i) => {
-                let finding = is_finding(&i, &label, &item.key);
-                match blocker_fix(t, report, item, &label, c, &i, true) {
-                    Fix::InCandidate => out.freed.push(i.key),
-                    Fix::Gap(gap) => {
-                        out.fix_gaps.push(gap);
-                        if finding {
-                            out.findings.push(i.key);
-                        }
-                    }
-                    Fix::NotMerged => {
-                        out.blockers.push(b.other.clone());
-                        if finding {
-                            out.findings.push(i.key);
-                        }
+    for OpenBlocker { item: i, linked } in open {
+        if linked {
+            if note_merged(t, &i, &item.key, &version) {
+                continue;
+            }
+            let finding = is_finding(&i, &label, &item.key);
+            match blocker_fix(t, report, item, &label, c, &i, true) {
+                Fix::InCandidate => out.freed.push(i.key),
+                Fix::Gap(gap) => {
+                    out.fix_gaps.push(gap);
+                    if finding {
+                        out.findings.push(i.key);
                     }
                 }
+                Fix::NotMerged => {
+                    if finding {
+                        out.findings.push(i.key.clone());
+                    }
+                    out.blockers.push(i.key);
+                }
             }
-            Err(e) => {
-                t.unreadable(report, &b.other, e);
-                return None;
-            }
-        }
-    }
-    let items = match t.tracker.list_by_label(&label) {
-        Ok(items) => items,
-        Err(e) => {
-            t.unreadable(report, &item.key, e);
-            return None;
-        }
-    };
-    for i in items
-        .into_iter()
-        .filter(|i| !i.state.is_resolved())
-        .filter(|i| {
-            findings::parse_blocker_marker(&i.description).as_deref() == Some(item.key.as_str())
-        })
-        .filter(|i| !relations.blocked_by.iter().any(|b| b.other == i.key))
-    {
-        match blocker_fix(t, report, item, &label, c, &i, false) {
-            Fix::InCandidate => out.freed.push(i.key),
-            _ => {
-                out.findings.push(i.key.clone());
-                out.unlinked.push(i.key);
+        } else {
+            match blocker_fix(t, report, item, &label, c, &i, false) {
+                Fix::InCandidate => out.freed.push(i.key),
+                _ => {
+                    out.findings.push(i.key.clone());
+                    out.unlinked.push(i.key);
+                }
             }
         }
     }
@@ -4509,8 +4600,14 @@ fn note_into_item(
             return false;
         }
     };
-    match closure::note_block(t, shape, c) {
-        Ok(block) => closure::describe_note(t, log, report, &fresh, &block),
+    match closure::note_parts(t, shape, c) {
+        Ok(parts) => {
+            let carried = closure::describe_note(t, log, report, &fresh, &parts.block);
+            // Flagged, never blocking: whatever this comment does, what the
+            // caller waits on is the note in the item (ASDLC-85UQ).
+            closure::flag_missing_notes(t, log, report, &fresh, c, &parts.missing);
+            carried
+        }
         Err(e) => {
             t.unreadable(report, &item.key, format!("the release note: {e}"));
             false

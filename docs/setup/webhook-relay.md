@@ -117,6 +117,6 @@ repeated hints coalesce into one pending wake per repository. Hints never supply
 commands or release decisions. A wake does not reset the periodic deadline;
 a pass already running finishes before the next pass starts. Queue errors are
 reported once per affected configuration, which then uses periodic polling only
-for an hour before one new attempt. Without a queue, the update, full pass and sleep cycle
-is unchanged. Queue settings in project `[bridge]` tables still serve `watch`;
+for an hour before one new attempt. Without a queue, the update, full pass and wait cycle
+is unchanged; the local wake directory (`bridge.md`, "Local wake") works with or without one. Queue settings in project `[bridge]` tables still serve `watch`;
 they do not opt the supervisor into queue consumption.

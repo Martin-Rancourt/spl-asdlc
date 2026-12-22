@@ -13,7 +13,7 @@ use super::report::Finding;
 use crate::method::business_rules::ABSENCE_DECLARATION;
 
 static BLOCKER_MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"release_blocker::\s*\**\s*`?([A-Z][A-Z0-9]{1,9}-\d+)`?").unwrap()
+    Regex::new(r"release_blocker::\s*\**\s*`?([A-Z][A-Z0-9]{1,9}-[A-Z0-9]+)`?").unwrap()
 });
 static FINDING_MARKER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -34,7 +34,10 @@ pub fn blocker_marker(release: &str) -> String {
 }
 
 /// The release a description says it blocks, read tolerantly (bold,
-/// backticks, spaces around the identifier).
+/// backticks, spaces around the identifier). The identifier is a tracker
+/// key whose code may carry letters (`TD-7T5E` on Livela) as well as digits
+/// (`ABC-100` on Linear): read as digits only, a Livela release key was
+/// never matched and its blocking findings were lost (ASDLC-5YDU).
 pub fn parse_blocker_marker(description: &str) -> Option<String> {
     BLOCKER_MARKER
         .captures(description)
@@ -159,6 +162,12 @@ pub fn finding_ticket(
         body.push_str("\n\n");
         "It holds the release's GO: fix it on the release branch (a PR whose base is that branch); the fix merged there \
          makes the next candidate."
+    } else if finding
+        .release_context
+        .as_ref()
+        .is_some_and(|c| c.priority != crate::tracker::Priority::Normal)
+    {
+        "It does not hold the release: fix it on the default branch for the next release, at the proposed priority."
     } else {
         "It does not hold the release: it is logged for later, to refine and schedule like any ticket."
     };
@@ -190,6 +199,9 @@ pub fn finding_ticket(
         criteria = criteria.join("\n"),
         marker = finding_marker(release, candidate, angle, &finding.id),
     ));
+    if let Some(context) = &finding.release_context {
+        body.push_str(&format!("\n\nProduction comparison: {}\n\nPre-existing: {:?}; candidate changed: {}; data-loss or irreversible risk: {}; proposed priority: {}.", inert(&context.production_evidence), context.pre_existing, context.candidate_changed, context.irreversible_risk, context.priority.name()));
+    }
     (title, body)
 }
 
