@@ -40,8 +40,7 @@ other finding, and never as a conformance failure of its own.
 
 Order findings by that same consequence first: risk, then a blocker barrier, then friction — not by
 a conformance level (WCAG 3's draft keeps a single conformance bar and reporting tiers, not
-Bronze/Silver/Gold; still exploratory, do not adopt its tiers as this grading). At a release
-candidate a `blocker` is blocking and the others are not (`review-release.md`).
+Bronze/Silver/Gold; still exploratory, do not adopt its tiers as this grading). At a release candidate, use the two-condition test below instead of PR grades.
 
 ## Evidence
 
@@ -49,3 +48,7 @@ A screenshot or a scenario in the evidence pack, with the screen, the state and 
 app that claims an Apple Accessibility Nutrition Label, evidence is a matrix of claimed label ×
 common task (first launch, onboarding, login, purchase/subscription, settings), with the test result
 for each cell: the label needs every common task to work, not just one.
+
+## Release candidate grading
+
+At a release candidate, a finding blocks only when the candidate introduces or worsens it compared with production AND shipping risks user data loss or an irreversible action or harm. All others are non-blocking, including pre-existing security findings, whatever their PR grade. Unknown provenance counts as introduced only on candidate-changed code. Record production evidence and propose urgent/high/normal priority as `review-release.md` and report schema 4 specify.

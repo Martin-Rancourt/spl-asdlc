@@ -15,7 +15,7 @@ Parts: LLM instructions only; this angle ships no workflow. A project's notes ad
 - `should-fix`: an acceptance criterion ticked but only partly delivered, or a release note that promises more than what ships.
 - `nit`: wording of a release note or a rule.
 
-At a release candidate a `blocker` is blocking and the others are not (`review-release.md`).
+At a release candidate, a finding blocks only when the candidate introduces or worsens it compared with production AND shipping risks user data loss or an irreversible action or harm. All others are non-blocking, including pre-existing security findings, whatever their PR grade. Unknown provenance counts as introduced only on candidate-changed code. Record production evidence and propose urgent/high/normal priority as `review-release.md` and report schema 4 specify.
 
 ## Evidence
 

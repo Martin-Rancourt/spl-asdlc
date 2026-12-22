@@ -3282,7 +3282,7 @@ fn candidate_verdict(
     };
     let (trusted, any_merged) = merged_verdict_pr(t, c, merged_pulls);
     if let Some(pr) = trusted {
-        let v = match read_merged_verdict(t, c, pr) {
+        let v = match read_merged_verdict(t, c, pr, merged_pulls) {
             Ok(v) => v,
             Err(e) => {
                 t.unreadable(
@@ -3343,16 +3343,52 @@ fn read_merged_verdict(
     t: &Tick,
     c: &Candidate,
     pr: &PullRequest,
+    merged_pulls: &[PullRequest],
 ) -> Result<verdict::Verdict, String> {
     let path = verdict::path(&section(t).record, &c.tag);
     let rev = pr
         .merge_commit_sha
         .clone()
         .unwrap_or_else(|| pr.head_sha.clone());
-    t.github
+    let text = t
+        .github
         .file(&t.repo, &path, &rev)
-        .map_err(|e| e.to_string())
-        .and_then(|text| verdict::parse(&text, &c.tag).map_err(|e| e.join("; ")))
+        .map_err(|e| e.to_string())?;
+    let mut v = verdict::parse(&text, &c.tag).map_err(|e| e.join("; "))?;
+    let mut findings = Vec::new();
+    for angle_pr in merged_pulls {
+        let Some((candidate, angle)) = prs::parse_angle_branch(&angle_pr.head_ref) else {
+            continue;
+        };
+        if candidate != c.tag
+            || angle == verdict::KEY
+            || angle_pr.cross_repository
+            || !angle_pr
+                .merged_by
+                .as_ref()
+                .is_some_and(|a| a.is_bot && same_login(&a.login, &t.github_login))
+        {
+            continue;
+        }
+        let path = report::report_path(&section(t).record, &c.tag, &angle);
+        let at = angle_pr
+            .merge_commit_sha
+            .as_ref()
+            .unwrap_or(&angle_pr.head_sha);
+        let text = t
+            .github
+            .file(&t.repo, &path, at)
+            .map_err(|e| e.to_string())?;
+        let r = report::read_merged(&text, &c.tag, &angle).map_err(|e| e.join("; "))?;
+        findings.extend(r.findings.into_iter().map(|f| (angle.clone(), f)));
+    }
+    let mut errors = Vec::new();
+    verdict::apply_release_policy(&mut v, &findings, &mut errors);
+    if errors.is_empty() {
+        Ok(v)
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 /// Where the candidate's merged verdict stands, read-only (`release
@@ -3368,7 +3404,7 @@ pub fn merged_verdict_state(
         (None, true) => return Ok(VerdictState::Untrusted),
         (None, false) => return Ok(VerdictState::Missing),
     };
-    let v = read_merged_verdict(t, c, pr)
+    let v = read_merged_verdict(t, c, pr, merged_pulls)
         .map_err(|e| format!("the merged verdict of {}: {e}", pr.url))?;
     Ok(match v.call {
         verdict::Call::Go => VerdictState::Go,
@@ -3400,7 +3436,16 @@ fn file_verdict(
                     .iter()
                     .find(|f| f.id == j.id)
                     .map(|f| Finding {
-                        blocking: j.blocking,
+                        blocking: j.blocking
+                            && f.release_context
+                                .as_ref()
+                                .is_none_or(report::ReleaseContext::may_block),
+                        release_context: f.release_context.clone().map(|mut context| {
+                            if let Some(priority) = j.priority {
+                                context.priority = priority;
+                            }
+                            context
+                        }),
                         class: f.class.clone().or_else(|| j.class.clone()),
                         variants: f.variants.iter().chain(&j.variants).cloned().collect(),
                         ..f.clone()
@@ -3697,7 +3742,7 @@ fn file_findings(
         .cloned()
         .collect();
     let release_id = item.key.as_str();
-    // Read once, and only when a blocking finding is filed.
+    // Read once, only for a blocking or serious non-blocking finding.
     let mut fixer_of: Option<Option<crate::tracker::User>> = None;
     for f in to_file {
         // Filed once, whatever became of it: a finding canceled as a false
@@ -3726,18 +3771,22 @@ fn file_findings(
             continue;
         }
         // A blocking finding: an urgent fix ticket for the release fixer,
-        // which blocks the release issue. A non-blocking one: a ticket
-        // logged for later, related to it (BR-ASDLC-022).
+        // which blocks the release issue. Serious non-blocking findings are
+        // Ready for the fixer too; normal ones stay in Triage (H7QW).
         let (title, body) = findings::finding_ticket(release_id, &c.tag, angle, f, pr_url, path);
         let mut labels = vec![label.to_string()];
         if !f.blocking {
             labels.push(vocabulary::QA_FINDING_LABEL.to_string());
         }
+        let serve_fixer = f.blocking
+            || f.release_context
+                .as_ref()
+                .is_some_and(|c| c.priority != Priority::Normal);
         let new = NewItem {
             title,
             description: for_tracker(t, &body),
             labels,
-            status: if f.blocking {
+            status: if serve_fixer {
                 Status::Ready
             } else {
                 Status::Triage
@@ -3745,9 +3794,11 @@ fn file_findings(
             priority: Some(if f.blocking {
                 Priority::Urgent
             } else {
-                Priority::Normal
+                f.release_context
+                    .as_ref()
+                    .map_or(Priority::Normal, |c| c.priority)
             }),
-            assignee: if f.blocking {
+            assignee: if serve_fixer {
                 fixer_of.get_or_insert_with(|| fixer(t)).clone()
             } else {
                 None

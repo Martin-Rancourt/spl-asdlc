@@ -14,7 +14,8 @@ use serde_json::Value;
 
 use crate::method::vocabulary::Verdict;
 
-pub const SCHEMA: &str = "spl-asdlc/qa-report/3";
+pub const SCHEMA: &str = "spl-asdlc/qa-report/4";
+pub const CLASS_SCHEMA: &str = "spl-asdlc/qa-report/3";
 pub const PREVIOUS_SCHEMA: &str = "spl-asdlc/qa-report/2";
 
 /// The schema of a report merged before findings were blocking or not.
@@ -26,6 +27,7 @@ pub struct Finding {
     /// Must not ship: an urgent fix ticket that holds the GO. Otherwise a
     /// ticket logged for later.
     pub blocking: bool,
+    pub release_context: Option<ReleaseContext>,
     pub class: Option<String>,
     pub variants: Vec<String>,
     pub summary: String,
@@ -33,6 +35,72 @@ pub struct Finding {
     pub evidence: String,
     pub testable: bool,
     pub proposed_test: Option<String>,
+}
+
+/// Candidate provenance and impact; absent in older reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseContext {
+    pub pre_existing: Option<bool>,
+    pub production_evidence: String,
+    pub candidate_changed: bool,
+    pub irreversible_risk: bool,
+    pub priority: crate::tracker::Priority,
+}
+
+impl ReleaseContext {
+    pub fn may_block(&self) -> bool {
+        self.irreversible_risk
+            && match self.pre_existing {
+                Some(existing) => !existing,
+                None => self.candidate_changed,
+            }
+    }
+}
+
+pub fn priority(v: &Value) -> Option<crate::tracker::Priority> {
+    use crate::tracker::Priority;
+    match v.as_str()? {
+        "urgent" => Some(Priority::Urgent),
+        "high" => Some(Priority::High),
+        "normal" => Some(Priority::Normal),
+        _ => None,
+    }
+}
+
+fn release_context(f: &Value, at: &str, errors: &mut Vec<String>) -> ReleaseContext {
+    let pre_existing = match f.get("pre_existing") {
+        Some(Value::Bool(b)) => Some(*b),
+        Some(Value::Null) => None,
+        _ => {
+            errors.push(format!(
+                "{at}.pre_existing must be true, false or null (unknown)"
+            ));
+            None
+        }
+    };
+    let production_evidence = text(f, "production_evidence");
+    if production_evidence.is_none() {
+        errors.push(format!("{at}.production_evidence must name the production version checked or why it could not be checked"));
+    }
+    let candidate_changed = f.get("candidate_changed").and_then(Value::as_bool);
+    let irreversible_risk = f.get("irreversible_risk").and_then(Value::as_bool);
+    let priority = f.get("priority").and_then(priority);
+    for (key, missing) in [
+        ("candidate_changed", candidate_changed.is_none()),
+        ("irreversible_risk", irreversible_risk.is_none()),
+        ("priority", priority.is_none()),
+    ] {
+        if missing {
+            errors.push(format!("{at}.{key} is missing or invalid"));
+        }
+    }
+    ReleaseContext {
+        pre_existing,
+        production_evidence: production_evidence.unwrap_or_default(),
+        candidate_changed: candidate_changed.unwrap_or(false),
+        irreversible_risk: irreversible_risk.unwrap_or(false),
+        priority: priority.unwrap_or(crate::tracker::Priority::Normal),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,7 +169,7 @@ fn parse(
     }
     let mut errors = Vec::new();
     let legacy = match v.get("schema").and_then(Value::as_str) {
-        Some(SCHEMA | PREVIOUS_SCHEMA) => false,
+        Some(SCHEMA | CLASS_SCHEMA | PREVIOUS_SCHEMA) => false,
         Some(LEGACY_SCHEMA) if accept_legacy => true,
         other => {
             errors.push(format!(
@@ -172,8 +240,17 @@ fn parse(
                 } else {
                     (grade(f, &at, &mut errors), false)
                 };
-                let required = v.get("schema").and_then(Value::as_str) == Some(SCHEMA)
-                    && blocking == Some(true);
+                let current = v.get("schema").and_then(Value::as_str) == Some(SCHEMA);
+                let release_context = current.then(|| release_context(f, &at, &mut errors));
+                let blocking = blocking.map(|b| {
+                    b && release_context
+                        .as_ref()
+                        .is_none_or(ReleaseContext::may_block)
+                });
+                let required = matches!(
+                    v.get("schema").and_then(Value::as_str),
+                    Some(SCHEMA | CLASS_SCHEMA)
+                ) && blocking == Some(true);
                 let class = optional_class(f, &at, required, &mut errors);
                 let variants = optional_variants(f, &at, required, &mut errors);
                 let summary = text(f, "summary");
@@ -207,6 +284,7 @@ fn parse(
                     findings.push(Finding {
                         id,
                         blocking,
+                        release_context,
                         class,
                         variants,
                         summary,
@@ -219,6 +297,14 @@ fn parse(
             }
         }
     }
+    let verdict = if v.get("schema").and_then(Value::as_str) == Some(SCHEMA)
+        && !findings.iter().any(|f| f.blocking)
+        && verdict == Some(Verdict::Hold)
+    {
+        Some(Verdict::Go)
+    } else {
+        verdict
+    };
     // The verdict follows the findings; a merged report of the older schema
     // was judged by the bridge that merged it.
     if let (Some(verdict), false) = (verdict, legacy) {
@@ -378,7 +464,7 @@ mod tests {
         v["schema"] = json!(PREVIOUS_SCHEMA);
         assert!(check(&v.to_string()).is_ok());
         assert!(read_merged(&v.to_string(), "acme-v1.2.3-rc.1", "security").is_ok());
-        v["schema"] = json!(SCHEMA);
+        v["schema"] = json!(CLASS_SCHEMA);
         v["findings"][0]["class"] = json!(" Authorization binds the exact target ");
         v["findings"][0]["variants"] = json!(["alternate field at src/b.rs:4"]);
         let parsed = check(&v.to_string()).unwrap();
@@ -390,7 +476,7 @@ mod tests {
             parsed.findings[0].variants,
             ["alternate field at src/b.rs:4"]
         );
-        for schema in [SCHEMA, PREVIOUS_SCHEMA] {
+        for schema in [CLASS_SCHEMA, PREVIOUS_SCHEMA] {
             v["schema"] = json!(schema);
             for invalid in [json!(null), json!(42), json!(" ")] {
                 v["findings"][0]["class"] = invalid;
@@ -404,7 +490,7 @@ mod tests {
             v["findings"][0]["variants"] = json!([]);
             assert!(check(&v.to_string()).is_ok());
         }
-        v["schema"] = json!(SCHEMA);
+        v["schema"] = json!(CLASS_SCHEMA);
         v["verdict"] = json!("go");
         v["findings"][0]["blocking"] = json!(false);
         v["findings"][0].as_object_mut().unwrap().remove("class");
@@ -501,7 +587,7 @@ mod tests {
         // The older schema is history: never accepted from an open angle PR.
         let old = legacy("hold", &legacy_finding("security-1", "blocker", false, "e"));
         let errs = check(&old).unwrap_err();
-        assert!(errs[0].contains("qa-report/3"), "{errs:?}");
+        assert!(errs[0].contains("qa-report/4"), "{errs:?}");
     }
 
     #[test]
@@ -607,5 +693,44 @@ mod tests {
             report_path(".spl-asdlc/qa/{candidate}/", "acme-v1.2.3-rc.1", "security"),
             ".spl-asdlc/qa/acme-v1.2.3-rc.1/security.json"
         );
+    }
+}
+
+#[cfg(test)]
+mod candidate_harm_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn candidate_test_only_reduces_blocking_and_requires_production_evidence() {
+        for (existing, changed, risk, expected) in [
+            (Some(true), true, true, false),
+            (Some(false), true, false, false),
+            (Some(false), true, true, true),
+            (None, false, true, false),
+            (None, true, true, true),
+        ] {
+            let mut v = json!({"schema":SCHEMA,"candidate":"v1-rc.1","angle":"security","item":"ABC-1","verdict":"hold","checked":["production comparison"],"findings":[{
+                "id":"security-1","blocking":true,"pre_existing":existing,"production_evidence":"v0.9 checked or inaccessible: environment unavailable","candidate_changed":changed,"irreversible_risk":risk,"priority":"urgent","class":"User data survives writes","variants":[],"summary":"Data risk","anchor":"src/save.rs:1","evidence":"Reproduction","testable":false
+            }]});
+            let r = validate(&v.to_string(), "v1-rc.1", "security").unwrap();
+            assert_eq!(r.findings[0].blocking, expected);
+            assert_eq!(r.verdict == Verdict::Hold, expected);
+            v["findings"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("production_evidence");
+            assert!(validate(&v.to_string(), "v1-rc.1", "security").is_err());
+        }
+    }
+
+    #[test]
+    fn schema_three_still_reads_as_before() {
+        let v = json!({"schema":CLASS_SCHEMA,"candidate":"v1-rc.1","angle":"security","item":"ABC-1","verdict":"hold","checked":["routes"],"findings":[{
+            "id":"security-1","blocking":true,"class":"Authorization","variants":[],"summary":"s","anchor":"a","evidence":"e","testable":false
+        }]});
+        let r = read_merged(&v.to_string(), "v1-rc.1", "security").unwrap();
+        assert!(r.findings[0].blocking);
+        assert!(r.findings[0].release_context.is_none());
     }
 }

@@ -16,7 +16,8 @@ use serde_json::Value;
 
 use super::report::{self, Finding};
 
-pub const SCHEMA: &str = "spl-asdlc/qa-verdict/1";
+pub const SCHEMA: &str = "spl-asdlc/qa-verdict/2";
+pub const PREVIOUS_SCHEMA: &str = "spl-asdlc/qa-verdict/1";
 
 /// The reserved key of the verdict among the files of `release.record`: no
 /// release angle may take it (its branch would be the verdict's).
@@ -53,6 +54,7 @@ pub struct Judgment {
     /// For an accepted finding: whether it must be fixed before the release
     /// ships. A rejected one is never blocking.
     pub blocking: bool,
+    pub priority: Option<crate::tracker::Priority>,
     /// Why: required for a rejected finding, optional for an accepted one.
     pub reason: Option<String>,
     pub class: Option<String>,
@@ -62,6 +64,7 @@ pub struct Judgment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
     pub candidate: String,
+    pub release_policy: bool,
     /// The key of the coordination item the verdict answers.
     pub item: String,
     pub call: Call,
@@ -92,7 +95,10 @@ pub fn validate(
     candidate: &str,
     findings: &[(String, Finding)],
 ) -> Result<Verdict, Vec<String>> {
-    let (v, judged, mut errors) = read(text_of_file, candidate)?;
+    let (mut v, judged, mut errors) = read(text_of_file, candidate)?;
+    if let Some(v) = &mut v {
+        apply_release_policy(v, findings, &mut errors);
+    }
     let known: BTreeSet<(&str, &str)> = findings
         .iter()
         .map(|(a, f)| (a.as_str(), f.id.as_str()))
@@ -114,6 +120,36 @@ pub fn validate(
     match (v, errors.is_empty()) {
         (Some(v), true) => Ok(v),
         _ => Err(errors),
+    }
+}
+
+/// Apply the candidate test even when a coordinator asks for a broader hold.
+pub fn apply_release_policy(
+    v: &mut Verdict,
+    findings: &[(String, Finding)],
+    errors: &mut Vec<String>,
+) {
+    let mut current = v.release_policy;
+    for j in &mut v.judgments {
+        if let Some((_, f)) = findings.iter().find(|(a, f)| a == &j.angle && f.id == j.id) {
+            if let Some(context) = &f.release_context {
+                current = true;
+                if j.accepted
+                    && (j.blocking != f.blocking
+                        || j.priority.is_some_and(|p| p != context.priority))
+                    && j.reason.is_none()
+                {
+                    errors.push(format!(
+                        "{}: changing blocking or priority requires a reason",
+                        j.id
+                    ));
+                }
+                j.blocking &= context.may_block();
+            }
+        }
+    }
+    if current && !v.judgments.iter().any(|j| j.blocking) {
+        v.call = Call::Go;
     }
 }
 
@@ -139,7 +175,10 @@ fn read(
         return Err(vec!["the verdict is not a JSON object".into()]);
     }
     let mut errors = Vec::new();
-    if v.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
+    if !matches!(
+        v.get("schema").and_then(Value::as_str),
+        Some(SCHEMA | PREVIOUS_SCHEMA)
+    ) {
         errors.push(format!(
             "`schema` must be \"{SCHEMA}\", got {:?}",
             v.get("schema").and_then(Value::as_str)
@@ -198,6 +237,10 @@ fn read(
                 };
                 let class = report::optional_class(f, &at, false, &mut errors);
                 let variants = report::optional_variants(f, &at, false, &mut errors);
+                let priority = f.get("priority").and_then(report::priority);
+                if f.get("priority").is_some() && priority.is_none() {
+                    errors.push(format!("{at}.priority must be urgent, high or normal"));
+                }
                 let reason = text(f, "reason");
                 let blocking = f.get("blocking").and_then(Value::as_bool);
                 match accepted {
@@ -223,6 +266,7 @@ fn read(
                         angle,
                         id,
                         accepted,
+                        priority,
                         blocking: accepted && blocking == Some(true),
                         reason,
                         class,
@@ -252,6 +296,7 @@ fn read(
     let verdict = match (item, call, between_angles) {
         (Some(item), Some(call), Some(between_angles)) => Some(Verdict {
             candidate: candidate.to_string(),
+            release_policy: v.get("schema").and_then(Value::as_str) == Some(SCHEMA),
             item,
             call,
             between_angles,
@@ -271,6 +316,7 @@ mod tests {
         Finding {
             id: id.into(),
             blocking,
+            release_context: None,
             summary: "s".into(),
             anchor: "a".into(),
             evidence: "e".into(),
@@ -427,6 +473,53 @@ mod tests {
         assert_eq!(
             path(".spl-asdlc/qa/{candidate}", "acme-v1.2.0-rc.1"),
             ".spl-asdlc/qa/acme-v1.2.0-rc.1/consolidation.json"
+        );
+    }
+}
+
+#[cfg(test)]
+mod candidate_harm_tests {
+    use super::*;
+    use crate::method::release::report::ReleaseContext;
+    use crate::tracker::Priority;
+    use serde_json::json;
+
+    #[test]
+    fn consolidation_can_change_priority_with_reason_but_cannot_expand_candidate_holds() {
+        let f = Finding {
+            id: "security-1".into(),
+            blocking: false,
+            release_context: Some(ReleaseContext {
+                pre_existing: Some(true),
+                production_evidence: "v1 checked".into(),
+                candidate_changed: true,
+                irreversible_risk: true,
+                priority: Priority::Urgent,
+            }),
+            class: None,
+            variants: vec![],
+            summary: "s".into(),
+            anchor: "a".into(),
+            evidence: "e".into(),
+            testable: false,
+            proposed_test: None,
+        };
+        let mut v = json!({"schema":SCHEMA,"candidate":"v2-rc.1","item":"ABC-2","verdict":"hold","between_angles":"Checked production and impact","findings":[{"angle":"security","id":"security-1","decision":"accepted","blocking":true,"priority":"high","reason":"Compared production: pre-existing; reprioritized"}]});
+        let findings = vec![("security".into(), f)];
+        let parsed = validate(&v.to_string(), "v2-rc.1", &findings).unwrap();
+        assert_eq!(parsed.call, Call::Go);
+        assert!(!parsed.judgments[0].blocking);
+        assert_eq!(parsed.judgments[0].priority, Some(Priority::High));
+        v["findings"][0].as_object_mut().unwrap().remove("reason");
+        assert!(validate(&v.to_string(), "v2-rc.1", &findings).is_err());
+    }
+
+    #[test]
+    fn a_new_verdict_with_no_findings_cannot_hold() {
+        let v = json!({"schema":SCHEMA,"candidate":"v2-rc.1","item":"ABC-2","verdict":"hold","between_angles":"No finding","findings":[]});
+        assert_eq!(
+            validate(&v.to_string(), "v2-rc.1", &[]).unwrap().call,
+            Call::Go
         );
     }
 }

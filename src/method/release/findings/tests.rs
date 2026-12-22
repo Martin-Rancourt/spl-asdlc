@@ -84,6 +84,7 @@ fn finding(blocking: bool, test: Option<&str>) -> Finding {
     Finding {
         id: "security-1".into(),
         blocking,
+        release_context: None,
         summary: "Token leaks in logs".into(),
         anchor: "src/log.rs:12".into(),
         evidence: "grep shows the token".into(),
