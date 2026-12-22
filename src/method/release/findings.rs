@@ -162,6 +162,12 @@ pub fn finding_ticket(
         body.push_str("\n\n");
         "It holds the release's GO: fix it on the release branch (a PR whose base is that branch); the fix merged there \
          makes the next candidate."
+    } else if finding
+        .release_context
+        .as_ref()
+        .is_some_and(|c| c.priority != crate::tracker::Priority::Normal)
+    {
+        "It does not hold the release: fix it on the default branch for the next release, at the proposed priority."
     } else {
         "It does not hold the release: it is logged for later, to refine and schedule like any ticket."
     };
@@ -193,6 +199,9 @@ pub fn finding_ticket(
         criteria = criteria.join("\n"),
         marker = finding_marker(release, candidate, angle, &finding.id),
     ));
+    if let Some(context) = &finding.release_context {
+        body.push_str(&format!("\n\nProduction comparison: {}\n\nPre-existing: {:?}; candidate changed: {}; data-loss or irreversible risk: {}; proposed priority: {}.", inert(&context.production_evidence), context.pre_existing, context.candidate_changed, context.irreversible_risk, context.priority.name()));
+    }
     (title, body)
 }
 

@@ -90,7 +90,7 @@ flowchart TD
   G -->|red| F["Urgent fix ticket<br/>for whoever fixes release problems"] --> N[Next candidate] --> G
   G -->|green| Q{"QA angles<br/>(if configured, in parallel)"}
   Q -->|a blocking finding| F
-  Q -.->|a non-blocking finding| L[Ticket logged for later]
+  Q -.->|a non-blocking finding| L[Ready urgent/high or Triage normal]
   Q -->|"all done, or none configured"| GO{GO}
   GO --> P["Release tagged and published;<br/>the project's publication deploys;<br/>the branch merged back into main"]
   P --> CL["Closure: each ticket Done,<br/>Post Deploy, or back In Progress"]
@@ -104,7 +104,7 @@ flowchart TD
 
    At its next tick, the bridge opens the release issue, assigned to the owner, who follows the cycle and takes over any step by hand, so that no agent that takes unassigned items takes it.
 2. **Release CI.** The candidate's tag runs the project's release test suites. When it is red, the bridge opens an urgent fix ticket for whoever fixes release problems. Each fix merged to the release branch makes a new candidate.
-3. **QA** (optional). Once CI is green, QA starts: agents or people, several angles in parallel, each reviewing the candidate from its angle and classifying each finding as blocking or not. A blocking finding becomes an urgent fix ticket for whoever fixes release problems, as a red CI does; its fix merged to the release branch makes the next candidate. A non-blocking finding becomes a ticket logged for later. After a configured number of candidates, the release goes to the owner.
+3. **QA** (optional). Once CI is green, QA starts: agents or people, several angles in parallel, each reviewing the candidate from its angle and classifying each finding as blocking or not. A blocking finding becomes an urgent fix ticket for whoever fixes release problems, as a red CI does; its fix merged to the release branch makes the next candidate. A finding blocks only for candidate-introduced or worsened user data loss or irreversible harm (H7QW). Other findings become urgent/high tickets in Ready for the release fixer when serious, or normal tickets in Triage; they never block the release. Production comparison evidence and priority are part of report schema 4. After a configured number of candidates, the release goes to the owner.
 4. **GO.** It is computed, never declared:
    - the latest candidate's CI is green;
    - every QA angle is done;

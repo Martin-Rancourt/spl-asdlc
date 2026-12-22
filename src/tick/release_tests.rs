@@ -48,6 +48,7 @@ mod lighter_pass_verdict;
 /// The release's owner forces the GO (ASDLC-BMWU).
 mod forced_go;
 
+mod candidate_harm;
 /// Whole release stories, from a candidate cut to the release tag.
 mod release_scenarios;
 
@@ -1004,7 +1005,7 @@ fn a_candidates_items_carry_the_texts_of_the_version_its_callers_pin_at_its_tag(
             "{d}"
         );
         assert!(
-            d.contains("\"schema\": \"spl-asdlc/qa-report/3\""),
+            d.contains("\"schema\": \"spl-asdlc/qa-report/4\""),
             "the bridge's own schema: {d}"
         );
     }
@@ -1094,7 +1095,7 @@ fn a_release_rounds_items_carry_their_protocol_and_keep_it_while_open() {
                     texts::protocol::VERSION
                 ))
                 && i.description
-                    .contains("\"schema\": \"spl-asdlc/qa-report/3\""),
+                    .contains("\"schema\": \"spl-asdlc/qa-report/4\""),
             "{}",
             i.description
         );
