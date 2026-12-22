@@ -895,6 +895,70 @@ fn a_note_step_result_carrying_an_identifier_form_that_check_no_instance_names_r
     s.assert_tagged("c1");
 }
 
+/// ASDLC-8D5N (release_note): with a forbidden-words list configured, a
+/// note step result carrying one of the words is not committed and is told
+/// on the step, exactly as an identifier form is above: the GO commits the
+/// note through no PR, so `scripts/check-no-instance-names.sh` never reads
+/// it for these words either; the bridge reads the host's own
+/// `SPL_ASDLC_FORBIDDEN_WORDS` first.
+#[test]
+fn with_a_forbidden_words_list_configured_a_note_step_result_carrying_one_of_the_words_is_not_committed_and_is_told_on_the_step()
+ {
+    let mut s = Scenario::new();
+    s.world.forbid_words(&["Acme"]);
+    s.cut_is_observed(CAND);
+    s.give_clean_reports(CAND);
+    s.give_verdict(CAND, "go", "");
+    let note = s.step_item(crate::tracker::steps::StepSpec::release_note(CAND));
+    let json = serde_json::json!({
+        "en": "Thanks to the Acme team for the fix.",
+        "fr": "Vous pouvez maintenant livrer.",
+    });
+    s.give_result(&note, &json.to_string());
+    s.tick("a note carrying a forbidden word");
+    s.tick("a second pass says nothing again");
+    let writes = s.world.github.writes();
+    assert!(
+        !writes.iter().any(|l| l.starts_with("commit-files")
+            || l.starts_with("create-tag")
+            || l.starts_with("create-release")),
+        "{writes:#?}"
+    );
+    assert!(s.world.go_writes().is_empty());
+    let told: Vec<String> = s
+        .world
+        .tracker
+        .comments(&note.key)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.body.contains("step-result-invalid"))
+        .map(|c| c.body)
+        .collect();
+    let [said] = told.as_slice() else {
+        panic!("told once on the step: {told:#?}");
+    };
+    assert!(
+        said.contains("`en` text carries the word \"Acme\""),
+        "{said}"
+    );
+    assert!(
+        !said.contains("Thanks to the Acme team"),
+        "the note is never quoted: {said}"
+    );
+
+    s.give_result(
+        &note,
+        &serde_json::json!({
+            "en": "Thanks to the team for the fix.",
+            "fr": "Vous pouvez maintenant livrer.",
+        })
+        .to_string(),
+    );
+    s.approve_note(CAND);
+    s.tick("tag release after a clean note");
+    s.assert_tagged("c1");
+}
+
 /// ASDLC-AW5J: what was seen at a candidate of a real release, replayed. The
 /// coordinator's agent asks for its next item right after each write of the
 /// pass that creates the steps, and is never given the consolidation; once

@@ -157,15 +157,47 @@ static FORMS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 /// account id, as the script says.
 static HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new("[0-9a-fA-F]{32,}").unwrap());
 
-/// What instance identifier forms `text` carries, line by line as the
-/// script reads a file, each said once; empty when none.
-fn instance_forms(text: &str) -> Vec<&'static str> {
-    let mut found = Vec::new();
+/// The forbidden-words environment variable the script reads, comma
+/// separated, as [`parse_forbidden_words`] reads it for the bridge
+/// (ASDLC-8D5N).
+pub const FORBIDDEN_WORDS_ENV: &str = "SPL_ASDLC_FORBIDDEN_WORDS";
+
+/// The words `raw` lists, comma separated, each trimmed; empty when `raw` is
+/// `None` or lists nothing (the host sets none, `SPL_ASDLC_FORBIDDEN_WORDS`
+/// unset), exactly as `scripts/check-no-instance-names.sh` reads it.
+pub fn parse_forbidden_words(raw: Option<&str>) -> Vec<String> {
+    raw.unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether `word` is in `text` as a whole word, case-insensitively, as the
+/// script's `grep -niwF` reads it.
+fn carries_word(text: &str, word: &str) -> bool {
+    Regex::new(&format!(r"(?i)\b{}\b", regex::escape(word))).is_ok_and(|re| re.is_match(text))
+}
+
+/// What instance identifier forms and forbidden words `text` carries, each
+/// said once; forms line by line as the script reads a file, forbidden words
+/// over the whole text. Empty when none.
+fn instance_forms(text: &str, forbidden_words: &[String]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
     for line in text.lines() {
         let line = HASH.replace_all(line, "");
         for (re, what) in FORMS.iter() {
-            if re.is_match(&line) && !found.contains(what) {
-                found.push(*what);
+            if re.is_match(&line) && !found.iter().any(|f| f == what) {
+                found.push((*what).to_string());
+            }
+        }
+    }
+    for word in forbidden_words {
+        if carries_word(text, word) {
+            let said = format!("the word \"{word}\"");
+            if !found.contains(&said) {
+                found.push(said);
             }
         }
     }
@@ -184,8 +216,13 @@ pub struct Approved {
 
 impl Approved {
     /// The note a step's result carries; `Err` says what it lacks or what
-    /// it must not carry, never quoting the text itself.
-    pub fn parse(value: &serde_json::Value) -> Result<Self, String> {
+    /// it must not carry, never quoting the text itself. `forbidden_words`
+    /// is the host's `SPL_ASDLC_FORBIDDEN_WORDS`
+    /// ([`parse_forbidden_words`]), checked exactly as
+    /// `scripts/check-no-instance-names.sh` checks a pull request
+    /// (ASDLC-8D5N): the GO commits this note through no PR, so no guard
+    /// otherwise ever reads it for these words.
+    pub fn parse(value: &serde_json::Value, forbidden_words: &[String]) -> Result<Self, String> {
         let text = |key: &str| {
             let t = value
                 .get(key)
@@ -199,7 +236,7 @@ impl Approved {
                     "the release note's `{key}` text is {chars} characters long, more than the {NOTE_MAX_CHARS} a note may carry"
                 ));
             }
-            let forms = instance_forms(t);
+            let forms = instance_forms(t, forbidden_words);
             if !forms.is_empty() {
                 return Err(format!(
                     "the release note's `{key}` text carries {}: a committed note names no installation (BR-ASDLC-001); write it again without",
@@ -481,6 +518,7 @@ mod tests {
     fn approved() -> Approved {
         Approved::parse(
             &serde_json::json!({"en": "You can now ship.", "fr": "Vous pouvez livrer."}),
+            &[],
         )
         .unwrap()
     }
@@ -508,9 +546,9 @@ mod tests {
 
     #[test]
     fn a_note_without_both_languages_is_refused() {
-        assert!(Approved::parse(&serde_json::json!({"en": "x"})).is_err());
-        assert!(Approved::parse(&serde_json::json!({"en": " ", "fr": "y"})).is_err());
-        assert!(Approved::parse(&serde_json::json!("x")).is_err());
+        assert!(Approved::parse(&serde_json::json!({"en": "x"}), &[]).is_err());
+        assert!(Approved::parse(&serde_json::json!({"en": " ", "fr": "y"}), &[]).is_err());
+        assert!(Approved::parse(&serde_json::json!("x"), &[]).is_err());
     }
 
     /// The bridge's list of forms is the script's, pattern for pattern: one
@@ -558,7 +596,7 @@ mod tests {
             for key in ["en", "fr"] {
                 let mut v = serde_json::json!({"en": ok, "fr": ok});
                 v[key] = serde_json::json!(format!("Fixed for {sample} today."));
-                let e = Approved::parse(&v).unwrap_err();
+                let e = Approved::parse(&v, &[]).unwrap_err();
                 assert!(e.contains(&format!("`{key}` text carries {what}")), "{e}");
                 assert!(!e.contains(sample.as_str()), "{e}");
             }
@@ -566,12 +604,41 @@ mod tests {
         let digits = format!("{}{}", "01234", "56789");
         let hash = format!("{}abcdef", digits.repeat(4));
         let v = serde_json::json!({"en": format!("Built from {hash}."), "fr": ok});
-        assert!(Approved::parse(&v).is_ok());
+        assert!(Approved::parse(&v, &[]).is_ok());
         let long = "a".repeat(NOTE_MAX_CHARS + 1);
-        let e = Approved::parse(&serde_json::json!({"en": ok, "fr": long})).unwrap_err();
+        let e = Approved::parse(&serde_json::json!({"en": ok, "fr": long}), &[]).unwrap_err();
         assert!(e.contains("`fr` text is"), "{e}");
         let max = "é".repeat(NOTE_MAX_CHARS);
-        assert!(Approved::parse(&serde_json::json!({"en": max, "fr": ok})).is_ok());
+        assert!(Approved::parse(&serde_json::json!({"en": max, "fr": ok}), &[]).is_ok());
+    }
+
+    /// A forbidden word is refused like an instance form: named once, in
+    /// either language, the note never quoted; the product's own slug is no
+    /// bar, since the host never lists it (ASDLC-8D5N).
+    #[test]
+    fn a_note_carrying_a_forbidden_word_is_refused() {
+        let words = parse_forbidden_words(Some(" Acme , Someone "));
+        assert_eq!(words, vec!["Acme".to_string(), "Someone".to_string()]);
+        let ok = "Vous pouvez livrer.";
+        for key in ["en", "fr"] {
+            let mut v = serde_json::json!({"en": ok, "fr": ok});
+            v[key] = serde_json::json!("Fixed by someone on the Acme team today.");
+            let e = Approved::parse(&v, &words).unwrap_err();
+            assert!(
+                e.contains(&format!("`{key}` text carries the word \"Acme\"")),
+                "{e}"
+            );
+            assert!(
+                !e.contains("Fixed by someone"),
+                "the note is never quoted: {e}"
+            );
+        }
+        // Case-insensitive, whole word: "someones" is not "Someone".
+        let v = serde_json::json!({"en": "Written for someones to read.", "fr": ok});
+        assert!(Approved::parse(&v, &words).is_ok());
+        // No list configured: the same text is approved.
+        let v = serde_json::json!({"en": "Fixed by someone on the Acme team today.", "fr": ok});
+        assert!(Approved::parse(&v, &[]).is_ok());
     }
 
     /// The writer ticks the box when the PR goes ready, before its merge,

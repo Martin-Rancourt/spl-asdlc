@@ -682,6 +682,9 @@ fn tick(
             intents: &intents,
         };
         let dry_signal = crate::dry::DrySignal { intents: &intents };
+        let forbidden_words = crate::tick::release_note::parse_forbidden_words(
+            env(crate::tick::release_note::FORBIDDEN_WORDS_ENV).as_deref(),
+        );
         let t = crate::tick::Tick {
             config: &c.config,
             repo: c.repo.clone(),
@@ -702,6 +705,7 @@ fn tick(
             dry_run,
             method_texts: Default::default(),
             low_quota: false,
+            forbidden_words,
         };
         let mut log = match log_file {
             Some(p) => ActionLog::at(p),

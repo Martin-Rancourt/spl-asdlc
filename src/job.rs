@@ -168,6 +168,9 @@ pub fn pass_with(host: &Host, config: &Config, github: &dyn GitHub) -> PassOutco
     };
     let signal = channels(config, host.env);
     let signal = signal.as_ref();
+    let forbidden_words = tick::release_note::parse_forbidden_words(
+        (host.env)(tick::release_note::FORBIDDEN_WORDS_ENV).as_deref(),
+    );
     let t = Tick {
         config,
         repo: repo.clone(),
@@ -180,6 +183,7 @@ pub fn pass_with(host: &Host, config: &Config, github: &dyn GitHub) -> PassOutco
         dry_run: false,
         method_texts: Default::default(),
         low_quota: quota.pace() == Pace::Low,
+        forbidden_words,
     };
     let mut log = match path {
         Some(p) => ActionLog::at(p),

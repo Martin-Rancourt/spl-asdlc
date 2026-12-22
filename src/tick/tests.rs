@@ -108,6 +108,7 @@ impl World {
             dry_run,
             method_texts: Default::default(),
             low_quota: false,
+            forbidden_words: Vec::new(),
         };
         // A dry run keeps its log in memory, as the command line does.
         let mut log = if dry_run {
@@ -487,6 +488,7 @@ fn a_dry_run_says_it_would_make_the_task_a_ticket_and_writes_nothing() {
         dry_run: true,
         method_texts: Default::default(),
         low_quota: false,
+        forbidden_words: Vec::new(),
     };
     let mut log = ActionLog::in_memory();
     let report = run(&t, &mut log);
@@ -718,6 +720,7 @@ fn two_projects_pinned_on_two_versions_each_get_their_own_texts_read_once_per_ti
         dry_run: false,
         method_texts: Default::default(),
         low_quota: false,
+        forbidden_words: Vec::new(),
     };
     let (acme, b) = (tick_of(&repo()), tick_of(&beta));
     let older = method_texts::texts(&acme, "main", Job::PrAngle, Some("security")).unwrap();
@@ -1616,6 +1619,7 @@ fn a_dry_run_reads_everything_and_writes_nothing() {
         dry_run: true,
         method_texts: Default::default(),
         low_quota: false,
+        forbidden_words: Vec::new(),
     };
     let mut log = ActionLog::in_memory();
     run(&t, &mut log);
@@ -3366,6 +3370,7 @@ fn a_dry_run_says_the_relations_it_would_write() {
         dry_run: true,
         method_texts: Default::default(),
         low_quota: false,
+        forbidden_words: Vec::new(),
     };
     let mut log = ActionLog::in_memory();
     run(&t, &mut log);
@@ -3636,6 +3641,7 @@ fn a_dry_run_shows_a_merge_with_no_pr_review() {
         dry_run: true,
         method_texts: Default::default(),
         low_quota: false,
+        forbidden_words: Vec::new(),
     };
     let mut log = ActionLog::in_memory();
     run(&t, &mut log);
@@ -4228,6 +4234,7 @@ fn a_dry_run_prints_the_dismissals_before_the_merge() {
         dry_run: true,
         method_texts: Default::default(),
         low_quota: false,
+        forbidden_words: Vec::new(),
     };
     let mut log = ActionLog::in_memory();
     run(&t, &mut log);
@@ -5346,6 +5353,7 @@ fn ready_counts_unfinished_linked_children_but_exempts_post_deploy_and_fences() 
         dry_run: false,
         method_texts: Default::default(),
         low_quota: false,
+        forbidden_words: Vec::new(),
     };
     assert_eq!(
         merge::ready_missing(&t, &w.tracker.item("ABC-7")).unwrap(),

@@ -863,6 +863,7 @@ mod tests {
             dry_run: false,
             method_texts: Default::default(),
             low_quota: false,
+            forbidden_words: Vec::new(),
         };
         assert!(lag(&tick).unwrap().is_none());
 
@@ -983,6 +984,7 @@ mod tests {
             dry_run: false,
             method_texts: Default::default(),
             low_quota: false,
+            forbidden_words: Vec::new(),
         };
         let mut log = ActionLog::in_memory();
         let mut report = Report::default();
@@ -1050,6 +1052,7 @@ mod tests {
             dry_run: false,
             method_texts: Default::default(),
             low_quota: false,
+            forbidden_words: Vec::new(),
         };
         let mut log = ActionLog::in_memory();
         let mut report = Report::default();
@@ -1111,6 +1114,7 @@ mod tests {
             dry_run: false,
             method_texts: Default::default(),
             low_quota: false,
+            forbidden_words: Vec::new(),
         };
         let mut log = ActionLog::in_memory();
         let mut report = Report::default();
@@ -1199,6 +1203,7 @@ mod tests {
             dry_run: false,
             method_texts: Default::default(),
             low_quota: false,
+            forbidden_words: Vec::new(),
         };
         let mut log = ActionLog::in_memory();
         let mut report = Report::default();

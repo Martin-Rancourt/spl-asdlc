@@ -381,6 +381,7 @@ fn a_dry_run_prints_the_cut_it_would_dispatch() {
         dry_run: true,
         method_texts: Default::default(),
         low_quota: false,
+        forbidden_words: Vec::new(),
     };
     let before = (w.github.writes().len(), w.tracker.writes().len());
     let mut log = ActionLog::in_memory();

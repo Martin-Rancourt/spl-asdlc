@@ -246,6 +246,9 @@ struct World {
     github: FakeGitHub,
     tracker: FakeTracker,
     signal: Recorder,
+    /// The host's `SPL_ASDLC_FORBIDDEN_WORDS`, as a tick reads it
+    /// (ASDLC-8D5N); empty unless a test sets it with `forbid_words`.
+    forbidden_words: std::cell::RefCell<Vec<String>>,
 }
 
 impl World {
@@ -268,7 +271,14 @@ impl World {
             github,
             tracker,
             signal: Recorder::default(),
+            forbidden_words: std::cell::RefCell::new(Vec::new()),
         }
+    }
+
+    /// The host sets `SPL_ASDLC_FORBIDDEN_WORDS` to `words` (ASDLC-8D5N):
+    /// every tick from here on reads it.
+    fn forbid_words(&self, words: &[&str]) {
+        *self.forbidden_words.borrow_mut() = words.iter().map(|w| w.to_string()).collect();
     }
 
     fn tick(&self) -> Report {
@@ -288,6 +298,7 @@ impl World {
             dry_run: false,
             method_texts: Default::default(),
             low_quota: false,
+            forbidden_words: self.forbidden_words.borrow().clone(),
         };
         let mut log = ActionLog::in_memory();
         run_with_pin_sync(&t, &mut log, sync_pins)
@@ -2084,6 +2095,7 @@ impl World {
             dry_run: false,
             method_texts: Default::default(),
             low_quota: false,
+            forbidden_words: self.forbidden_words.borrow().clone(),
         }
     }
 }
@@ -2960,6 +2972,7 @@ fn a_dry_run_of_the_release_pass_writes_nothing() {
         dry_run: true,
         method_texts: Default::default(),
         low_quota: false,
+        forbidden_words: w.forbidden_words.borrow().clone(),
     };
     let mut log = ActionLog::in_memory();
     let r = run(&t, &mut log);
