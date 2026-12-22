@@ -1531,7 +1531,8 @@ pub fn release_angle_step(
          participant the configuration gives this step to, or by a person who is its assignee, the coordinator or the \
          release's owner, counts: reassigning this step lets no other agent give its result. Any other author is told \
          once why it is ignored. An invalid report is said in a comment here and counts as a failed review until a valid one is \
-         written. The step goes Done when the release is published or a newer candidate is tagged. The coordinator \
+         written. Once the bridge takes your valid report, it moves the step To Deploy where the tracker has that status: \
+         nobody is served it again. The step goes Done when the release is published or a newer candidate is tagged. The coordinator \
          judges your findings afterwards, in the candidate's consolidation step.\n\n\
          ## Context\n- Candidate: `{candidate}`\n- Release label: `{label}`\n- Project notes: {notes}\n- The brief is on the release item.\n\n\
          {protocol}",

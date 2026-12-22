@@ -127,6 +127,11 @@ pub struct NewStep {
     pub description: String,
     /// `None` leaves it to any agent.
     pub assignee: Option<User>,
+    /// The steps (their keys) it is born blocked by, through their
+    /// implementation: written with the step itself, so no one is served it
+    /// before each is To Deploy. Only on a tracker that
+    /// [`creates blocked steps`](super::Tracker::creates_blocked_steps).
+    pub blocked_by: Vec<String>,
 }
 
 /// A release step as the bridge reads it at each pass.

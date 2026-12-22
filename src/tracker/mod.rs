@@ -652,6 +652,13 @@ pub trait Tracker {
             "this tracker has no release steps",
         ))
     }
+    /// Whether the tracker creates a step with its blockers in one write
+    /// ([`NewStep::blocked_by`]) and gives a step the status To Deploy, which
+    /// frees such a block (ASDLC-AW5J). Without it, the bridge lays the blocks
+    /// right after it creates the step, and removes each one itself.
+    fn creates_blocked_steps(&self) -> bool {
+        false
+    }
     /// The steps of the release item `release`, in creation order, each
     /// with every write of its result; none on a tracker that holds none.
     fn release_steps(&self, _release: &str) -> TResult<Vec<ReleaseStep>> {
