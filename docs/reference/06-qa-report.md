@@ -2,6 +2,8 @@
 
 On a tracker that offers release steps, every angle writes this report in its step's result field and the coordinator writes the verdict in the consolidation step's result field. The bridge reads them at every pass. No branch, commit, report file or PR exists for a step.
 
+A step's status follows its report (BR-ASDLC-020): Ready, In Progress while its agent works, **To Deploy** once the bridge takes its valid report, back In Progress when that report is missing or no longer valid, Done with the candidate. The consolidation step is created already blocked by every angle step of the candidate, through its implementation: it is served once each is To Deploy, and the blocks are never removed. On a tracker that cannot create a blocked step nor hold one To Deploy (a Livela runner older than them), an angle step keeps its status until the candidate is over; the bridge lays the blocks right after it creates the consolidation, and removes each one when it takes the report.
+
 Every angle of a release QA commits one report in its branch, in `.spl-asdlc/qa/<candidate>/<angle>.json` by default (the directory is `release.record`, `08-configuration.md`). The report is mandatory: an angle that found nothing still commits it with an empty findings list and a `go` verdict. The angle's PR carries this file and nothing else: an angle documents, it fixes nothing (BR-ASDLC-022). The coordinator judges every finding of the merged reports in its verdict (below); the bridge files tickets from the findings the merged verdict accepts and computes the GO from it. The reports and the verdict together are the record of the cycle.
 
 ## Schema

@@ -314,6 +314,28 @@ pub trait LivelaStore {
     ) -> Result<String, String> {
         Err(format!("this runner holds no release steps ({release})"))
     }
+    /// Whether this store creates a step with its blockers in one write
+    /// ([`Self::create_blocked_release_step`]) and holds a step To Deploy
+    /// (ASDLC-AW5J, LVL-955V); false for a runner older than them.
+    fn creates_blocked_steps(&self) -> bool {
+        false
+    }
+    /// [`Self::create_release_step`], the step blocked from its creation by
+    /// the steps `blockers` (their ids) through their implementation: one
+    /// write, never a moment where it is served without its blocks.
+    fn create_blocked_release_step(
+        &mut self,
+        release: &str,
+        _step: &StepSpec,
+        _title: &str,
+        _description: &str,
+        _assignee: Option<&str>,
+        _blockers: &[String],
+    ) -> Result<String, String> {
+        Err(format!(
+            "this runner creates no step already blocked ({release})"
+        ))
+    }
     /// The steps of the release item `release` (its id), in creation order.
     fn release_steps(&self, _release: &str) -> Result<Vec<LivelaStep>, String> {
         Ok(Vec::new())
@@ -1151,10 +1173,29 @@ impl<S: LivelaStore> Tracker for Livela<S> {
         self.store.borrow().holds_release_steps()
     }
 
+    fn creates_blocked_steps(&self) -> bool {
+        self.store.borrow().creates_blocked_steps()
+    }
+
     fn create_release_step(&self, release: &str, step: &NewStep) -> TResult<Item> {
         let parent = self.id_of(release)?;
         let assignee = step.assignee.as_ref().map(|u| u.id.clone());
+        let blockers = step
+            .blocked_by
+            .iter()
+            .map(|k| self.id_of(k))
+            .collect::<TResult<Vec<String>>>()?;
         let id = self.as_bridge(format!("release step \"{}\"", step.title), |s, _| {
+            if !blockers.is_empty() {
+                return s.create_blocked_release_step(
+                    &parent,
+                    &step.spec,
+                    &step.title,
+                    &step.description,
+                    assignee.as_deref(),
+                    &blockers,
+                );
+            }
             s.create_release_step(
                 &parent,
                 &step.spec,

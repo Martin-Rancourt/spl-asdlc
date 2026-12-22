@@ -27,7 +27,7 @@ use crate::method::release::verdict;
 use crate::method::texts::{self, AngleLine};
 use crate::method::vocabulary::Status;
 use crate::tracker::steps::{AuthorKind, NewStep, ReleaseStep, StepKind, StepSpec, StepWrite};
-use crate::tracker::{Item, User};
+use crate::tracker::{Item, RelationKind, User};
 
 use super::merge::{for_tracker, tracker_said};
 use super::release::{Candidate, MergedReport, section};
@@ -312,12 +312,22 @@ pub fn open(
                 &texts::release_angle_step(&c.tag, &line, label, angle.notes.as_deref(), &pinned),
             ),
             assignee: angle.assignee.as_ref().and_then(|a| t.tracker.user(a).ok()),
+            blocked_by: Vec::new(),
         };
         if let Some(s) = create(t, log, report, item, new) {
             steps.push(s);
         }
     }
     let spec = StepSpec::consolidation(&c.tag);
+    // The consolidation comes once every angle step exists: one that could
+    // not be created now would not block it (ASDLC-AW5J). Retried with it.
+    let angles: Vec<ReleaseStep> = offered
+        .iter()
+        .filter_map(|a| find(&steps, &StepSpec::angle(a, &c.tag)).cloned())
+        .collect();
+    if angles.len() < offered.len() {
+        return Some(steps);
+    }
     if (!offered.is_empty() || verdict_round) && find(&steps, &spec).is_none() {
         let job = texts::Consolidating::Candidate.job();
         let pinned = match method_texts::texts(t, &c.tag, job, None) {
@@ -337,8 +347,24 @@ pub fn open(
                 .coordinator_assignee
                 .as_ref()
                 .and_then(|a| t.tracker.user(a).ok()),
+            // Born blocked by every angle, in the write that creates it: an
+            // agent that asks for its next item at any moment is never given
+            // it (ASDLC-AW5J).
+            blocked_by: if t.tracker.creates_blocked_steps() {
+                angles.iter().map(|a| a.item.key.clone()).collect()
+            } else {
+                Vec::new()
+            },
         };
         if let Some(s) = create(t, log, report, item, new) {
+            // A tracker that cannot: the blocks at once, before anything
+            // else this pass does, so that the moment it is served without
+            // them is as short as it can be.
+            if !t.tracker.creates_blocked_steps() {
+                for a in angles.iter().filter(|a| a.result().is_none()) {
+                    lay_block(t, log, report, a, &s, RelationKind::Blocks);
+                }
+            }
             steps.push(s);
         }
     }
@@ -376,6 +402,7 @@ pub fn open_note(
                     ),
                 ),
                 assignee: t.tracker.user(writer).ok(),
+                blocked_by: Vec::new(),
             };
             match create(t, log, report, item, new) {
                 Some(s) => steps.push(s),
@@ -397,6 +424,7 @@ pub fn open_note(
                     ),
                 ),
                 assignee: t.tracker.user(reviewer).ok(),
+                blocked_by: Vec::new(),
             };
             match create(t, log, report, item, new) {
                 Some(s) => steps.push(s),
@@ -583,13 +611,49 @@ pub fn read(
     out
 }
 
+/// Lays the block of an angle step on the consolidation step.
+fn lay_block(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    angle: &ReleaseStep,
+    cons: &ReleaseStep,
+    kind: RelationKind,
+) {
+    t.act(
+        log,
+        report,
+        &angle.item.key,
+        &format!("relate {kind:?} {} (its report first)", cons.item.key),
+        json!({"angle": angle.spec.angle, "consolidation": cons.item.key}),
+        || {
+            t.tracker
+                .relate(&angle.item.key, &cons.item.key, kind)
+                .map_err(|e| e.to_string())
+        },
+    );
+}
+
 /// Holds the candidate's consolidation step until every offered angle has a
-/// valid report (BR-ASDLC-020, ASDLC-NJJX): each angle step whose report is
-/// missing or invalid blocks the consolidation step, so the tracker serves
-/// it to nobody; the block is removed at the pass that finds that angle's
-/// valid report. An angle step stays open after its report (it goes Done
-/// with the candidate), so the block cannot be freed by the step's status.
-/// Nothing is held once the consolidation step is resolved.
+/// valid report (BR-ASDLC-020, ASDLC-AW5J): each angle step blocks it
+/// through its implementation from its creation on, and the block is freed
+/// by the angle step's status, never removed, so the items keep the trace
+/// of what the consolidation waited for.
+///
+/// - An angle whose valid report counts goes To Deploy: its report is taken,
+///   nobody is served it again, and its block is freed. It goes Done with
+///   the candidate, as every step.
+/// - One whose report is missing or invalid, though it is To Deploy or Done,
+///   goes back In Progress: it is served again, and its block holds again. A
+///   step a person canceled stays canceled.
+/// - A missing block is laid, for a consolidation created before the angles
+///   blocked it from the start; one laid for the blocker's release is made
+///   an implementation block.
+///
+/// On a tracker that does not create blocked steps
+/// ([`crate::tracker::Tracker::creates_blocked_steps`]: a Livela runner
+/// older than them, where a step is never To Deploy), [`hold_by_hand`] adds
+/// and removes the blocks (ASDLC-NJJX).
 pub fn hold_consolidation(
     t: &Tick,
     log: &mut ActionLog,
@@ -598,12 +662,84 @@ pub fn hold_consolidation(
     steps: &[ReleaseStep],
     states: &[(String, AngleState)],
 ) {
-    let Some(cons) = find(steps, &StepSpec::consolidation(&c.tag)) else {
-        return;
-    };
-    if cons.item.state.is_resolved() {
+    let cons = find(steps, &StepSpec::consolidation(&c.tag));
+    if !t.tracker.creates_blocked_steps() {
+        if let Some(cons) = cons.filter(|c| !c.item.state.is_resolved()) {
+            hold_by_hand(t, log, report, c, steps, states, cons);
+        }
         return;
     }
+    for (angle, state) in states {
+        let Some(step) = find(steps, &StepSpec::angle(angle, &c.tag)) else {
+            continue;
+        };
+        let (to, why) = match (state, step.item.state.status) {
+            (AngleState::Merged, Some(Status::ToDeploy)) => continue,
+            (AngleState::Merged, _) if step.item.state.is_resolved() => continue,
+            (AngleState::Merged, _) => (Status::ToDeploy, "its report is taken"),
+            (
+                AngleState::Offered | AngleState::FailedReview,
+                Some(Status::ToDeploy | Status::Done),
+            ) => (Status::InProgress, "it has no valid report"),
+            _ => continue,
+        };
+        t.act(
+            log,
+            report,
+            &step.item.key,
+            &format!("status {to} ({why})"),
+            json!({"angle": angle, "candidate": c.tag}),
+            || {
+                t.tracker
+                    .set_status(&step.item.key, to, None)
+                    .map_err(|e| e.to_string())
+            },
+        );
+    }
+    let Some(cons) = cons.filter(|c| !c.item.state.is_resolved()) else {
+        return;
+    };
+    let relations = match t.tracker.relations(&cons.item.key) {
+        Ok(r) => r,
+        Err(e) => {
+            t.unreadable(report, &cons.item.key, format!("relations: {e}"));
+            return;
+        }
+    };
+    for (angle, _) in states {
+        let Some(step) = find(steps, &StepSpec::angle(angle, &c.tag)) else {
+            continue;
+        };
+        if !relations
+            .blocked_by_implementation
+            .iter()
+            .any(|r| r.other.eq_ignore_ascii_case(&step.item.key))
+        {
+            lay_block(
+                t,
+                log,
+                report,
+                step,
+                cons,
+                RelationKind::BlocksImplementation,
+            );
+        }
+    }
+}
+
+/// [`hold_consolidation`] on a tracker whose steps are never To Deploy: an
+/// angle step stays open after its report, so its status cannot free the
+/// block. The bridge adds it while the report is missing or invalid, and
+/// removes it at the pass that finds the valid one (ASDLC-NJJX).
+fn hold_by_hand(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    c: &Candidate,
+    steps: &[ReleaseStep],
+    states: &[(String, AngleState)],
+    cons: &ReleaseStep,
+) {
     let relations = match t.tracker.relations(&cons.item.key) {
         Ok(r) => r,
         Err(e) => {
@@ -631,22 +767,7 @@ pub fn hold_consolidation(
                 );
             }
             (AngleState::Offered | AngleState::FailedReview, None) => {
-                t.act(
-                    log,
-                    report,
-                    &step.item.key,
-                    &format!("relate Blocks {} (no valid report yet)", cons.item.key),
-                    json!({"angle": angle, "consolidation": cons.item.key}),
-                    || {
-                        t.tracker
-                            .relate(
-                                &step.item.key,
-                                &cons.item.key,
-                                crate::tracker::RelationKind::Blocks,
-                            )
-                            .map_err(|e| e.to_string())
-                    },
-                );
+                lay_block(t, log, report, step, cons, RelationKind::Blocks);
             }
             _ => {}
         }

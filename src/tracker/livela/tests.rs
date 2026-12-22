@@ -54,6 +54,10 @@ pub(crate) struct MemStore {
     /// release id.
     steps: bool,
     step_items: Vec<(String, LivelaStep)>,
+    /// Whether it creates steps already blocked (ASDLC-AW5J), and the
+    /// implementation blockers written with each, by step id.
+    blocked_steps: bool,
+    step_blockers: BTreeMap<String, Vec<String>>,
     /// Whether its short ids' codes end with a letter (`TD-001T`), as the
     /// core's do, rather than digits only (ASDLC-5YDU).
     letter_codes: bool,
@@ -85,6 +89,8 @@ impl Default for MemStore {
             keeps_links: false,
             steps: false,
             step_items: Vec::new(),
+            blocked_steps: false,
+            step_blockers: BTreeMap::new(),
             letter_codes: false,
         }
     }
@@ -492,6 +498,28 @@ impl LivelaStore for MemStore {
                 writes: Vec::new(),
             },
         ));
+        Ok(id)
+    }
+    fn creates_blocked_steps(&self) -> bool {
+        self.blocked_steps
+    }
+    fn create_blocked_release_step(
+        &mut self,
+        release: &str,
+        step: &StepSpec,
+        title: &str,
+        description: &str,
+        assignee: Option<&str>,
+        blockers: &[String],
+    ) -> Result<String, String> {
+        if !self.blocked_steps {
+            return Err("no step already blocked".into());
+        }
+        if let Some(b) = blockers.iter().find(|b| !self.items.contains_key(*b)) {
+            return Err(format!("no item {b}"));
+        }
+        let id = self.create_release_step(release, step, title, description, assignee)?;
+        self.step_blockers.insert(id.clone(), blockers.to_vec());
         Ok(id)
     }
     fn release_steps(&self, release: &str) -> Result<Vec<LivelaStep>, String> {
@@ -1624,6 +1652,7 @@ fn a_release_step_reads_back_with_its_writes_and_their_authors() {
                 title: "QA security v1.0.0-rc.1".into(),
                 description: "Protocol".into(),
                 assignee: None,
+                blocked_by: Vec::new(),
             },
         )
         .unwrap();
@@ -1651,6 +1680,72 @@ fn a_release_step_reads_back_with_its_writes_and_their_authors() {
     assert_eq!(steps[0].result(), Some(&serde_json::json!({"ok": true})));
 }
 
+/// ASDLC-AW5J: a step born blocked travels to the runner as one call, its
+/// blockers by their ids, through the adapter and through the socket.
+#[test]
+fn a_blocked_release_step_is_created_with_its_blockers_in_one_call() {
+    let store = MemStore {
+        steps: true,
+        blocked_steps: true,
+        ..MemStore::default()
+    };
+    let t = td(store);
+    assert!(t.creates_blocked_steps());
+    let release = t
+        .create_item(&new_item("v1.0.0", Status::InProgress))
+        .unwrap();
+    let step = |spec: StepSpec, blocked_by: Vec<String>| NewStep {
+        title: spec.kind.as_str().into(),
+        spec,
+        description: String::new(),
+        assignee: None,
+        blocked_by,
+    };
+    let angle = t
+        .create_release_step(
+            &release.key,
+            &step(StepSpec::angle("security", "v1.0.0-rc.1"), Vec::new()),
+        )
+        .unwrap();
+    let cons = t
+        .create_release_step(
+            &release.key,
+            &step(
+                StepSpec::consolidation("v1.0.0-rc.1"),
+                vec![angle.key.clone()],
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        t.store.borrow().step_blockers.get(&cons.id),
+        Some(&vec![angle.id.clone()])
+    );
+    // A runner that does not know the call is never sent it, nor given a
+    // step without the blocks it was asked with.
+    let old = td(MemStore {
+        steps: true,
+        ..MemStore::default()
+    });
+    assert!(!old.creates_blocked_steps());
+    let release = old
+        .create_item(&new_item("v1.0.0", Status::InProgress))
+        .unwrap();
+    let angle = old
+        .create_release_step(
+            &release.key,
+            &step(StepSpec::angle("security", "v1.0.0-rc.1"), Vec::new()),
+        )
+        .unwrap();
+    assert!(
+        old.create_release_step(
+            &release.key,
+            &step(StepSpec::consolidation("v1.0.0-rc.1"), vec![angle.key]),
+        )
+        .is_err()
+    );
+    assert_eq!(old.release_steps(&release.key).unwrap().len(), 1);
+}
+
 /// A runner older than release steps holds none and refuses to create one.
 #[test]
 fn a_runner_without_release_steps_refuses_them() {
@@ -1667,6 +1762,7 @@ fn a_runner_without_release_steps_refuses_them() {
                 title: "Verdict".into(),
                 description: String::new(),
                 assignee: None,
+                blocked_by: Vec::new(),
             },
         )
         .is_err()
@@ -2041,6 +2137,7 @@ pub(crate) mod over_the_socket {
                     title: "Release note".into(),
                     description: String::new(),
                     assignee: None,
+                    blocked_by: Vec::new(),
                 },
             )
             .unwrap();
@@ -2057,6 +2154,50 @@ pub(crate) mod over_the_socket {
         assert_eq!(steps[0].item.key, step.key);
         assert_eq!(steps[0].spec, StepSpec::release_note("v1.0.0-rc.1"));
         assert_eq!(steps[0].writes[0].author_kind, Some(AuthorKind::Agent));
+    }
+
+    /// ASDLC-AW5J: a step born blocked travels the socket whole, and a runner
+    /// that does not know the call says it creates none.
+    #[test]
+    fn a_blocked_release_step_travels_the_socket() {
+        let store: Served = Arc::new(Mutex::new(MemStore {
+            steps: true,
+            blocked_steps: true,
+            ..MemStore::default()
+        }));
+        let path = serve(&store, 1);
+        let t = Livela::new(
+            SocketStore::connect(&path).unwrap(),
+            "TD",
+            StatusTable::identity(),
+        );
+        assert!(t.creates_blocked_steps());
+        let release = t
+            .create_item(&new_item("v1.0.0", Status::InProgress))
+            .unwrap();
+        let new = |spec: StepSpec, blocked_by: Vec<String>| NewStep {
+            title: spec.kind.as_str().into(),
+            spec,
+            description: String::new(),
+            assignee: None,
+            blocked_by,
+        };
+        let angle = t
+            .create_release_step(
+                &release.key,
+                &new(StepSpec::angle("security", "v1.0.0-rc.1"), Vec::new()),
+            )
+            .unwrap();
+        let cons = t
+            .create_release_step(
+                &release.key,
+                &new(StepSpec::consolidation("v1.0.0-rc.1"), vec![angle.key]),
+            )
+            .unwrap();
+        assert_eq!(
+            store.lock().unwrap().step_blockers.get(&cons.id),
+            Some(&vec![angle.id])
+        );
     }
 
     /// ASDLC-EVS8, the test `socket: a write request naming another
