@@ -43,7 +43,7 @@ pub enum Publication {
 /// any of its names, `merge back into main branch`, `merge-back` or `close`.
 /// `None` for a job of the
 /// project's own.
-fn stage_job(name: &str) -> Option<&'static str> {
+pub(crate) fn stage_job(name: &str) -> Option<&'static str> {
     let (_, called) = name.rsplit_once(" / ")?;
     match called {
         "verify" => Some("verify"),

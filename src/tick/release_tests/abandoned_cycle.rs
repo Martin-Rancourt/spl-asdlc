@@ -380,10 +380,7 @@ fn the_new_cycles_first_candidate_is_pass_one_for_the_escalation() {
         .state
         .borrow_mut()
         .users
-        .push(crate::tracker::User {
-            id: "u-owner".into(),
-            name: "owner-handle".into(),
-        });
+        .push(release_coordinator());
     recut(&w);
     w.tick();
     let item = open_release(&w);
