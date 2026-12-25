@@ -72,17 +72,17 @@ Once every angle report of a candidate is merged, its coordinator commits the **
   "verdict": "go | hold",
   "between_angles": "<what was checked across the reports: a concern no angle owned, two angles that each assumed the other covered it>",
   "findings": [
-    { "angle": "<angle key>", "id": "<finding id>", "decision": "accepted", "blocking": true, "priority": "urgent", "variants": ["<additional variant with its anchor>"], "reason": "<optional for an accepted finding>" },
+    { "angle": "<angle key>", "id": "<finding id>", "decision": "accepted", "blocking": true, "priority": "urgent", "irreversible_risk": true, "variants": ["<additional variant with its anchor>"], "reason": "<optional for an accepted finding>" },
     { "angle": "<angle key>", "id": "<finding id>", "decision": "rejected", "reason": "<why: required>" }
   ]
 }
 ```
 
 1. Every finding of every merged report of the candidate is judged exactly once, by its `angle` and `id`; a finding no merged report has is refused. `findings` is empty only when no report found anything.
-2. An accepted finding says whether it is `blocking`, which may differ from its report's, with a reason; an optional `priority` overrides the report (urgent, high or normal), also with a reason; a rejected finding always carries its `reason` and is never blocking.
+2. An accepted finding says whether it is `blocking`, which may differ from its report's, with a reason; an optional `priority` overrides the report (urgent, high or normal), also with a reason; an optional `irreversible_risk` (`true` or `false`) overrides the report's for a schema 4 finding, also with a reason when it differs, and the candidate test reads it instead of the angle's (it never makes a pre-existing finding block); a rejected finding always carries its `reason` and is never blocking.
    An accepted blocking judgment may add `variants` (an array of non-empty strings, each including an anchor); the bridge appends these to the report's variants in its fix ticket. An optional non-empty `class` supplies the invariant if the report did not name one (for example, a finding promoted to blocking); do not narrow an existing class. These fields are validated when present, and older verdicts remain valid.
 3. `between_angles` is never empty, as a report's `checked`.
-4. The verdict is `hold` when it accepts a blocking finding; a `go` with an accepted blocking finding is invalid. For schema 4 findings the bridge applies the two-condition test even to a coordinator override and reduces a hold with no remaining blocker to go. A historical verdict without schema 4 findings retains its earlier semantics.
+4. The verdict is `hold` when it accepts a blocking finding; a `go` with an accepted blocking finding is invalid. For schema 4 findings the bridge applies the two-condition test even to a coordinator override, with the verdict's `irreversible_risk` when it gives one, and reduces a hold with no remaining blocker to go. A historical verdict without schema 4 findings retains its earlier semantics.
 5. `item` names the consolidation item, never a person or an agent (BR-ASDLC-001): the verdict's commit and the tracker say who.
 
 The bridge merges the verdict PR when the verdict is valid, every angle PR of the candidate is merged, its author is one of `release.coordinators` or one of them approved it at its head, its required checks are green and it is up to date; what else keeps it from the merge is said once per head, on the PR. At its merge it files the accepted findings (rules 3 and 4), each once, and moves the consolidation item to Done. The GO of a candidate with QA angles needs its merged verdict `go` (`05-release-cycle.md` §8), and a merged verdict counts only when one of `release.coordinators` authored it or approved it at its merged head, or the bridge's App merged it: a verdict PR merged by hand by anyone else gives no GO. A finding filed with the wrong weight is still requalified (`09-requalification-and-human-gestures.md`).

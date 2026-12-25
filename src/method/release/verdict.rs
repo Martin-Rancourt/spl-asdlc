@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use super::report::{self, Finding};
+use super::report::{self, Finding, ReleaseContext};
 
 pub const SCHEMA: &str = "spl-asdlc/qa-verdict/2";
 pub const PREVIOUS_SCHEMA: &str = "spl-asdlc/qa-verdict/1";
@@ -55,6 +55,10 @@ pub struct Judgment {
     /// ships. A rejected one is never blocking.
     pub blocking: bool,
     pub priority: Option<crate::tracker::Priority>,
+    /// The consolidation's own `irreversible_risk` for a schema 4 finding,
+    /// with a reason when it differs from the report's: the candidate test
+    /// then reads this one instead of the angle's.
+    pub irreversible_risk: Option<bool>,
     /// Why: required for a rejected finding, optional for an accepted one.
     pub reason: Option<String>,
     pub class: Option<String>,
@@ -70,6 +74,22 @@ pub struct Verdict {
     pub call: Call,
     pub between_angles: String,
     pub judgments: Vec<Judgment>,
+}
+
+impl Judgment {
+    /// The finding's release context as the consolidation judged it: the
+    /// report's, with the judgment's `irreversible_risk` and `priority` when
+    /// it gives them.
+    pub fn context(&self, context: &ReleaseContext) -> ReleaseContext {
+        let mut context = context.clone();
+        if let Some(risk) = self.irreversible_risk {
+            context.irreversible_risk = risk;
+        }
+        if let Some(priority) = self.priority {
+            context.priority = priority;
+        }
+        context
+    }
 }
 
 impl Verdict {
@@ -136,15 +156,17 @@ pub fn apply_release_policy(
                 current = true;
                 if j.accepted
                     && (j.blocking != f.blocking
-                        || j.priority.is_some_and(|p| p != context.priority))
+                        || j.priority.is_some_and(|p| p != context.priority)
+                        || j.irreversible_risk
+                            .is_some_and(|r| r != context.irreversible_risk))
                     && j.reason.is_none()
                 {
                     errors.push(format!(
-                        "{}: changing blocking or priority requires a reason",
+                        "{}: changing blocking, priority or irreversible_risk requires a reason",
                         j.id
                     ));
                 }
-                j.blocking &= context.may_block();
+                j.blocking &= j.context(context).may_block();
             }
         }
     }
@@ -241,6 +263,10 @@ fn read(
                 if f.get("priority").is_some() && priority.is_none() {
                     errors.push(format!("{at}.priority must be urgent, high or normal"));
                 }
+                let irreversible_risk = f.get("irreversible_risk").and_then(Value::as_bool);
+                if f.get("irreversible_risk").is_some() && irreversible_risk.is_none() {
+                    errors.push(format!("{at}.irreversible_risk must be true or false"));
+                }
                 let reason = text(f, "reason");
                 let blocking = f.get("blocking").and_then(Value::as_bool);
                 match accepted {
@@ -267,6 +293,7 @@ fn read(
                         id,
                         accepted,
                         priority,
+                        irreversible_risk,
                         blocking: accepted && blocking == Some(true),
                         reason,
                         class,
@@ -512,6 +539,79 @@ mod candidate_harm_tests {
         assert_eq!(parsed.judgments[0].priority, Some(Priority::High));
         v["findings"][0].as_object_mut().unwrap().remove("reason");
         assert!(validate(&v.to_string(), "v2-rc.1", &findings).is_err());
+    }
+
+    /// ASDLC-DU3C: a consolidation judgment that sets irreversible_risk true
+    /// with a reason on a candidate-introduced finding holds the GO; the
+    /// security angle text states how a data-exposure finding is graded.
+    #[test]
+    fn a_consolidation_judgment_that_sets_irreversible_risk_with_a_reason_holds_the_go() {
+        let f = Finding {
+            id: "security-3".into(),
+            blocking: false,
+            release_context: Some(ReleaseContext {
+                pre_existing: Some(false),
+                production_evidence: "v1 checked: the bypass is new".into(),
+                candidate_changed: true,
+                irreversible_risk: false,
+                priority: Priority::High,
+            }),
+            class: None,
+            variants: vec![],
+            summary: "A new route returns another user's records".into(),
+            anchor: "src/api.rs:1".into(),
+            evidence: "e".into(),
+            testable: false,
+            proposed_test: None,
+        };
+        let findings = vec![("security".into(), f)];
+        let mut v = json!({"schema":SCHEMA,"candidate":"v2-rc.1","item":"ABC-2","verdict":"hold","between_angles":"Checked production and impact","findings":[{"angle":"security","id":"security-3","decision":"accepted","blocking":true,"irreversible_risk":true,"class":"A user reads only their own records","variants":[],"reason":"Data exposed to another user cannot be taken back: irreversible harm"}]});
+        let parsed = validate(&v.to_string(), "v2-rc.1", &findings).unwrap();
+        assert_eq!(parsed.call, Call::Hold);
+        assert!(parsed.judgments[0].blocking);
+        assert_eq!(parsed.judgments[0].irreversible_risk, Some(true));
+
+        // The override needs its reason.
+        let mut no_reason = v.clone();
+        no_reason["findings"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("reason");
+        let e = validate(&no_reason.to_string(), "v2-rc.1", &findings).unwrap_err();
+        assert!(e.iter().any(|e| e.contains("irreversible_risk")), "{e:?}");
+
+        // Without the override, the angle's irreversible_risk false still
+        // makes the hold a go, as before.
+        v["findings"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("irreversible_risk");
+        let parsed = validate(&v.to_string(), "v2-rc.1", &findings).unwrap();
+        assert_eq!(parsed.call, Call::Go);
+        assert!(!parsed.judgments[0].blocking);
+
+        // The override never makes a pre-existing finding block.
+        let mut old = findings.clone();
+        if let Some(c) = old[0].1.release_context.as_mut() {
+            c.pre_existing = Some(true);
+        }
+        v["findings"][0]["irreversible_risk"] = json!(true);
+        let parsed = validate(&v.to_string(), "v2-rc.1", &old).unwrap();
+        assert_eq!(parsed.call, Call::Go);
+
+        // A value other than a boolean is refused.
+        v["findings"][0]["irreversible_risk"] = json!("yes");
+        let e = validate(&v.to_string(), "v2-rc.1", &findings).unwrap_err();
+        assert!(
+            e.iter().any(|e| e.contains(".irreversible_risk must be")),
+            "{e:?}"
+        );
+
+        let security = include_str!("../../../docs/agents/angles/security.md");
+        assert!(
+            security.contains("data exposure") && security.contains("`irreversible_risk: true`"),
+            "the security angle states how a data exposure is graded"
+        );
     }
 
     #[test]
