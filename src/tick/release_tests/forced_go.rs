@@ -98,6 +98,56 @@ fn an_agents_or_another_persons_request_is_refused_once_with_its_reason() {
     }
 }
 
+/// ASDLC-24EF: holding the release item's assignee field forces nothing.
+/// A person who is the release item's assignee but neither
+/// `owner.tracker_user` nor a configured coordinator asks for a forced GO:
+/// it is refused once with its reason and nothing is tagged.
+#[test]
+fn a_forced_go_request_from_the_release_items_assignee_who_is_no_configured_signer_is_refused() {
+    let w = opened();
+    let insider = crate::tracker::User {
+        id: "u-insider".into(),
+        name: "insider".into(),
+    };
+    w.tracker.state.borrow_mut().users.push(insider.clone());
+    let key = w.release_item().key;
+    w.tracker.assign(&key, Some(&insider)).unwrap();
+    assert_eq!(w.release_item().assignee, Some(insider));
+    ask(&w, true, "insider");
+    w.tick();
+    w.tick();
+    assert!(w.go_writes().is_empty(), "{:?}", w.go_writes());
+    assert!(
+        !w.github
+            .writes()
+            .iter()
+            .any(|l| l.starts_with("create-tag") || l.starts_with("create-release")),
+        "{:?}",
+        w.github.writes()
+    );
+    let comment = w
+        .tracker
+        .comments(&key)
+        .unwrap()
+        .into_iter()
+        .find(|c| !c.by_bridge)
+        .unwrap();
+    let refused = bridge_said(&w, &key, &refusal_marker(&comment.id));
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0].contains("insider is not the release's owner"),
+        "{}",
+        refused[0]
+    );
+    assert!(bridge_said(&w, &key, &trace_marker(CAND)).is_empty());
+    let release = w.release_item();
+    assert!(
+        !release.labels.iter().any(|l| l == EMERGENCY_LABEL),
+        "{:?}",
+        release.labels
+    );
+}
+
 #[test]
 fn a_forced_go_never_passes_a_red_gate() {
     let w = opened();
