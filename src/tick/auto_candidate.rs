@@ -39,6 +39,7 @@ use crate::method::ticket_state::{self, Facts};
 use crate::method::vocabulary::Status;
 use crate::tracker::Item;
 
+use super::identity;
 use super::link::{self, Linked};
 use super::merge::{for_tracker, tracker_said};
 use super::release::{self, Candidate};
@@ -265,6 +266,13 @@ pub struct Pending {
 /// note task, always holds until its fix is merged. A state outside
 /// the status table counts as open unless the tracker resolved it, and a
 /// link that cannot be read is an error, never "not linked" (fail-closed).
+///
+/// A gate-fix ticket's identity needs the bridge's own identity comment on
+/// it, never the description's marker alone (ASDLC-JSPA, like
+/// [`release_note::bridge_markers`]): a child whose description carries the
+/// marker but whose comments do not, written by any other tracker writer,
+/// is read as what it is, a blocking finding or an ordinary ticket, never a
+/// gate-fix stand-in that would exempt it from holding the cut.
 pub fn open_fixes(
     t: &Tick,
     item: &Item,
@@ -274,12 +282,13 @@ pub fn open_fixes(
 ) -> Result<Vec<Pending>, String> {
     let children = release::release_children(t, item).map_err(|e| format!("children: {e}"))?;
     let mut before: Vec<(Item, bool)> = Vec::new();
-    for i in children
-        .into_iter()
-        .filter(|ch| texts::gate_fix_candidate(&ch.description).is_some())
-    {
-        if !i.archived && before_to_deploy(&i) {
-            before.push((i, true));
+    for ch in children {
+        let gate_fix = match texts::gate_fix_candidate(&ch.description) {
+            Some(cand) => identity::said(t, &ch.key, &texts::gate_fix_marker(&cand))?,
+            None => false,
+        };
+        if gate_fix && !ch.archived && before_to_deploy(&ch) {
+            before.push((ch, true));
         }
     }
     // The release item's open blockers, as the GO's HOLD reads them
