@@ -32,6 +32,7 @@ use crate::tracker::{Item, RelationKind, User};
 use super::merge::{for_tracker, tracker_said};
 use super::release::{Candidate, MergedReport, section};
 use super::{Report, Tick, method_texts};
+use crate::method::release::shape::Shape;
 use crate::method::texts::protocol;
 
 /// Whether this pass runs the candidate's QA as release steps.
@@ -80,7 +81,7 @@ pub fn pinned(t: &Tick, spec: &StepSpec) -> Option<User> {
             .and_then(|a| a.assignee.as_ref()),
         StepKind::Consolidation => release.coordinator_assignee.as_ref(),
         StepKind::ReleaseNote => release.note_writer.as_ref(),
-        StepKind::Review if spec.angle.as_deref() == Some("release_note") => {
+        StepKind::Review if spec.angle.as_deref() == Some(NOTE_REVIEW) => {
             release.note_reviewer.as_ref()
         }
         StepKind::Review => None,
@@ -241,8 +242,9 @@ fn create(
 /// The candidate's QA steps, created when missing: one per offered angle and
 /// the consolidation (with `verdict_round`, the consolidation alone, as for
 /// a later pass under the lighter policy that frees a blocking finding).
-/// The release note's steps are not among them: [`open_note`] creates them
-/// once the candidate passes its QA (ASDLC-MHAD). Never a branch nor a PR.
+/// The release note's steps are not among them: [`open_note`] opens them,
+/// once per release, on the same pass (ASDLC-8DRJ). Never a branch nor a
+/// PR.
 /// `None` when the steps could not be read.
 #[allow(clippy::too_many_arguments)]
 pub fn open(
@@ -263,9 +265,11 @@ pub fn open(
             return None;
         }
     };
+    // The release's note steps are not the candidate's: they stay open from
+    // one candidate to the next (ASDLC-8DRJ), until the publication.
     for old in steps
         .iter()
-        .filter(|s| s.spec.candidate != c.tag && !s.item.state.is_resolved())
+        .filter(|s| s.spec.candidate != c.tag && !is_note(&s.spec) && !s.item.state.is_resolved())
     {
         t.act(
             log,
@@ -371,68 +375,355 @@ pub fn open(
     Some(steps)
 }
 
-/// The candidate's release-note steps (the writing, and its review when
-/// `release.note_reviewer` is set), created when missing (ASDLC-MHAD). The
-/// caller asks for them only once every other GO condition of the candidate
-/// holds, so the note is written once, for the candidate that passes its
-/// QA: a candidate that fails never gets one. Returns `false` when a step
-/// could not be created (the caller says so on the release item; the GO
-/// keeps waiting for a counted note, as it always did).
+/// The review key of the release note's review step.
+const NOTE_REVIEW: &str = "release_note";
+
+/// Whether a step is one of the release's note steps: the writing, or its
+/// review.
+fn is_note(spec: &StepSpec) -> bool {
+    spec.kind == StepKind::ReleaseNote
+        || (spec.kind == StepKind::Review && spec.angle.as_deref() == Some(NOTE_REVIEW))
+}
+
+/// The rc of a candidate tag (`v1.2.0-rc.3` is 3), 0 when it has none.
+fn rc_of(tag: &str) -> u64 {
+    tag.rsplit_once("rc.")
+        .and_then(|(_, n)| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The release's note step (ASDLC-8DRJ): its writing, or with `review` its
+/// review. One per release, whatever the candidate that opened it; when an
+/// earlier bridge left one per candidate, the newest candidate's.
+pub fn note_step(steps: &[ReleaseStep], review: bool) -> Option<&ReleaseStep> {
+    steps
+        .iter()
+        .filter(|s| is_note(&s.spec) && (s.spec.kind == StepKind::Review) == review)
+        .max_by_key(|s| rc_of(&s.spec.candidate))
+}
+
+/// What the bridge recorded on the note step for one candidate
+/// (ASDLC-8DRJ): the tickets it embarks, and the write of the note from
+/// which on a note counts for it (`since`: a note written at or before it
+/// was written for other tickets; 0 when every note counts).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteTickets {
+    pub candidate: String,
+    pub since: i64,
+    pub tickets: Vec<String>,
+}
+
+const NOTE_TICKETS: &str = "note-tickets";
+
+fn note_tickets_marker(r: &NoteTickets) -> String {
+    texts::marker(
+        NOTE_TICKETS,
+        &[
+            ("candidate", &r.candidate),
+            ("since", &r.since.to_string()),
+            ("tickets", &r.tickets.join(",")),
+        ],
+    )
+}
+
+/// The records a text carries, hidden or visible.
+pub fn parse_note_tickets(text: &str) -> Vec<NoteTickets> {
+    let token = format!("spl-asdlc:{NOTE_TICKETS} ");
+    let mut out = Vec::new();
+    for (at, _) in text.match_indices(&token) {
+        let rest = &text[at + token.len()..];
+        let end = rest.find(['`', '>', '\n']).unwrap_or(rest.len());
+        let (mut candidate, mut since, mut tickets) = (None, None, None);
+        for field in rest[..end].split_whitespace() {
+            match field.split_once('=') {
+                Some(("candidate", v)) => candidate = Some(v.to_string()),
+                Some(("since", v)) => since = v.parse().ok(),
+                Some(("tickets", v)) => {
+                    tickets = Some(
+                        v.split(',')
+                            .filter(|k| !k.is_empty())
+                            .map(str::to_string)
+                            .collect(),
+                    )
+                }
+                _ => {}
+            }
+        }
+        if let (Some(candidate), Some(since), Some(tickets)) = (candidate, since, tickets) {
+            out.push(NoteTickets {
+                candidate,
+                since,
+                tickets,
+            });
+        }
+    }
+    out
+}
+
+/// The records the bridge wrote on the note step, from its own comments
+/// only: a record a participant pastes counts for nothing.
+fn note_records(t: &Tick, step: &ReleaseStep) -> Result<Vec<NoteTickets>, String> {
+    Ok(t.tracker
+        .comments(&step.item.key)
+        .map_err(|e| format!("comments: {e}"))?
+        .iter()
+        .filter(|c| c.by_bridge)
+        .flat_map(|c| parse_note_tickets(&c.body))
+        .collect())
+}
+
+/// The tickets a candidate embarks, as the note describes them: each
+/// ticket's key, a ticket with nothing to deploy included, and `#<n>` for a
+/// PR no ticket describes; sorted.
+fn ticket_set(t: &Tick, shape: &Shape, c: &Candidate) -> Result<Vec<String>, String> {
+    let e = super::release::embarked_items(t, shape, c)?;
+    let mut out: Vec<String> = e
+        .tickets
+        .into_iter()
+        .chain(e.delivered)
+        .map(|(k, _)| k)
+        .chain(e.untracked.iter().map(|u| format!("#{}", u.number)))
+        .collect();
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// The release's note steps (the writing, and its review when
+/// `release.note_reviewer` is set), created when missing: one per release,
+/// opened with the angle steps of the first candidate whose gate is green
+/// (ASDLC-8DRJ), so the note is written while the QA runs. The note stays
+/// written once per release (ASDLC-MHAD): a later candidate takes the same
+/// steps, and [`sync_tickets`] keeps the note when it embarks the same
+/// tickets, or sends it back for update when they changed. Returns `false`
+/// when a step could not be created (the caller says so on the release
+/// item; the GO keeps waiting for a counted note, as it always did).
 pub fn open_note(
     t: &Tick,
     log: &mut ActionLog,
     report: &mut Report,
+    shape: &Shape,
     item: &Item,
     c: &Candidate,
     steps: &mut Vec<ReleaseStep>,
 ) -> bool {
     let release = section(t);
+    let product = &t.config.product.name;
+    let v = c.version.to_string();
     let mut all = true;
-    if let Some(writer) = &release.note_writer {
-        let spec = StepSpec::release_note(&c.tag);
-        if find(steps, &spec).is_none() {
-            let new = NewStep {
-                spec,
-                title: format!("Write the release note of {}", c.tag),
-                description: for_tracker(
-                    t,
-                    &format!(
-                        "## Goal\nWrite the user-facing release note for `{}`.\n\n## Acceptance criteria\n- [ ] The English and French release note is written in this step's result field.\n\nNo branch, commit or PR belongs to this step.",
-                        c.tag
-                    ),
+    if let Some(writer) = &release.note_writer
+        && note_step(steps, false).is_none()
+    {
+        let new = NewStep {
+            spec: StepSpec::release_note(&c.tag),
+            title: format!("Write the release note of {product} {v}"),
+            description: for_tracker(
+                t,
+                &format!(
+                    "## Goal\nWrite the user-facing release note of {product} {v}, for the tickets its candidate embarks (`{}` first).\n\n## Acceptance criteria\n- [ ] The English and French release note is written in this step's result field.\n\nThe note is written while the candidate's QA runs. A later candidate that embarks the same tickets keeps it; one whose tickets changed sends this step back, and only a note written after that counts. No branch, commit or PR belongs to this step.",
+                    c.tag
                 ),
-                assignee: t.tracker.user(writer).ok(),
-                blocked_by: Vec::new(),
-            };
-            match create(t, log, report, item, new) {
-                Some(s) => steps.push(s),
-                None => all = false,
-            }
+            ),
+            assignee: t.tracker.user(writer).ok(),
+            blocked_by: Vec::new(),
+        };
+        match create(t, log, report, item, new) {
+            Some(s) => steps.push(s),
+            None => all = false,
         }
     }
-    if let Some(reviewer) = &release.note_reviewer {
-        let spec = StepSpec::review("release_note", &c.tag);
-        if find(steps, &spec).is_none() {
-            let new = NewStep {
-                spec,
-                title: format!("Review the release note of {}", c.tag),
-                description: for_tracker(
-                    t,
-                    &format!(
-                        "## Goal\nReview the user-facing release note for `{}`, as the step « Write the release note of {} » holds it now.\n\n## Acceptance criteria\n- [ ] The review result is written in this step's result field: `{{\"approved\": true}}` to approve the note, or `{{\"approved\": false, \"reason\": \"…\"}}` to reject it.\n\nAn approval counts only for the note written before it: a note written again after it is not reviewed, and holds the GO until it is approved again. No branch, commit or PR belongs to this step.",
-                        c.tag, c.tag
-                    ),
+    if let Some(reviewer) = &release.note_reviewer
+        && note_step(steps, true).is_none()
+    {
+        let new = NewStep {
+            spec: StepSpec::review(NOTE_REVIEW, &c.tag),
+            title: format!("Review the release note of {product} {v}"),
+            description: for_tracker(
+                t,
+                &format!(
+                    "## Goal\nReview the user-facing release note of {product} {v}, as the step « Write the release note of {product} {v} » holds it now.\n\n## Acceptance criteria\n- [ ] The review result is written in this step's result field: `{{\"approved\": true}}` to approve the note, or `{{\"approved\": false, \"reason\": \"…\"}}` to reject it.\n\nAn approval counts only for the note written before it: a note written again after it is not reviewed, and holds the GO until it is approved again. No branch, commit or PR belongs to this step."
                 ),
-                assignee: t.tracker.user(reviewer).ok(),
-                blocked_by: Vec::new(),
-            };
-            match create(t, log, report, item, new) {
-                Some(s) => steps.push(s),
-                None => all = false,
-            }
+            ),
+            assignee: t.tracker.user(reviewer).ok(),
+            blocked_by: Vec::new(),
+        };
+        match create(t, log, report, item, new) {
+            Some(s) => steps.push(s),
+            None => all = false,
         }
+    }
+    if release.note_writer.is_some()
+        && let Some(note) = note_step(steps, false).cloned()
+    {
+        let review = note_step(steps, true).cloned();
+        sync_tickets(t, log, report, shape, c, &note, review.as_ref());
     }
     all
+}
+
+/// Records once on the note step the tickets `c` embarks (ASDLC-8DRJ), and
+/// from which write on a note counts for it. The same tickets as the
+/// candidate before it keep the note as it stands; other tickets (or no
+/// record to compare with, on a step an earlier candidate opened) send the
+/// note back: only a write after the latest one there is now counts, and
+/// the steps are put back In Progress for the writer, then the reviewer, to
+/// be served again. A record that cannot be read or written leaves the note
+/// uncounted for `c`: the GO waits, and the next pass retries.
+fn sync_tickets(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    shape: &Shape,
+    c: &Candidate,
+    note: &ReleaseStep,
+    review: Option<&ReleaseStep>,
+) {
+    let records = match note_records(t, note) {
+        Ok(r) => r,
+        Err(e) => {
+            t.unreadable(report, &note.item.key, e);
+            return;
+        }
+    };
+    if records.iter().any(|r| r.candidate == c.tag) {
+        return;
+    }
+    let tickets = match ticket_set(t, shape, c) {
+        Ok(k) => k,
+        Err(e) => {
+            t.unreadable(
+                report,
+                &note.item.key,
+                format!("the tickets of {}: {e}", c.tag),
+            );
+            return;
+        }
+    };
+    let previous = records.iter().max_by_key(|r| rc_of(&r.candidate));
+    let latest_write = note.writes.first().map(|w| w.at).unwrap_or(0);
+    let (since, said, back) = match previous {
+        None if note.spec.candidate == c.tag => (
+            0,
+            format!(
+                "The release note is written for the tickets {} embarks: {}.",
+                c.tag,
+                listed(&tickets)
+            ),
+            false,
+        ),
+        Some(p) if p.tickets == tickets => (
+            p.since,
+            format!(
+                "{} embarks the same tickets as {}: the note written for them stands.",
+                c.tag, p.candidate
+            ),
+            false,
+        ),
+        Some(p) => {
+            let added: Vec<String> = tickets
+                .iter()
+                .filter(|k| !p.tickets.contains(k))
+                .cloned()
+                .collect();
+            let removed: Vec<String> = p
+                .tickets
+                .iter()
+                .filter(|k| !tickets.contains(k))
+                .cloned()
+                .collect();
+            (
+                latest_write,
+                format!(
+                    "{} changes the release's tickets (added: {}; removed: {}): write the note again for the tickets it embarks, {}. A note written before this comment does not count for {}.",
+                    c.tag,
+                    listed(&added),
+                    listed(&removed),
+                    listed(&tickets),
+                    c.tag
+                ),
+                true,
+            )
+        }
+        None => (
+            latest_write,
+            format!(
+                "Write the note again for the tickets {} embarks, {}. A note written before this comment does not count for {}.",
+                c.tag,
+                listed(&tickets),
+                c.tag
+            ),
+            true,
+        ),
+    };
+    let record = NoteTickets {
+        candidate: c.tag.clone(),
+        since,
+        tickets,
+    };
+    let body = for_tracker(t, &format!("{}\n{said}", note_tickets_marker(&record)));
+    let written = t
+        .act(
+            log,
+            report,
+            &note.item.key,
+            "comment note tickets",
+            json!({"candidate": c.tag, "since": since, "back": back}),
+            || {
+                t.tracker
+                    .comment(&note.item.key, &body)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .is_some();
+    if !written || !back {
+        return;
+    }
+    for step in std::iter::once(note).chain(review) {
+        if !matches!(
+            step.item.state.status,
+            Some(Status::Done | Status::ToDeploy)
+        ) {
+            continue;
+        }
+        t.act(
+            log,
+            report,
+            &step.item.key,
+            "status In Progress (the release's tickets changed)",
+            json!({"candidate": c.tag}),
+            || {
+                t.tracker
+                    .set_status(&step.item.key, Status::InProgress, None)
+                    .map_err(|e| e.to_string())
+            },
+        );
+    }
+}
+
+fn listed(keys: &[String]) -> String {
+    if keys.is_empty() {
+        "none".to_string()
+    } else {
+        keys.join(", ")
+    }
+}
+
+/// From which write on a note counts for `c` (ASDLC-8DRJ), as the bridge
+/// recorded it on the note step; `None` while nothing is recorded for `c`
+/// (the note then does not count, fail-closed).
+fn note_since(t: &Tick, report: &mut Report, c: &Candidate, note: &ReleaseStep) -> Option<i64> {
+    match note_records(t, note) {
+        Ok(r) => r
+            .into_iter()
+            .filter(|r| r.candidate == c.tag)
+            .map(|r| r.since)
+            .max(),
+        Err(e) => {
+            t.unreadable(report, &note.item.key, e);
+            None
+        }
+    }
 }
 
 /// The release published ends every step of the cycle still open, of
@@ -550,9 +841,13 @@ pub fn read(
     let release = section(t);
     let mut note_at = None;
     if release.note_writer.is_some() {
-        let spec = StepSpec::release_note(&c.tag);
-        match find(steps, &spec)
+        // The release's one note step (ASDLC-8DRJ): its note counts for `c`
+        // only when written after the tickets `c` embarks were last changed.
+        let note = note_step(steps, false);
+        let since = note.and_then(|n| note_since(t, report, c, n));
+        match note
             .and_then(|step| counted(t, log, report, step, &owners).map(|w| (step, w)))
+            .filter(|(_, w)| since.is_some_and(|s| w.at > s))
         {
             None => out.notes_ready = false,
             Some((step, w)) => {
@@ -569,8 +864,7 @@ pub fn read(
             }
         }
     }
-    if release.note_reviewer.is_some()
-        && !review_approves(t, log, report, c, steps, &owners, note_at)
+    if release.note_reviewer.is_some() && !review_approves(t, log, report, steps, &owners, note_at)
     {
         out.notes_ready = false;
     }
@@ -800,13 +1094,11 @@ fn review_approves(
     t: &Tick,
     log: &mut ActionLog,
     report: &mut Report,
-    c: &Candidate,
     steps: &[ReleaseStep],
     owners: &[User],
     note_at: Option<i64>,
 ) -> bool {
-    let spec = StepSpec::review("release_note", &c.tag);
-    let Some((step, w)) = find(steps, &spec)
+    let Some((step, w)) = note_step(steps, true)
         .and_then(|step| counted(t, log, report, step, owners).map(|w| (step, w)))
     else {
         return false;
@@ -1009,3 +1301,36 @@ pub const CREATED: [StepKind; 4] = [
     StepKind::Consolidation,
     StepKind::ReleaseNote,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_tickets_record_reads_back_hidden_or_visible() {
+        let r = NoteTickets {
+            candidate: "v1.2.0-rc.2".into(),
+            since: 42,
+            tickets: vec!["#7".into(), "ABC-1".into(), "ABC-2".into()],
+        };
+        let hidden = format!("{}\nThe note stands.", note_tickets_marker(&r));
+        assert_eq!(parse_note_tickets(&hidden), vec![r.clone()]);
+        let visible = texts::visible_markers(&hidden);
+        assert_ne!(visible, hidden);
+        assert_eq!(parse_note_tickets(&visible), vec![r]);
+        let none = NoteTickets {
+            candidate: "v1.2.0-rc.1".into(),
+            since: 0,
+            tickets: Vec::new(),
+        };
+        assert_eq!(parse_note_tickets(&note_tickets_marker(&none)), vec![none]);
+        assert!(parse_note_tickets("spl-asdlc:note-tickets candidate=x").is_empty());
+    }
+
+    #[test]
+    fn the_rc_of_a_candidate_tag() {
+        assert_eq!(rc_of("v1.2.0-rc.12"), 12);
+        assert_eq!(rc_of("acme-v1.2.0-rc.3"), 3);
+        assert_eq!(rc_of("v1.2.0"), 0);
+    }
+}

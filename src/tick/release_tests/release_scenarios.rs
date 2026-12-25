@@ -4,6 +4,12 @@
 
 use super::*;
 
+fn is_note(spec: &crate::tracker::steps::StepSpec) -> bool {
+    use crate::tracker::steps::StepKind;
+    spec.kind == StepKind::ReleaseNote
+        || (spec.kind == StepKind::Review && spec.angle.as_deref() == Some("release_note"))
+}
+
 struct Scenario {
     world: World,
 }
@@ -35,12 +41,11 @@ impl Scenario {
                 .description
                 .contains(&format!("`{candidate}`"))
         );
-        assert_eq!(
-            self.steps(candidate).len(),
-            3,
-            "two angles and verdict; the release note waits for the QA (ASDLC-MHAD)"
+        assert_eq!(self.steps(candidate).len(), 3, "two angles and verdict");
+        assert!(
+            self.has_note_step(candidate),
+            "the release note opens with the angles (ASDLC-8DRJ)"
         );
-        assert!(!self.has_note_step(candidate));
         assert_eq!(self.world.briefs(candidate).len(), 1, "release brief");
         assert!(self.world.go_writes().is_empty());
     }
@@ -62,22 +67,49 @@ impl Scenario {
         )
     }
 
-    fn steps(&self, candidate: &str) -> Vec<crate::tracker::steps::ReleaseStep> {
+    fn all_steps(&self) -> Vec<crate::tracker::steps::ReleaseStep> {
         self.world
             .tracker
             .release_steps(&self.world.release_item().key)
             .unwrap()
+    }
+
+    /// The candidate's own QA steps: its angles and its consolidation, the
+    /// release's note steps apart (one per release, ASDLC-8DRJ).
+    fn steps(&self, candidate: &str) -> Vec<crate::tracker::steps::ReleaseStep> {
+        self.all_steps()
             .into_iter()
-            .filter(|s| s.spec.candidate == candidate)
+            .filter(|s| s.spec.candidate == candidate && !is_note(&s.spec))
             .collect()
     }
 
-    fn has_note_step(&self, candidate: &str) -> bool {
-        let note = crate::tracker::steps::StepSpec::release_note(candidate);
-        self.steps(candidate).iter().any(|step| step.spec == note)
+    /// The release's note steps, whatever the candidate that opened them.
+    fn note_steps(&self) -> Vec<crate::tracker::steps::ReleaseStep> {
+        self.all_steps()
+            .into_iter()
+            .filter(|s| is_note(&s.spec))
+            .collect()
     }
 
+    /// Whether the release has its note step: one per release, which
+    /// `_candidate` takes as any other (ASDLC-8DRJ).
+    fn has_note_step(&self, _candidate: &str) -> bool {
+        self.note_steps()
+            .iter()
+            .any(|s| s.spec.kind == crate::tracker::steps::StepKind::ReleaseNote)
+    }
+
+    /// The step `spec` names; for a note step, the release's one, whatever
+    /// the candidate `spec` names.
     fn step_item(&self, spec: crate::tracker::steps::StepSpec) -> crate::tracker::Item {
+        if is_note(&spec) {
+            return self
+                .note_steps()
+                .into_iter()
+                .find(|s| s.spec.kind == spec.kind)
+                .map(|s| s.item)
+                .expect("release note step item");
+        }
         self.steps(&spec.candidate)
             .into_iter()
             .find(|step| step.spec == spec)
@@ -218,6 +250,23 @@ impl Scenario {
             (repo(), "fix80".into(), "c2".into()),
             cmp(CompareStatus::Ahead, &[], &[]),
         );
+        // rc.2 embarks the fix's ticket beside rc.1's: its tickets changed.
+        state.compares.insert(
+            (repo(), "acme-v1.1.0".into(), "c2".into()),
+            cmp(CompareStatus::Ahead, &["m1", "fix80"], &["src/a.rs"]),
+        );
+        state.commit_pulls.insert(
+            (repo(), "fix80".into()),
+            Ok(vec![crate::github::CommitPull {
+                number: 80,
+                url: "https://github.com/example-org/acme/pull/80".into(),
+                title: "fix: the finding".into(),
+                merge_commit_sha: Some("fix80".into()),
+                base_ref: BRANCH.into(),
+                head_ref: format!("fix/{}-finding", blocker.key.to_lowercase()),
+                ..crate::github::CommitPull::default()
+            }]),
+        );
         state.runs.insert(
             (repo(), "release-gate.yml".into()),
             Ok(vec![
@@ -263,14 +312,13 @@ fn non_blocking_findings_reach_note_and_tag() {
 fn blocking_finding_holds_then_fixed_next_candidate_reaches_tag() {
     let mut s = Scenario::new();
     s.cut_is_observed(CAND);
+    // The note is written while the QA runs (ASDLC-8DRJ).
+    s.approve_note(CAND);
+    let note = s.step_item(crate::tracker::steps::StepSpec::release_note(CAND));
     s.give_angle_report(CAND, "security", &finding("security-1", true));
     s.give_angle_report(CAND, "product", "");
     s.give_verdict(CAND, "hold", &judged("security", "security-1", Some(true)));
     s.tick("a pass after the hold");
-    assert!(
-        !s.has_note_step(CAND),
-        "a candidate that fails never gets a note step (ASDLC-MHAD)"
-    );
     let blocker = s.finding_ticket("security-1");
     assert!(
         s.world
@@ -281,7 +329,6 @@ fn blocking_finding_holds_then_fixed_next_candidate_reaches_tag() {
     s.fix_blocker_and_cut_next_candidate(&blocker);
     s.tick("observe fixed rc.2");
     assert_eq!(s.steps(CAND2).len(), 3);
-    assert!(!s.has_note_step(CAND), "rc.1 never got a note step");
     for step in s.steps(CAND) {
         assert!(
             step.item.state.is_resolved(),
@@ -289,11 +336,26 @@ fn blocking_finding_holds_then_fixed_next_candidate_reaches_tag() {
             step.item.key
         );
     }
+    // One note per release (ASDLC-MHAD): rc.2 takes the same step, sent back
+    // since its tickets changed.
+    let notes = s.note_steps();
+    assert_eq!(notes.len(), 1, "{notes:#?}");
+    assert_eq!(notes[0].item.key, note.key);
+    assert!(!notes[0].item.state.is_resolved());
+    assert!(
+        s.world
+            .tracker
+            .comments(&note.key)
+            .unwrap()
+            .iter()
+            .any(|c| c.by_bridge && c.body.contains("changes the release's tickets")),
+        "the note step is sent back"
+    );
     s.give_clean_reports(CAND2);
     s.give_verdict(CAND2, "go", "");
     assert!(
-        s.has_note_step(CAND2),
-        "the candidate that passes gets its note"
+        s.world.go_writes().is_empty(),
+        "the note written for rc.1's tickets does not count for rc.2"
     );
     s.approve_note(CAND2);
     s.tick("tag fixed rc.2");
@@ -335,27 +397,92 @@ fn cancelled_release_tags_nothing_and_leaves_no_step_open() {
     }
 }
 
-/// ASDLC-MHAD: the note step comes only once the candidate passed its QA:
-/// not at the cut, not with every report in, but at the pass that takes the
-/// coordinator's `go`. The GO then waits for the note, and tags once it is
-/// written.
+/// ASDLC-8DRJ: the note step opens with the angles, at the pass that finds
+/// the gate green, and a note written while the QA runs lets the GO come at
+/// the very pass that takes the coordinator's `go`, with no extra pass.
 #[test]
-fn the_note_step_comes_after_the_go_verdict_and_the_go_waits_for_it() {
+fn the_note_step_opens_with_the_angles_and_the_go_comes_with_the_verdict() {
     let mut s = Scenario::new();
     s.cut_is_observed(CAND);
-    s.give_clean_reports(CAND);
-    s.tick("every report in, no verdict yet");
-    assert!(!s.has_note_step(CAND), "no note before the verdict");
-    s.give_verdict(CAND, "go", "");
     let note = s.step_item(crate::tracker::steps::StepSpec::release_note(CAND));
-    assert_eq!(note.title, format!("Write the release note of {CAND}"));
-    assert_ne!(note.state.status, Some(Status::Done));
-    s.tick("the GO waits for the note");
-    assert!(s.world.go_writes().is_empty());
-    assert_eq!(s.steps(CAND).len(), 4, "the note step is created once");
+    assert_eq!(note.title, "Write the release note of acme 1.2.0");
     s.approve_note(CAND);
-    s.tick("tag release after note");
+    s.give_clean_reports(CAND);
+    assert!(
+        s.world.go_writes().is_empty(),
+        "the GO waits for the verdict"
+    );
+    assert_eq!(s.note_steps().len(), 1, "the note step is created once");
+    s.give_verdict(CAND, "go", "");
     s.assert_tagged("c1");
+}
+
+/// ASDLC-8DRJ (the acceptance test): the note and its review open with the
+/// angles; a later candidate that embarks the same tickets takes the same
+/// steps and keeps the approved note, so its GO comes at the pass that takes
+/// its verdict.
+#[test]
+fn the_note_step_opens_with_the_angles_and_a_candidate_with_the_same_tickets_keeps_the_approved_note()
+ {
+    use crate::tracker::steps::{AuthorKind, StepKind, StepSpec};
+    let mut s = Scenario::new();
+    s.world.note_people(true);
+    s.tick("observe candidate cut");
+    assert_eq!(s.steps(CAND).len(), 3, "two angles and verdict");
+    let notes = s.note_steps();
+    assert_eq!(notes.len(), 2, "the note and its review: {notes:#?}");
+    let note = s.step_item(StepSpec::release_note(CAND));
+    let review = s.step_item(StepSpec::review("release_note", CAND));
+    let write = |item: &crate::tracker::Item, json: &str| {
+        s.world.tracker.give_step_result(
+            &item.key,
+            item.assignee.as_ref().expect("a configured participant"),
+            Some(AuthorKind::Agent),
+            serde_json::from_str(json).unwrap(),
+        );
+    };
+    write(
+        &note,
+        r#"{"en":"You can now ship.","fr":"Vous pouvez maintenant livrer."}"#,
+    );
+    write(&review, r#"{"approved":true}"#);
+    s.tick("the note approved while the QA runs");
+    // rc.2 is cut on the same tickets (no fix in its range).
+    s.world.cut_rc2();
+    s.world.gate(vec![
+        gate_run(2, CAND2, "c2", Some("success")),
+        gate_run(1, CAND, "c1", Some("success")),
+    ]);
+    s.tick("observe rc.2");
+    assert_eq!(s.steps(CAND2).len(), 3);
+    let notes = s.note_steps();
+    assert_eq!(notes.len(), 2, "never a second note step: {notes:#?}");
+    for n in &notes {
+        assert!(!n.item.state.is_resolved(), "{} stays open", n.item.key);
+        assert!(
+            [note.key.as_str(), review.key.as_str()].contains(&n.item.key.as_str()),
+            "{notes:#?}"
+        );
+    }
+    assert!(
+        s.world
+            .tracker
+            .comments(&note.key)
+            .unwrap()
+            .iter()
+            .any(|c| c.by_bridge && c.body.contains("embarks the same tickets")),
+        "the note stands for rc.2"
+    );
+    assert!(
+        notes
+            .iter()
+            .all(|n| n.spec.kind != StepKind::ReleaseNote || n.writes.len() == 1),
+        "nobody wrote the note again"
+    );
+    s.give_clean_reports(CAND2);
+    assert!(s.world.go_writes().is_empty());
+    s.give_verdict(CAND2, "go", "");
+    s.assert_tagged("c2");
 }
 
 /// A pass that finds the approved note already committed on the release
@@ -696,13 +823,13 @@ fn a_note_review_that_rejects_or_predates_the_note_holds_the_go() {
     s.world.note_people(true);
     s.tick("observe candidate cut");
     assert_eq!(s.steps(CAND).len(), 3, "two angles and verdict");
+    assert_eq!(
+        s.note_steps().len(),
+        2,
+        "the note and its review open with the angles (ASDLC-8DRJ)"
+    );
     s.give_clean_reports(CAND);
     s.give_verdict(CAND, "go", "");
-    assert_eq!(
-        s.steps(CAND).len(),
-        5,
-        "the note and its review come with the go (ASDLC-MHAD)"
-    );
     let writer = User {
         id: "u-writer".into(),
         name: "writer-handle".into(),
@@ -1187,7 +1314,7 @@ fn with_no_qa_angle_the_note_step_comes_with_the_green_gate() {
     s.world.config.release.angles.clear();
     s.world.config.release.coordinators.clear();
     s.tick("observe candidate cut");
-    let steps = s.steps(CAND);
+    let steps = s.all_steps();
     assert_eq!(steps.len(), 1, "the note step alone: {steps:#?}");
     assert!(s.has_note_step(CAND));
     assert!(s.world.go_writes().is_empty(), "the GO waits for the note");
@@ -1210,18 +1337,18 @@ fn a_candidate_with_a_red_gate_gets_no_note_step() {
     assert!(s.world.go_writes().is_empty());
 }
 
-/// ASDLC-MHAD: a later pass under the lighter policy that frees a blocking
-/// finding asks the coordinator's verdict alone; its note step comes once
-/// that verdict is `go`, and the GO then tags.
+/// A later pass under the lighter policy that frees a blocking finding asks
+/// the coordinator's verdict alone; it takes the release's note step, sent
+/// back since its tickets changed (ASDLC-8DRJ), and the GO tags once the
+/// verdict is `go` and the note written again.
 #[test]
-fn a_lighter_later_pass_gets_its_note_step_once_its_verdict_is_go() {
+fn a_lighter_later_pass_takes_the_release_note_step_sent_back_for_its_tickets() {
     let mut s = Scenario::new();
     s.world.config.release.later_passes = crate::config::LaterPasses::GateAndCoordinator;
     s.cut_is_observed(CAND);
     s.give_angle_report(CAND, "security", &finding("security-1", true));
     s.give_angle_report(CAND, "product", "");
     s.give_verdict(CAND, "hold", &judged("security", "security-1", Some(true)));
-    assert!(!s.has_note_step(CAND));
     let blocker = s.finding_ticket("security-1");
     s.fix_blocker_and_cut_next_candidate(&blocker);
     s.tick("observe fixed rc.2");
@@ -1231,33 +1358,28 @@ fn a_lighter_later_pass_gets_its_note_step_once_its_verdict_is_go() {
         steps.len() == 1 && steps[0].spec == spec,
         "the consolidation alone: {steps:#?}"
     );
-    s.tick("the GO waits for the verdict");
-    assert!(!s.has_note_step(CAND2), "no note before the verdict");
-    s.give_verdict(CAND2, "go", "");
-    assert!(s.has_note_step(CAND2), "the note comes with the go");
+    assert_eq!(s.note_steps().len(), 1, "the release's one note step");
     s.approve_note(CAND2);
-    s.tick("tag rc.2");
+    s.tick("the GO waits for the verdict");
+    assert!(s.world.go_writes().is_empty());
+    s.give_verdict(CAND2, "go", "");
     s.assert_tagged("c2");
 }
 
 /// ASDLC-MHAD (business rule): a note step the tracker refuses to create is
-/// said once on the release item, never a silent hold; the creation is
-/// retried and the release then tags.
+/// said once on the release item, never a silent hold, while the QA runs
+/// all the same; the creation is retried and the release then tags.
 #[test]
 fn a_note_step_that_cannot_be_created_is_said_on_the_release_item() {
     let mut s = Scenario::new();
-    s.cut_is_observed(CAND);
-    s.give_clean_reports(CAND);
     s.world
         .tracker
-        .fail_writes_starting_with(&format!("create step Write the release note of {CAND}"));
-    let item = s.step_item(crate::tracker::steps::StepSpec::consolidation(CAND));
-    let verdict = Scenario::verdict_json(CAND, "go", "").replace("ABC-9", &item.key);
-    s.give_result(&item, &verdict);
+        .fail_writes_starting_with("create step Write the release note of");
     let report = s.world.tick();
     assert!(!report.ok(), "the failed creation is reported");
     s.world.tick();
     assert!(!s.has_note_step(CAND));
+    assert_eq!(s.steps(CAND).len(), 3, "the QA runs all the same");
     let release = s.world.release_item();
     let said = s
         .world
@@ -1268,10 +1390,12 @@ fn a_note_step_that_cannot_be_created_is_said_on_the_release_item() {
         .filter(|c| c.by_bridge && c.body.contains("note-step-failed"))
         .count();
     assert_eq!(said, 1, "said once on the release item");
-    assert!(s.world.go_writes().is_empty());
     s.world.tracker.clear_failing_writes();
     s.tick("the note step created at last");
     assert!(s.has_note_step(CAND));
+    s.give_clean_reports(CAND);
+    s.give_verdict(CAND, "go", "");
+    assert!(s.world.go_writes().is_empty(), "the GO waits for the note");
     s.approve_note(CAND);
     s.tick("tag release after note");
     s.assert_tagged("c1");
