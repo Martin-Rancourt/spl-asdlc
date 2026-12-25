@@ -175,9 +175,14 @@ pub fn parse_forbidden_words(raw: Option<&str>) -> Vec<String> {
 }
 
 /// Whether `word` is in `text` as a whole word, case-insensitively, as the
-/// script's `grep -niwF` reads it.
+/// script's `grep -niwF` reads it: an occurrence counts when the character
+/// before it and the one after it, if any, are not word characters (letter,
+/// digit, underscore). Not `\b`: a word that starts or ends with a non-word
+/// character (`@handle`, `login]`, `host.example.`) has no `\b` boundary
+/// next to a space, and `grep -w` still finds it (ASDLC-6EWP).
 fn carries_word(text: &str, word: &str) -> bool {
-    Regex::new(&format!(r"(?i)\b{}\b", regex::escape(word))).is_ok_and(|re| re.is_match(text))
+    Regex::new(&format!(r"(?i)(?:\A|\W){}(?:\W|\z)", regex::escape(word)))
+        .is_ok_and(|re| re.is_match(text))
 }
 
 /// What instance identifier forms and forbidden words `text` carries, each

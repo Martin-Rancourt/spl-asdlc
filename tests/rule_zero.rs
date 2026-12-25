@@ -121,3 +121,69 @@ fn without_a_slug_or_with_another_products_nothing_is_allowed() {
     let dir = repo("other", &[("Cargo.toml", SLUG_LINE)], None);
     assert_eq!(scan(&dir, Some("Acme-Org/other")), 1);
 }
+
+/// The script's exit code on a repository holding only `text`, with `word`
+/// forbidden and no slug to allow.
+fn scan_for_word(name: &str, word: &str, text: &str) -> i32 {
+    let dir = repo(name, &[("note.md", text)], None);
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/check-no-instance-names.sh");
+    let code = Command::new("bash")
+        .arg(script)
+        .current_dir(&dir)
+        .env("SPL_ASDLC_FORBIDDEN_WORDS", word)
+        .env_remove("GITHUB_REPOSITORY")
+        .output()
+        .unwrap()
+        .status
+        .code()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    code
+}
+
+/// release_note: a forbidden word starting or ending with a non-word
+/// character ("@acme-bot", "host.example.") is refused in a note exactly
+/// when scripts/check-no-instance-names.sh refuses it (ASDLC-6EWP): the GO
+/// commits the note through no PR, so the bridge must read the words as the
+/// PR guard's `grep -niwF` does.
+#[test]
+fn release_note_a_forbidden_word_starting_or_ending_with_a_non_word_character_is_refused_exactly_when_the_script_refuses_it()
+ {
+    use spl_asdlc::tick::release_note::{Approved, parse_forbidden_words};
+    let cases: [(&str, &str, bool); 13] = [
+        ("@acme-bot", "Thanks to @acme-bot for the fix.", true),
+        ("@acme-bot", "@ACME-BOT shipped it.", true),
+        ("@acme-bot", "Shipped by\n@acme-bot", true),
+        ("@acme-bot", "See x@acme-bot then @acme-bot again.", true),
+        ("@acme-bot", "See x@acme-bot for details.", false),
+        ("@acme-bot", "Ask @acme-bots for details.", false),
+        ("host.example.", "Served by host.example. now.", true),
+        ("host.example.", "host.example.", true),
+        ("host.example.", "Served at host.example.org now.", false),
+        ("acme-bot]", "Signed acme-bot] here.", true),
+        ("acme-bot]", "Signed acme-bot]s here.", false),
+        ("Acme", "Fixed by the Acme team.", true),
+        ("Acme", "Fixed by the Acmes team.", false),
+    ];
+    let ok = "Vous pouvez livrer.";
+    for (i, (word, text, refused)) in cases.into_iter().enumerate() {
+        let script_refuses = scan_for_word(&format!("word-{i}"), word, text) == 1;
+        assert_eq!(
+            script_refuses, refused,
+            "the script on {word:?} in {text:?}"
+        );
+        let words = parse_forbidden_words(Some(word));
+        let note = serde_json::json!({"en": text, "fr": ok});
+        let bridge_refuses = match Approved::parse(&note, &words) {
+            Ok(_) => false,
+            Err(e) => {
+                assert!(e.contains(&format!("the word \"{word}\"")), "{e}");
+                true
+            }
+        };
+        assert_eq!(
+            bridge_refuses, script_refuses,
+            "the bridge and the script disagree on {word:?} in {text:?}"
+        );
+    }
+}
