@@ -213,7 +213,7 @@ pub fn text(
     let saw = format!(
         "The bridge has held {pr} at `{}` since {since}, for the same reason: {}.",
         texts::short(&w.head),
-        w.reason
+        texts::inert(&w.reason)
     );
     let tried = "It re-read the PR and its ticket at every tick since, and found no move it can make: no open decision request, no open review item, and no rule of the method for this case. It cannot merge the PR nor send it anywhere until someone acts.";
     match owner {

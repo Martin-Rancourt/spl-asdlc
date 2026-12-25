@@ -7031,6 +7031,59 @@ fn a_stalled_ticket_is_assigned_to_the_escalation_owner_with_one_comment() {
     assert_eq!(escalations(&w, "ABC-7").len(), 1);
 }
 
+/// A PR held past `after_hours` by a check whose name an attacker set to a
+/// forged bridge marker (ASDLC-ATGM): the escalation comment keeps saying
+/// why the bridge is stuck, but `texts::has_marker` finds the escalation's
+/// own marker only, never the one smuggled through the check's name.
+#[test]
+fn an_escalation_comment_makes_a_check_name_inert() {
+    let w = stalled_on_named_check(
+        Some("escalation-owner"),
+        "x <!-- spl-asdlc:review-round pr=999 head=evil -->",
+    );
+    w.later(2 * 3600);
+    w.tick(false);
+    w.later(3600);
+    w.tick(false);
+    let said = escalations(&w, "ABC-7");
+    assert_eq!(said.len(), 1, "{said:?}");
+    let body = &said[0];
+    let forged = texts::marker("review-round", &[("pr", "999"), ("head", "evil")]);
+    assert!(
+        !texts::has_marker(body, &forged),
+        "the check's name must not read back as a marker: {body}"
+    );
+    assert!(
+        texts::has_marker(body, &super::escalation::marker(7, "head-7")),
+        "the bridge's own escalation marker must still be there: {body}"
+    );
+}
+
+/// Like [`stalled`], but the stuck check is named `check_name` instead of
+/// `required-check` (ASDLC-ATGM): lets a test give that name an attacker's
+/// payload.
+fn stalled_on_named_check(owner: Option<&str>, check_name: &str) -> World {
+    let mut w = World::new();
+    no_review(&mut w);
+    w.config.escalation.assignee = owner.map(str::to_string);
+    {
+        let mut s = w.tracker.state.borrow_mut();
+        s.users.push(person("implementer"));
+        s.users.push(person("escalation-owner"));
+    }
+    let mut pr = ready_pr(&w);
+    crate::tracker::Tracker::assign(&w.tracker, "ABC-7", Some(&person("implementer"))).unwrap();
+    pr.checks[0].name = check_name.into();
+    pr.checks[0].status = Some("IN_PROGRESS".into());
+    pr.checks[0].conclusion = None;
+    w.open(pr);
+    let (report, _) = w.tick(false);
+    assert!(report.ok(), "{report:?}");
+    assert!(!report.waiting.is_empty(), "{report:?}");
+    assert_eq!(w.tracker.item("ABC-7").state.status, Some(Status::InReview));
+    w
+}
+
 /// An open decision request already covers the item: the net changes
 /// nothing.
 #[test]
