@@ -68,18 +68,20 @@ impl World {
             .count()
     }
 
-    /// A gate-fix ticket of the release, in `status`.
+    /// A gate-fix ticket of the release, in `status`: the bridge's own, its
+    /// identity comment carrying the marker too (`identity::create`).
     fn gate_fix_in(&self, key: &str, status: Status) {
         let release = self.release_item();
-        let body = format!(
-            "## Goal\nThe gate green.\n\n{}\n",
-            texts::gate_fix_marker(CAND)
-        );
+        let marker = texts::gate_fix_marker(CAND);
+        let body = format!("## Goal\nThe gate green.\n\n{marker}\n");
         self.tracker.seed(key, "Gate fix", &body, status, &[LABEL]);
         self.tracker
             .state
             .borrow_mut()
             .set_parent(key, &release.key);
+        self.tracker
+            .comment(key, &texts::identity_comment(&marker))
+            .unwrap();
     }
 
     /// A blocking finding's ticket of the release, in `status`.
@@ -188,6 +190,33 @@ fn a_cut_file_list_after_the_candidate_is_never_bookkeeping_only() {
         .insert(repo(), vec![tag(BRANCH, "q1")]);
     w.tick();
     assert_eq!(w.dispatches(), vec![DISPATCH.to_string()]);
+}
+
+/// ASDLC-JSPA: a child of the release, labelled and marked as a blocking
+/// finding, also carries the gate-fix marker text in its description —
+/// written by any tracker writer, never the bridge's (no identity comment
+/// carries it). It still holds the next cut: no PR names it, and it is not
+/// exempted as a gate-fix ticket just because its description quotes the
+/// marker.
+#[test]
+fn a_blocking_finding_whose_description_also_carries_a_gate_fix_marker_the_bridge_did_not_write_still_holds_the_next_cut()
+ {
+    let w = World::opened(&[AUTO]);
+    let release = w.release_item();
+    let body = format!(
+        "## Goal\nFix the finding.\n\n{}\n\n{}\n",
+        findings::blocker_marker(&release.key),
+        texts::gate_fix_marker(CAND)
+    );
+    w.tracker
+        .seed("ABC-91", "Finding", &body, Status::InReview, &[LABEL]);
+    w.tracker
+        .state
+        .borrow_mut()
+        .set_parent("ABC-91", &release.key);
+    w.fix_merged("f1");
+    w.tick();
+    assert!(w.dispatches().is_empty(), "{:?}", w.dispatches());
 }
 
 #[test]
