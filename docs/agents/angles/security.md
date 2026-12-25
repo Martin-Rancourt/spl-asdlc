@@ -20,6 +20,8 @@ Grade against the project as it is configured. A protection the method lets a pr
 
 At a release candidate, a finding blocks only when the candidate introduces or worsens it compared with production AND shipping risks user data loss or an irreversible action or harm. All others are non-blocking, including pre-existing security findings, whatever their PR grade. Unknown provenance counts as introduced only on candidate-changed code. Record production evidence and propose urgent/high/normal priority as `review-release.md` and report schema 4 specify.
 
+A data exposure is irreversible harm: when shipping lets someone read user data they are not entitled to (an authorization bypass, a leak in a response, a log or an export), the data cannot be taken back once read, so record `irreversible_risk: true`, as for data loss. Whether it blocks still depends on the candidate introducing or worsening it. A weakness that only makes such an exposure possible with another flaw is not one yet: record `irreversible_risk: false`.
+
 ## Evidence
 
 A finding names the surface, the attacker, the impact and what would fix it. When the project keeps a checklist for this angle (`checklist-template.md`), each of its checks ends in `pass`, `fail`, `not_run` or `not_applicable`.

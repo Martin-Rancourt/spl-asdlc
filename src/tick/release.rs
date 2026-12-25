@@ -3463,13 +3463,8 @@ fn file_verdict(
                         blocking: j.blocking
                             && f.release_context
                                 .as_ref()
-                                .is_none_or(report::ReleaseContext::may_block),
-                        release_context: f.release_context.clone().map(|mut context| {
-                            if let Some(priority) = j.priority {
-                                context.priority = priority;
-                            }
-                            context
-                        }),
+                                .is_none_or(|context| j.context(context).may_block()),
+                        release_context: f.release_context.as_ref().map(|c| j.context(c)),
                         class: f.class.clone().or_else(|| j.class.clone()),
                         variants: f.variants.iter().chain(&j.variants).cloned().collect(),
                         ..f.clone()
