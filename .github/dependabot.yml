@@ -4,6 +4,15 @@ updates:
     directory: /
     schedule:
       interval: daily
+    # A third-party action's new release waits a week before Dependabot
+    # proposes it (ASDLC-952U): its PR merges on CI alone and its steps can
+    # hold the App's private key, so the delay leaves time for a compromised
+    # upstream release to be found and pulled. The method's own releases are
+    # excluded: they are this repository's, and its pin follows them at once.
+    cooldown:
+      default-days: 7
+      exclude:
+        - 'Martin-Rancourt/spl-asdlc*'
     ignore:
       - dependency-name: Martin-Rancourt/spl-asdlc*
         update-types:

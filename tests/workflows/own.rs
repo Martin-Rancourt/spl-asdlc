@@ -1103,3 +1103,38 @@ mod crates_io {
         }
     }
 }
+
+/// Dependabot proposes a third-party action's release only after a cooldown
+/// (ASDLC-952U): its PR merges on CI alone, and the bumped action may run
+/// with the App's private key. The method's own releases are excluded from
+/// the cooldown, so that the pin follows them at once.
+#[test]
+fn dependabot_delays_third_party_action_releases() {
+    let config = crate::harness::load(&root().join(".github/dependabot.yml"));
+    let actions = config["updates"]
+        .as_vec()
+        .expect(".github/dependabot.yml: updates is a list")
+        .iter()
+        .find(|u| u["package-ecosystem"].as_str() == Some("github-actions"))
+        .expect(".github/dependabot.yml: a github-actions entry");
+    let cooldown = &actions["cooldown"];
+    let days = cooldown["default-days"]
+        .as_i64()
+        .expect(".github/dependabot.yml: github-actions carries cooldown.default-days");
+    assert!(
+        days >= 3,
+        ".github/dependabot.yml: cooldown.default-days is {days}, at least 3 days are expected"
+    );
+    let excluded: Vec<&str> = cooldown["exclude"]
+        .as_vec()
+        .map(|v| v.iter().filter_map(Yaml::as_str).collect())
+        .unwrap_or_default();
+    assert!(
+        excluded.iter().all(|p| p.contains("/spl-asdlc")),
+        ".github/dependabot.yml: the cooldown excludes only the method's own releases, not {excluded:?}"
+    );
+    assert!(
+        excluded.iter().any(|p| p.ends_with("/spl-asdlc*")),
+        ".github/dependabot.yml: the cooldown excludes the method's own releases (<owner>/spl-asdlc*)"
+    );
+}
