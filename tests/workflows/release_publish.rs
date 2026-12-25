@@ -799,6 +799,11 @@ fn an_unreadable_gate_refuses() {
 }
 
 fn go(publisher_input: &str, release: Option<&str>) -> (Ran, Scratch) {
+    go_at(None, publisher_input, release)
+}
+
+/// [`go`] run in `cwd`, the checkout of the release whose tag it reads.
+fn go_at(cwd: Option<&Path>, publisher_input: &str, release: Option<&str>) -> (Ran, Scratch) {
     let dir = Scratch::new("go");
     if let Some(r) = release {
         put(&dir.0, "release", r);
@@ -810,7 +815,7 @@ fn go(publisher_input: &str, release: Option<&str>) -> (Ran, Scratch) {
     let r = run_with(
         &body("verify", "go"),
         &dir.0,
-        &dir.0,
+        cwd.unwrap_or(&dir.0),
         &[
             ("REPO", "o/r"),
             ("RELEASE_TAG", "acme-v1.2.0"),
@@ -843,14 +848,34 @@ fn the_go_is_the_release_published_by_the_app_in_either_login_form() {
     }
 }
 
+/// A checkout whose release tag `acme-v1.2.0` is a tag object with
+/// `message`, or, not `annotated`, a lightweight tag on a commit with it.
+fn release_tagged(message: &str, annotated: bool) -> Repo {
+    let repo = Repo::new();
+    if annotated {
+        repo.annotated("acme-v1.2.0", message);
+    } else {
+        repo.commit(message);
+        repo.git(&["tag", "acme-v1.2.0"]);
+    }
+    repo
+}
+
+const PATCH_TAG: &str = "Release acme-v1.2.0\n\nRelease-Patch-From: acme-v1.1.0";
+
 /// ASDLC-9J6P: the owner names, after the bridge's App, the Apps trusted
 /// with a break-glass go; any other bot is still no GO.
 #[test]
 fn an_app_trusted_with_the_go_publishes_it_too() {
     let list = format!("{SLUG}, app/break-glass-app ,Other-Trusted[bot]");
     let bot = |slug: &str| format!("{slug}[bot]");
+    let patch = release_tagged(PATCH_TAG, true);
     for login in [bot("break-glass-app"), bot("other-trusted")] {
-        let (r, dir) = go(&list, Some(&published_as(&login, "Bot")));
+        let (r, dir) = go_at(
+            Some(&patch.dir.0),
+            &list,
+            Some(&published_as(&login, "Bot")),
+        );
         assert_eq!(r.code, 0, "{login}: {}", r.log);
         assert_eq!(r.output("go-published-by-kind").as_deref(), Some("app"));
         assert!(read(&dir.0, "summary").contains("trusted with the go"));
@@ -865,6 +890,54 @@ fn an_app_trusted_with_the_go_publishes_it_too() {
         let (r, d) = go(bad, Some(&published_as("x", "User")));
         assert_eq!(r.code, 1, "{bad}: {}", r.log);
         assert!(calls(&d.0, "gh").is_empty(), "{bad}");
+    }
+}
+
+/// ASDLC-KH2Y: an App named after the bridge's is trusted with the go of
+/// a break-glass patch only. Its release is no GO unless its tag object's
+/// annotation carries `Release-Patch-From:`; the bridge's App and a human
+/// need none.
+#[test]
+fn an_app_trusted_with_the_go_publishes_only_a_patch() {
+    let list = format!("{SLUG},break-glass-app");
+    let by_trusted = published_as(&format!("{}[bot]", "break-glass-app"), "Bot");
+    let plain = release_tagged("Release acme-v1.2.0\n\nCandidate: acme-v1.2.0-rc.1", true);
+    let (r, dir) = go_at(Some(&plain.dir.0), &list, Some(&by_trusted));
+    assert_eq!(r.code, 1, "{}", r.log);
+    assert!(r.log.contains("no Release-Patch-From"), "{}", r.log);
+    assert!(r.log.contains("No GO"), "{}", r.log);
+    assert_eq!(r.output("verified"), None);
+    assert!(read(&dir.0, "summary").contains("Refused"));
+    // A lightweight tag reads its commit's message: no annotation, no GO.
+    let light = release_tagged("fix: x\n\nRelease-Patch-From: acme-v1.1.0", false);
+    let (r, _d) = go_at(Some(&light.dir.0), &list, Some(&by_trusted));
+    assert_eq!(r.code, 1, "{}", r.log);
+    assert_eq!(r.output("verified"), None);
+    // An empty line names nothing.
+    let empty = release_tagged("Release acme-v1.2.0\n\nRelease-Patch-From:  ", true);
+    let (r, _d) = go_at(Some(&empty.dir.0), &list, Some(&by_trusted));
+    assert_eq!(r.code, 1, "{}", r.log);
+    // No tag in the checkout at all.
+    let (r, _d) = go_at(Some(&Repo::new().dir.0), &list, Some(&by_trusted));
+    assert_eq!(r.code, 1, "{}", r.log);
+    // With it, accepted.
+    let patch = release_tagged(PATCH_TAG, true);
+    let (r, dir) = go_at(Some(&patch.dir.0), &list, Some(&by_trusted));
+    assert_eq!(r.code, 0, "{}", r.log);
+    assert_eq!(r.output("go-published-by-kind").as_deref(), Some("app"));
+    assert_eq!(r.output("verified").as_deref(), Some("true"));
+    assert!(read(&dir.0, "summary").contains("for a patch of acme-v1.1.0"));
+    // The bridge's App and a human publish any release, patch or not.
+    for login in [
+        (format!("{SLUG}[bot]"), "Bot"),
+        ("owner-login".into(), "User"),
+    ] {
+        let (r, _d) = go_at(
+            Some(&plain.dir.0),
+            &list,
+            Some(&published_as(&login.0, login.1)),
+        );
+        assert_eq!(r.code, 0, "{}: {}", login.0, r.log);
     }
 }
 
