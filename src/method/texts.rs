@@ -1106,12 +1106,164 @@ pub fn candidate_comment(
         ));
     }
     out.push('\n');
-    out.push_str(&marker("candidate", &[("tag", candidate)]));
+    out.push_str(&candidate_marker(
+        candidate,
+        class,
+        paths_since_previous,
+        paths_cut,
+        offered,
+        scope,
+    ));
     if scope == AngleScope::NoQaAngle {
         out.push('\n');
         out.push_str(&no_qa_angle_marker(candidate));
     }
     out
+}
+
+/// How many touched paths the candidate marker lists, as its prose does.
+pub const CANDIDATE_MARKER_PATHS: usize = 20;
+
+/// The path rule of a release angle in the candidate marker: a release
+/// angle reviews the whole candidate (REQ-REL-054), so every path is its
+/// rule and it is offered whatever the range touched.
+pub const WHOLE_CANDIDATE_RULE: &str = "*";
+
+/// Why the candidate marker offers no angle (ASDLC-NPED).
+pub fn no_angle_reason(scope: AngleScope) -> &'static str {
+    match scope {
+        AngleScope::NoQaAngle => "no-qa-angle",
+        AngleScope::LighterPass => "later-passes-gate-and-coordinator",
+        AngleScope::Configured => "none-reopened",
+    }
+}
+
+/// One element of a list field of a marker, percent-encoded: every byte
+/// but an ASCII letter, a digit and `-._~/*` (ASDLC-NPED), so that no
+/// `,`, `:`, space, backtick or `>` reaches the marker.
+fn marker_item(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b'*' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// [`marker_item`] read back; `None` for an escape that is not one.
+fn marker_item_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The marker of a candidate's comment (REQ-REL-041) with the candidate's
+/// facts (ASDLC-NPED), in the format `05-release-cycle.md` §3 documents:
+/// `tag` first, so that the marker of the tag alone still finds it.
+pub fn candidate_marker(
+    candidate: &str,
+    class: &str,
+    paths: &[String],
+    paths_cut: bool,
+    offered: &[String],
+    scope: AngleScope,
+) -> String {
+    let class = gate::class_with_cut_list(class, paths_cut);
+    let count = paths.len().to_string();
+    let listed = paths
+        .iter()
+        .take(CANDIDATE_MARKER_PATHS)
+        .map(|p| marker_item(p))
+        .collect::<Vec<_>>()
+        .join(",");
+    let angles = offered
+        .iter()
+        .map(|a| format!("{}:{}", marker_item(a), marker_item(WHOLE_CANDIDATE_RULE)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut fields = vec![
+        ("tag", candidate),
+        ("class", class.as_str()),
+        ("paths_count", count.as_str()),
+        ("paths_cut", if paths_cut { "true" } else { "false" }),
+    ];
+    if !listed.is_empty() {
+        fields.push(("paths", listed.as_str()));
+    }
+    if angles.is_empty() {
+        fields.push(("no_angle_reason", no_angle_reason(scope)));
+    } else {
+        fields.push(("angles", angles.as_str()));
+    }
+    marker("candidate", &fields)
+}
+
+/// The facts a candidate marker carries (ASDLC-NPED). A marker written
+/// before them carries its tag alone: every other field is then `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CandidateFacts {
+    pub tag: String,
+    pub class: Option<String>,
+    /// How many paths the range touched (a floor when `paths_cut`).
+    pub paths_count: Option<usize>,
+    pub paths_cut: Option<bool>,
+    /// The first [`CANDIDATE_MARKER_PATHS`] touched paths.
+    pub paths: Vec<String>,
+    /// Each angle offered, with the path rule that offered it.
+    pub angles: Vec<(String, String)>,
+    pub no_angle_reason: Option<String>,
+}
+
+static CANDIDATE_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"spl-asdlc:candidate((?: [a-z_]+=[^\s`>]*)+)").unwrap());
+
+/// The facts of the candidate marker in `body`, hidden or made visible;
+/// `None` without one, or with a field it cannot read.
+pub fn candidate_facts(body: &str) -> Option<CandidateFacts> {
+    let caps = CANDIDATE_MARKER.captures(body)?;
+    let mut facts = CandidateFacts::default();
+    let list = |v: &str| -> Option<Vec<String>> {
+        v.split(',')
+            .filter(|s| !s.is_empty())
+            .map(marker_item_decode)
+            .collect()
+    };
+    for field in caps[1].split(' ').filter(|f| !f.is_empty()) {
+        let (k, v) = field.split_once('=')?;
+        match k {
+            "tag" => facts.tag = v.to_string(),
+            "class" => facts.class = Some(v.to_string()),
+            "paths_count" => facts.paths_count = Some(v.parse().ok()?),
+            "paths_cut" => facts.paths_cut = Some(v.parse().ok()?),
+            "paths" => facts.paths = list(v)?,
+            "angles" => {
+                facts.angles = v
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(|a| {
+                        let (key, rule) = a.split_once(':')?;
+                        Some((marker_item_decode(key)?, marker_item_decode(rule)?))
+                    })
+                    .collect::<Option<_>>()?
+            }
+            "no_angle_reason" => facts.no_angle_reason = Some(v.to_string()),
+            _ => {}
+        }
+    }
+    (!facts.tag.is_empty()).then_some(facts)
 }
 
 /// One embarked ticket in the brief.
