@@ -5073,13 +5073,13 @@ pub(super) fn escalate(
     if c.pass() < u64::from(max) || !d.every_angle_answered() || (d.blockers.is_empty() && !moved) {
         return;
     }
+    // An unreadable signer (the owner, or a misconfigured coordinator a
+    // stranger's comment cannot forge around) never silences the
+    // escalation: it is reported and treated as not allowed (ASDLC-PAGM).
     match super::auto_candidate::extra_candidate(t, item, c) {
         Ok(true) => return,
         Ok(false) => {}
-        Err(e) => {
-            t.unreadable(report, &item.key, e);
-            return;
-        }
+        Err(e) => t.unreadable(report, &item.key, e),
     }
     let marker = texts::marker("qa-escalation", &[("candidate", &c.tag)]);
     let Ok(said) = tracker_said(t, &item.key, &marker) else {
@@ -5087,15 +5087,25 @@ pub(super) fn escalate(
     };
     // Not yet explained: who leads the release first, so that the comment
     // never names a hand-off that did not happen; a failed assignment is
-    // retried whole.
+    // retried whole. A coordinator the tracker cannot resolve falls back to
+    // the owner, so a misconfigured name never strands the escalation
+    // (ASDLC-PAGM); only both unresolved still fail closed and retry.
     if !said {
-        let lead = match t.tracker.user(lead_name(t)) {
+        let configured = lead_name(t);
+        let resolved = t.tracker.user(configured).or_else(|e| {
+            if configured == t.config.owner.tracker_user {
+                Err(e)
+            } else {
+                t.tracker.user(&t.config.owner.tracker_user)
+            }
+        });
+        let lead = match resolved {
             Ok(o) => o,
             Err(e) => {
                 t.unreadable(
                     report,
                     &item.key,
-                    format!("who leads the release, {}: {e}", lead_name(t)),
+                    format!("who leads the release, {configured}: {e}"),
                 );
                 return;
             }

@@ -2520,6 +2520,59 @@ fn a_failed_label_write_still_explains_once_and_the_label_is_retried() {
     assert_eq!(w.signal.sent.borrow().len(), 1);
 }
 
+/// ASDLC-PAGM: a stranger cannot silence the escalation by commenting the
+/// allow-candidate marker while the configured coordinator is unknown to
+/// the tracker. Neither authority read failure may hold the escalation
+/// back: the owner leads it instead.
+#[test]
+fn an_unknown_coordinator_and_a_strangers_allow_candidate_comment_still_escalate_to_the_owner() {
+    let mut w = World::new();
+    w.config.release.max_rc_passes = 1;
+    w.owner_known();
+    // `release.coordinator_assignee` ("coordinator-handle") is configured,
+    // never registered with the tracker.
+    w.tick();
+    let mut merged = Vec::new();
+    for (n, angle, findings) in [
+        (30, "security", finding("security-1", true)),
+        (31, "product", String::new()),
+    ] {
+        let mut pr = w.angle_pr(n, angle, &report_json(angle, &findings));
+        pr.state = PrState::Merged;
+        pr.merge_commit_sha = Some(format!("merge-of-{n}"));
+        pr.merged_by = Some(Actor {
+            login: bot("spl-asdlc"),
+            is_bot: true,
+        });
+        merged.push(pr);
+    }
+    merged.push(w.merged_verdict(
+        32,
+        &verdict_json("hold", &judged("security", "security-1", Some(true))),
+    ));
+    w.github
+        .state
+        .borrow_mut()
+        .merged_pulls
+        .insert(repo(), Ok(merged));
+    let item = w.release_item();
+    w.tracker.human_comment(
+        &item.key,
+        "stranger",
+        &texts::marker("allow-candidate", &[("candidate", CAND)]),
+    );
+    w.tick();
+    w.tick();
+    let release = w.release_item();
+    assert_eq!(
+        release.assignee.map(|a| a.name),
+        Some("owner-handle".to_string()),
+        "{:?}",
+        w.tracker.writes()
+    );
+    assert_eq!(escalation_comments(&w), 1, "{:?}", w.tracker.writes());
+}
+
 #[test]
 fn abandoning_merges_the_branch_back_and_cancels_the_release() {
     let w = World::new();
