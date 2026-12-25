@@ -1006,7 +1006,15 @@ mod tests {
 
     #[test]
     fn installed_update_enters_the_replacement_supervisor() {
-        let dir = std::env::temp_dir().join(format!("spl-supervisor-{}", std::process::id()));
+        // Next to the test binary, in the build's own output directory: the
+        // shared temporary directory would let another local account
+        // pre-create this predictable name and fail the test (ASDLC-RT6Q).
+        let current = std::env::current_exe().unwrap();
+        let dir = current
+            .parent()
+            .unwrap()
+            .join(format!("spl-supervisor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
         let cleanup = Stage(dir);
         let exe = cleanup.0.join(if cfg!(windows) {
@@ -1014,7 +1022,7 @@ mod tests {
         } else {
             "runner"
         });
-        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        std::fs::copy(&current, &exe).unwrap();
         let mut child = Command::new(&exe);
         child
             .args([
