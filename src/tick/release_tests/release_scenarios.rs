@@ -118,12 +118,8 @@ impl Scenario {
     }
 
     fn give_result(&self, item: &crate::tracker::Item, json: &str) {
-        let release = self.world.release_item();
-        let author = item
-            .assignee
-            .as_ref()
-            .or(release.assignee.as_ref())
-            .expect("release owner or assigned release step");
+        let owner = self.world.tracker.user("owner-handle").unwrap();
+        let author = item.assignee.as_ref().unwrap_or(&owner);
         self.world.tracker.give_step_result(
             &item.key,
             author,

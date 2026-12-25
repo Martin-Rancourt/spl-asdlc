@@ -44,7 +44,7 @@ fn the_owners_forced_go_publishes_the_candidate_with_its_trace() {
     // The angles have not answered: no GO.
     w.tick();
     assert!(w.go_writes().is_empty());
-    // `owner` is `u-owner`, the release item's assignee.
+    // `owner` is `u-owner`, the configured owner; the release item is not theirs (ASDLC-YHCF).
     ask(&w, true, "owner");
     let r = w.tick();
     assert!(r.ok(), "{r:?}");

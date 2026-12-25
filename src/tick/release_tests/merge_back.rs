@@ -236,12 +236,49 @@ fn a_red_required_check_and_an_app_refusal_are_each_read_as_the_cause() {
     );
     assert_eq!(w.fix_tickets().len(), 1);
 
+    // Green, and GitHub refuses the App's merge: only then a fix ticket.
     let w = World::blocked(merge_back_pr("BLOCKED", "SUCCESS"));
+    w.github
+        .fail_writes_starting_with("merge ", Some(405), "Base branch was modified");
     w.tick();
     let said = w.blocked_comments();
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("refused the App's merge"), "{}", said[0]);
     assert_eq!(w.fix_tickets().len(), 1);
+}
+
+/// ASDLC-YHCF: the close stopped waiting while the CI was still busy; once
+/// the PR is green the bridge merges it, then replays, and asks nobody.
+#[test]
+fn a_merge_back_that_turned_green_after_the_close_gave_up_is_merged_then_replayed() {
+    let w = World::blocked(merge_back_pr("BLOCKED", "SUCCESS"));
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    assert_eq!(
+        w.writes_starting("merge "),
+        vec![format!(
+            "merge example-org/acme#{MERGE_BACK_PR} at c1 merge"
+        )],
+        "a merge commit, never a squash"
+    );
+    w.merged_back(false);
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    assert_eq!(
+        w.writes_starting("dispatch "),
+        vec![format!(
+            "dispatch example-org/acme {PUBLISH_WF} on {BRANCH} replay=true"
+        )]
+    );
+    w.merged_back(true);
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    assert!(w.fix_tickets().is_empty());
+    assert!(w.blocked_comments().is_empty());
+    assert_eq!(
+        w.tracker.item(&w.release_item().key).state.status,
+        Some(Status::Done)
+    );
 }
 
 #[test]

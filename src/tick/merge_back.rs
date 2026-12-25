@@ -4,7 +4,9 @@
 //! once the publication's close concluded red, the bridge does what the
 //! « Release close » recipe of `docs/setup/repository.md` asks of a person:
 //!
-//! 1. it reads why the merge-back PR did not merge (`DIRTY`, a required
+//! 0. when that PR is only late, its checks green since, it merges it itself
+//!    as a merge commit and asks nobody (ASDLC-YHCF, rule R8LC);
+//! 1. otherwise it reads why the merge-back PR did not merge (`DIRTY`, a required
 //!    check red, or the App refused by the ruleset), says it once on the
 //!    release item, and opens one fix ticket under it, assigned to
 //!    `release.fix_assignee`, Ready, found again by its marker;
@@ -217,6 +219,15 @@ pub fn when_blocked(
             return;
         }
     };
+    // Only slow: its checks turned green after the close stopped waiting for
+    // them (a busy CI). The bridge merges it, and the next tick replays; a
+    // merge GitHub refuses goes on to the fix ticket (ASDLC-YHCF).
+    if checks::pr_state(pr, &required) == CheckState::Green
+        && review::branch_state(pr) != BranchState::Conflicting
+        && land(t, log, report, pr, &tip, branch, &required)
+    {
+        return;
+    }
     let Some(block) = block_of(pr, &required) else {
         return;
     };
@@ -388,6 +399,7 @@ fn land(
     required: &std::collections::BTreeSet<String>,
 ) -> bool {
     let holds = match t.github.compare_status(&t.repo, tip, &pr.head_sha) {
+        _ if pr.head_sha == tip => true,
         Ok(s) => matches!(s, CompareStatus::Ahead | CompareStatus::Identical),
         Err(e) => {
             t.unreadable(

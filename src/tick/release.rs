@@ -1240,10 +1240,11 @@ fn release_item(
         json!({}),
         || t.tracker.ensure_label(&label).map_err(|e| e.to_string()),
     )?;
-    // The owner decides the GO: the item is theirs, so that no agent that
-    // takes unassigned items takes it; unassigned when the tracker does not
-    // know them (`doctor` reports it).
-    let assignee = t.tracker.user(&t.config.owner.tracker_user).ok();
+    // Whoever leads the release holds its item, so that no agent that takes
+    // unassigned items takes it, and nothing waits on the owner by default
+    // (ASDLC-YHCF); unassigned when the tracker does not know them (`doctor`
+    // reports it).
+    let assignee = lead(t);
     identity::create(
         t,
         log,
@@ -3074,6 +3075,21 @@ fn follow_angle_pr(
 fn coordinator(t: &Tick) -> Option<crate::tracker::User> {
     let name = section(t).coordinator_assignee.as_ref()?;
     t.tracker.user(name).ok()
+}
+
+/// Who leads a release: the release coordinator, or the owner when the
+/// project names no coordinator. The release item, its escalation and its
+/// publication alerts are theirs (ASDLC-YHCF).
+pub(crate) fn lead_name<'a>(t: &'a Tick<'_>) -> &'a str {
+    section(t)
+        .coordinator_assignee
+        .as_deref()
+        .unwrap_or(&t.config.owner.tracker_user)
+}
+
+/// [`lead_name`], when the tracker knows them.
+pub(crate) fn lead(t: &Tick) -> Option<crate::tracker::User> {
+    t.tracker.user(lead_name(t)).ok()
 }
 
 /// The configured assignee of a release angle, when the tracker knows it.
@@ -5047,8 +5063,8 @@ fn hold(
 }
 
 /// When the last allowed pass is spent and something still holds: the
-/// release goes to the owner, once (spec 05 §10). The hand-off is
-/// idempotent as a whole: the owner assigned before it is explained, the
+/// release goes to whoever leads it, once (spec 05 §10). The hand-off is
+/// idempotent as a whole: they are assigned before it is explained, the
 /// hold label (created first when the tracker lacks it) written whenever it
 /// is missing while the escalation holds, the comment carrying the marker
 /// posted once. A failed label write costs the label, retried at the next
@@ -5080,30 +5096,31 @@ pub(super) fn escalate(
     let Ok(said) = tracker_said(t, &item.key, &marker) else {
         return;
     };
-    // Not yet explained: the owner first, so that the comment never names
-    // a hand-off that did not happen; a failed assignment is retried whole.
+    // Not yet explained: who leads the release first, so that the comment
+    // never names a hand-off that did not happen; a failed assignment is
+    // retried whole.
     if !said {
-        let owner = match t.tracker.user(&t.config.owner.tracker_user) {
+        let lead = match t.tracker.user(lead_name(t)) {
             Ok(o) => o,
             Err(e) => {
                 t.unreadable(
                     report,
                     &item.key,
-                    format!("the owner {}: {e}", t.config.owner.tracker_user),
+                    format!("who leads the release, {}: {e}", lead_name(t)),
                 );
                 return;
             }
         };
-        if item.assignee.as_ref().map(|a| &a.id) != Some(&owner.id)
+        if item.assignee.as_ref().map(|a| &a.id) != Some(&lead.id)
             && t.act(
                 log,
                 report,
                 &item.key,
-                "assign the owner",
+                "assign who leads the release",
                 json!({}),
                 || {
                     t.tracker
-                        .assign(&item.key, Some(&owner))
+                        .assign(&item.key, Some(&lead))
                         .map_err(|e| e.to_string())
                 },
             )

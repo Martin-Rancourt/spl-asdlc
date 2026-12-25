@@ -19,11 +19,25 @@ fn world() -> World {
     w
 }
 
-fn alerts(w: &World) -> Vec<crate::tracker::Decision> {
+/// The open alert tasks under the release item. The tracker takes decision
+/// requests here, and the bridge never raises one (ASDLC-YHCF).
+fn alerts(w: &World) -> Vec<crate::tracker::Item> {
+    let release = w.release_item().key;
+    assert!(
+        w.tracker
+            .decisions_of(&release)
+            .iter()
+            .all(|d| !d.is_open()),
+        "no decision request for a publication"
+    );
     w.tracker
-        .decisions_of(&w.release_item().key)
+        .children(&release)
+        .unwrap()
         .into_iter()
-        .filter(|d| d.question.contains("spl-asdlc:publication-alert") && d.is_open())
+        .filter(|i| {
+            i.description.contains("spl-asdlc:publication-alert")
+                && i.state.status != Some(Status::Done)
+        })
         .collect()
 }
 
@@ -43,12 +57,12 @@ fn publication_alert_missing_run_after_ten_minutes_once_and_success_clears_it() 
     assert!(w.tick_at("2026-10-05T12:10:00Z").ok());
     let d = alerts(&w);
     assert_eq!(d.len(), 1);
-    assert!(d[0].question.contains("No run"));
+    assert!(d[0].description.contains("No run"));
     assert!(
-        d[0].question
+        d[0].description
             .contains(&format!("--ref main -f release-tag={RELEASE_TAG}"))
     );
-    assert!(!d[0].question.contains(BRANCH));
+    assert!(!d[0].description.contains(BRANCH));
     assert!(w.tick_at("2026-10-05T12:11:00Z").ok());
     assert_eq!(alerts(&w), d);
     // An unrelated release on the same SHA does not clear the signal.
@@ -81,8 +95,8 @@ fn publication_alert_failure_names_jobs_then_rerun_success_clears_it() {
     assert!(w.tick_at("2026-10-05T12:02:00Z").ok());
     let d = alerts(&w);
     assert_eq!(d.len(), 1);
-    assert!(d[0].question.contains("Failed jobs: publish"));
-    assert!(d[0].question.contains("release-tag="));
+    assert!(d[0].description.contains("Failed jobs: publish"));
+    assert!(d[0].description.contains("release-tag="));
     let mut retry = publication_run(50, "c1", Some("success"));
     retry.attempt = 2;
     runs(&w, vec![retry]);
@@ -102,7 +116,7 @@ fn publication_alert_invalid_workflow_with_no_jobs_is_actionable() {
     assert!(w.tick_at("2026-10-05T12:02:00Z").ok());
     let d = alerts(&w);
     assert_eq!(d.len(), 1);
-    assert!(d[0].question.contains("rejected the workflow file"));
+    assert!(d[0].description.contains("rejected the workflow file"));
 }
 
 #[test]
@@ -238,9 +252,13 @@ fn the_retry_recipe_never_names_the_release_branch_and_includes_the_binaries_rea
     assert!(w.tick_at("2026-10-05T12:10:00Z").ok());
     let d = alerts(&w);
     assert_eq!(d.len(), 1);
-    assert!(d[0].question.contains(&from_main), "{}", d[0].question);
-    assert!(d[0].question.contains(&reattest), "{}", d[0].question);
-    assert!(!d[0].question.contains(BRANCH), "{}", d[0].question);
+    assert!(
+        d[0].description.contains(&from_main),
+        "{}",
+        d[0].description
+    );
+    assert!(d[0].description.contains(&reattest), "{}", d[0].description);
+    assert!(!d[0].description.contains(BRANCH), "{}", d[0].description);
     // Jobs ran from the tag and failed: its workflow is valid, retry there.
     runs(&w, vec![publication_run(50, "c1", Some("failure"))]);
     w.github
@@ -251,10 +269,14 @@ fn the_retry_recipe_never_names_the_release_branch_and_includes_the_binaries_rea
     assert!(w.tick_at("2026-10-05T12:11:00Z").ok());
     let d = alerts(&w);
     assert_eq!(d.len(), 1);
-    assert!(d[0].question.contains(&from_tag), "{}", d[0].question);
-    assert!(d[0].question.contains(&from_main), "{}", d[0].question);
-    assert!(d[0].question.contains(&reattest), "{}", d[0].question);
-    assert!(!d[0].question.contains(BRANCH), "{}", d[0].question);
+    assert!(d[0].description.contains(&from_tag), "{}", d[0].description);
+    assert!(
+        d[0].description.contains(&from_main),
+        "{}",
+        d[0].description
+    );
+    assert!(d[0].description.contains(&reattest), "{}", d[0].description);
+    assert!(!d[0].description.contains(BRANCH), "{}", d[0].description);
     // Published from main: green, but its binaries are attested from main.
     // A binaries run on the tag before that publication does not count.
     let mut early = publication_run(60, "c1", Some("success"));
@@ -276,9 +298,9 @@ fn the_retry_recipe_never_names_the_release_branch_and_includes_the_binaries_rea
         1,
         "a green dispatch on main is not the whole release"
     );
-    assert!(d[0].question.contains("attested from that branch"));
-    assert!(d[0].question.contains(&reattest), "{}", d[0].question);
-    assert!(!d[0].question.contains(BRANCH), "{}", d[0].question);
+    assert!(d[0].description.contains("attested from that branch"));
+    assert!(d[0].description.contains(&reattest), "{}", d[0].description);
+    assert!(!d[0].description.contains(BRANCH), "{}", d[0].description);
     // The re-attestation runs, then succeeds: the signal clears.
     let mut attest = publication_run(61, "c1", None);
     attest.event = "workflow_dispatch".into();
@@ -302,14 +324,19 @@ fn publication_alert_without_a_binaries_workflow_names_none() {
     assert!(w.tick_at("2026-10-05T12:10:00Z").ok());
     let d = alerts(&w);
     assert_eq!(d.len(), 1);
-    assert!(!d[0].question.contains("-f tag="), "{}", d[0].question);
-    assert!(!d[0].question.contains("re-attest"), "{}", d[0].question);
+    assert!(
+        !d[0].description.contains("-f tag="),
+        "{}",
+        d[0].description
+    );
+    assert!(
+        !d[0].description.contains("re-attest"),
+        "{}",
+        d[0].description
+    );
 }
 
-#[test]
-fn publication_alert_without_decisions_is_one_urgent_coordinator_task_then_done() {
-    let mut w = world();
-    w.tracker.decisions = false;
+fn coordinator_known(w: &World) {
     w.tracker
         .state
         .borrow_mut()
@@ -318,27 +345,103 @@ fn publication_alert_without_decisions_is_one_urgent_coordinator_task_then_done(
             id: "coordinator-id".into(),
             name: "coordinator-handle".into(),
         });
-    assert!(w.tick_at("2026-10-05T12:10:00Z").ok());
-    let tasks: Vec<_> = w
-        .tracker
-        .children(&w.release_item().key)
-        .unwrap()
-        .into_iter()
-        .filter(|i| i.description.contains("spl-asdlc:publication-alert"))
-        .collect();
-    assert_eq!(tasks.len(), 1);
-    let task = &tasks[0];
-    assert_eq!(w.tracker.kind(&task.key), ItemKind::Task);
-    assert_eq!(w.tracker.priority(&task.key), Some(Priority::Urgent));
-    assert_eq!(task.assignee.as_ref().unwrap().id, "coordinator-id");
-    assert!(w.tick_at("2026-10-05T12:11:00Z").ok());
-    runs(&w, vec![publication_run(50, "c1", Some("success"))]);
-    assert!(w.tick_at("2026-10-05T12:12:00Z").ok());
-    assert_eq!(w.tracker.item(&task.key).state.status, Some(Status::Done));
+}
+
+/// ASDLC-YHCF: one urgent task for the release coordinator, whether or not
+/// the tracker takes decision requests.
+#[test]
+fn publication_alert_is_one_urgent_coordinator_task_then_done() {
+    for decisions in [true, false] {
+        let mut w = world();
+        w.tracker.decisions = decisions;
+        coordinator_known(&w);
+        assert!(w.tick_at("2026-10-05T12:10:00Z").ok());
+        let tasks = alerts(&w);
+        assert_eq!(tasks.len(), 1);
+        let task = &tasks[0];
+        assert_eq!(w.tracker.kind(&task.key), ItemKind::Task);
+        assert_eq!(w.tracker.priority(&task.key), Some(Priority::Urgent));
+        assert_eq!(task.assignee.as_ref().unwrap().id, "coordinator-id");
+        assert!(w.tick_at("2026-10-05T12:11:00Z").ok());
+        runs(&w, vec![publication_run(50, "c1", Some("success"))]);
+        assert!(w.tick_at("2026-10-05T12:12:00Z").ok());
+        assert_eq!(w.tracker.item(&task.key).state.status, Some(Status::Done));
+    }
+}
+
+/// ASDLC-YHCF: everything was published and only the merge back failed: it
+/// has its own path, and no retry of the publication would do it.
+#[test]
+fn publication_alert_a_red_merge_back_alone_is_no_publication_problem() {
+    let w = world();
+    let close = |publish| {
+        let mut jobs = publication_jobs("success", publish);
+        jobs.push(crate::github::Job {
+            name: "close / merge back into main branch".into(),
+            conclusion: Some("failure".into()),
+        });
+        jobs
+    };
+    runs(&w, vec![publication_run(50, "c1", Some("failure"))]);
+    let jobs = |list| {
+        w.github
+            .state
+            .borrow_mut()
+            .jobs
+            .insert((repo(), 50), Ok(list));
+    };
+    jobs(close("failure"));
+    w.tick_at("2026-10-05T12:02:00Z");
+    assert_eq!(alerts(&w).len(), 1, "a red publish is still said");
+    jobs(close("success"));
+    w.tick_at("2026-10-05T12:03:00Z");
+    assert!(alerts(&w).is_empty());
+}
+
+/// ASDLC-YHCF: the decision request an earlier bridge raised is withdrawn,
+/// whatever the publication's health.
+#[test]
+fn publication_alert_an_earlier_bridges_decision_request_is_withdrawn() {
+    let w = world();
+    let release = w.release_item().key;
+    let marker = texts::marker("publication-alert", &[("tag", RELEASE_TAG)]);
+    w.tracker
+        .request_decision(&release, &format!("Retry now?\n\n{marker}"))
+        .unwrap();
+    assert!(w.tracker.decisions_of(&release).iter().any(|d| d.is_open()));
+    assert!(w.tick_at("2026-10-05T12:02:00Z").ok());
+    assert!(alerts(&w).is_empty(), "too early for an alert");
+}
+
+/// ASDLC-YHCF: a release merged back by hand closes with its alert, though
+/// no publication run ever turned green.
+#[test]
+fn publication_alert_is_resolved_with_the_closure() {
+    let w = world();
+    runs(&w, vec![publication_run(50, "c1", Some("failure"))]);
+    w.github
+        .state
+        .borrow_mut()
+        .jobs
+        .insert((repo(), 50), Ok(publication_jobs("success", "failure")));
+    assert!(w.tick_at("2026-10-05T12:02:00Z").ok());
+    let alert = alerts(&w).remove(0).key;
+    compare(&w, RELEASE_TAG, "main", CompareStatus::Ahead);
+    w.github
+        .state
+        .borrow_mut()
+        .branches
+        .insert(repo(), Vec::new());
+    assert!(w.tick_at("2026-10-05T12:03:00Z").ok());
+    assert_eq!(w.tracker.item(&alert).state.status, Some(Status::Done));
+    assert_eq!(
+        w.tracker.item(&w.release_item().key).state.status,
+        Some(Status::Done)
+    );
 }
 
 #[test]
-fn publication_alert_unreadable_runs_never_withdraw_existing_decision() {
+fn publication_alert_unreadable_runs_never_resolve_an_existing_alert() {
     let w = world();
     assert!(w.tick_at("2026-10-05T12:10:00Z").ok());
     let before = alerts(&w);

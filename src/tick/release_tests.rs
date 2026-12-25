@@ -534,9 +534,25 @@ impl World {
     }
 }
 
+/// ASDLC-YHCF: the release goes to its coordinator, never to the owner.
 #[test]
-fn the_release_item_is_assigned_to_the_owner_when_the_tracker_knows_them() {
+fn the_release_item_is_assigned_to_the_release_coordinator() {
     let w = World::new();
+    w.owner_known();
+    w.tracker
+        .state
+        .borrow_mut()
+        .users
+        .push(release_coordinator());
+    let r = w.tick();
+    assert!(r.ok(), "{r:?}");
+    assert_eq!(w.release_item().assignee, Some(release_coordinator()));
+}
+
+#[test]
+fn without_a_release_coordinator_the_release_item_is_assigned_to_the_owner() {
+    let mut w = World::new();
+    w.config.release.coordinator_assignee = None;
     w.owner_known();
     let r = w.tick();
     assert!(r.ok(), "{r:?}");
@@ -547,7 +563,7 @@ fn the_release_item_is_assigned_to_the_owner_when_the_tracker_knows_them() {
 }
 
 #[test]
-fn the_release_item_is_unassigned_when_the_tracker_does_not_know_the_owner() {
+fn the_release_item_is_unassigned_when_the_tracker_does_not_know_who_leads_it() {
     let w = World::new();
     let r = w.tick();
     assert!(r.ok(), "{r:?}");
@@ -559,8 +575,12 @@ fn a_release_item_that_exists_unassigned_is_not_reassigned() {
     let w = World::new();
     w.tick();
     assert_eq!(w.release_item().assignee, None);
-    // The owner becomes known in the middle of the cycle.
-    w.owner_known();
+    // Who leads the release becomes known in the middle of the cycle.
+    w.tracker
+        .state
+        .borrow_mut()
+        .users
+        .push(release_coordinator());
     let before = w.tracker.writes().len();
     let r = w.tick();
     assert!(r.ok(), "{r:?}");
@@ -2383,7 +2403,7 @@ fn a_blocking_finding_requalified_as_non_blocking_stops_blocking_and_back() {
 }
 
 /// The last allowed candidate answered by every angle with a blocker left:
-/// the tick that files the blocker escalates. The owner is known, the hold
+/// the tick that files the blocker escalates. The coordinator is known, the hold
 /// label is not in the tracker yet.
 fn escalating() -> World {
     let mut w = World::new();
@@ -2392,10 +2412,7 @@ fn escalating() -> World {
         .state
         .borrow_mut()
         .users
-        .push(crate::tracker::User {
-            id: "u-owner".into(),
-            name: "owner-handle".into(),
-        });
+        .push(release_coordinator());
     w.tick();
     let mut merged = Vec::new();
     for (n, angle, findings) in [
@@ -2458,7 +2475,7 @@ fn an_escalation_creates_its_missing_label_before_adding_it() {
     assert!(release.labels.contains(&"blocked-by-human".to_string()));
     assert_eq!(
         release.assignee.map(|a| a.name),
-        Some("owner-handle".to_string())
+        Some("coordinator-handle".to_string())
     );
     assert_eq!(escalation_comments(&w), 1);
     let before = w.tracker.writes().len();
@@ -2482,7 +2499,7 @@ fn a_failed_label_write_still_explains_once_and_the_label_is_retried() {
     assert!(!release.labels.contains(&"blocked-by-human".to_string()));
     assert_eq!(
         release.assignee.map(|a| a.name),
-        Some("owner-handle".to_string())
+        Some("coordinator-handle".to_string())
     );
     assert_eq!(escalation_comments(&w), 1, "{:?}", w.tracker.writes());
     assert_eq!(w.signal.sent.borrow().len(), 1);
@@ -2949,7 +2966,11 @@ fn an_angle_pr_that_carries_more_than_its_report_is_not_merged_and_told_once_per
 #[test]
 fn a_dry_run_of_the_release_pass_writes_nothing() {
     let w = World::new();
-    w.owner_known();
+    w.tracker
+        .state
+        .borrow_mut()
+        .users
+        .push(release_coordinator());
     let intents = crate::dry::Intents::default();
     let gh = crate::dry::DryGitHub {
         inner: &w.github,
@@ -2984,7 +3005,7 @@ fn a_dry_run_of_the_release_pass_writes_nothing() {
             .lines()
             .iter()
             .any(|l| l.contains("create \"Release acme v1.2.0\"")
-                && l.ends_with(", assigned to owner-handle")),
+                && l.ends_with(", assigned to coordinator-handle")),
         "{:?}",
         intents.lines()
     );

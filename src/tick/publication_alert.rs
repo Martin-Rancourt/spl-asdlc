@@ -1,16 +1,18 @@
 //! Publication health, before closure: a missing or failed run must reach
-//! the owner, and a successful retry must clear the bridge's signal.
+//! whoever leads the release, as one urgent task and never as a decision
+//! request (ASDLC-YHCF), and a successful retry must clear it.
 use serde_json::json;
 
 use crate::action_log::ActionLog;
-use crate::github::Release;
+use crate::github::{Job, Release, WorkflowRun};
+use crate::method::release::publication::{merge_back_failed, stage_job};
 use crate::method::texts;
 use crate::method::vocabulary::Status;
 use crate::tracker::{Item, ItemKind, NewItem, Priority};
 
 use super::identity;
 use super::merge::for_tracker;
-use super::release::release_tag_commit;
+use super::release::{lead, release_tag_commit};
 use super::{Report, Tick};
 
 const KIND: &str = "publication-alert";
@@ -36,7 +38,10 @@ enum Health {
     /// Running, or not overdue yet: nothing to say, nothing to clear.
     Pending,
     /// Published from the tag, or from the default branch with the binaries
-    /// attested from the tag since: the only fact clearing an alert.
+    /// attested from the tag since: the only fact clearing an alert. A run
+    /// whose merge back alone failed delivered too: the merge back has its
+    /// own path (`super::merge_back`), and no retry of the publication
+    /// would do it.
     Delivered,
     Problem(String, Recipe),
 }
@@ -110,16 +115,20 @@ fn health(t: &Tick, release: &Release, default: &str) -> Result<Health, String> 
         return Ok(Health::Pending);
     }
     let on_tag = run.head_branch == release.tag;
+    let delivered = || match (&t.config.release.binaries_workflow, on_tag) {
+        (Some(binaries), false) => attested(t, release, &sha, binaries, run),
+        _ => Ok(Health::Delivered),
+    };
     if run.conclusion.as_deref() == Some("success") {
-        return match (&t.config.release.binaries_workflow, on_tag) {
-            (Some(binaries), false) => attested(t, release, &sha, binaries, run),
-            _ => Ok(Health::Delivered),
-        };
+        return delivered();
     }
     let jobs = t
         .github
         .run_jobs(&t.repo, run.id)
         .map_err(|e| e.to_string())?;
+    if merge_back_alone_failed(run, &jobs) {
+        return delivered();
+    }
     let failed: Vec<_> = jobs
         .iter()
         .filter(|j| {
@@ -151,6 +160,21 @@ fn health(t: &Tick, release: &Release, default: &str) -> Result<Health, String> 
     ))
 }
 
+/// Whether the run published everything and only its merge back concluded
+/// red: every other red job is the closing guard, which says the same.
+fn merge_back_alone_failed(run: &WorkflowRun, jobs: &[Job]) -> bool {
+    merge_back_failed(run, jobs).is_some_and(|close| {
+        jobs.iter().all(|j| {
+            j.name == close
+                || stage_job(&j.name) == Some("closing-guard")
+                || matches!(
+                    j.conclusion.as_deref(),
+                    Some("success" | "skipped" | "neutral")
+                )
+        })
+    })
+}
+
 /// A publication that succeeded from the default branch attested its
 /// binaries from that branch: it is delivered only once `binaries` ran
 /// successfully on the tag's commit, from the tag, after it. The bridge
@@ -161,7 +185,7 @@ fn attested(
     release: &Release,
     sha: &str,
     binaries: &str,
-    published: &crate::github::WorkflowRun,
+    published: &WorkflowRun,
 ) -> Result<Health, String> {
     let runs = match t.github.workflow_runs(&t.repo, binaries, None, None, None) {
         Ok(runs) => runs,
@@ -230,12 +254,21 @@ fn recipe(t: &Tick, tag: &str, default: &str, recipe: Recipe) -> String {
         None => format!("a publication run succeeds on the tag or on `{default}`"),
     };
     format!(
-        "Recommended action: {action} Never dispatch on the release branch: the publication's environments admit the default branch and the release tags only, and binaries built on a branch are attested from it, which the updaters refuse. Choose whether to retry now or investigate first. This signal withdraws itself once {clears}."
+        "Recommended action: {action} Never dispatch on the release branch: the publication's environments admit the default branch and the release tags only, and binaries built on a branch are attested from it, which the updaters refuse. Retry now, or investigate first when the cause is not clear. The bridge closes this task itself once {clears}."
     )
 }
 
-pub fn check(t: &Tick, log: &mut ActionLog, report: &mut Report, item: &Item, release: &Release) {
-    if let Err(e) = reconcile(t, log, report, item, release) {
+/// `closing`: the release is merged back and its closure runs now, so nothing
+/// is left to signal.
+pub fn check(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    release: &Release,
+    closing: bool,
+) {
+    if let Err(e) = reconcile(t, log, report, item, release, closing) {
         t.unreadable(report, &item.key, format!("publication health: {e}"));
     }
 }
@@ -246,91 +279,35 @@ fn reconcile(
     report: &mut Report,
     item: &Item,
     release: &Release,
+    closing: bool,
 ) -> Result<(), String> {
     let marker = texts::marker(KIND, &[("tag", &release.tag)]);
-    let decides = t.tracker.holds_decisions();
-    let decisions = if decides {
-        t.tracker.decisions(&item.key).map_err(|e| e.to_string())?
-    } else {
-        Vec::new()
-    };
-    let children = if decides {
-        Vec::new()
-    } else {
-        t.tracker.children(&item.key).map_err(|e| e.to_string())?
-    };
-    let ours: Vec<_> = decisions
-        .iter()
-        .filter(|d| d.by_bridge && texts::has_marker(&d.question, &marker))
-        .collect();
     // Only the alerts the bridge created: their identity comment, which
     // only the bridge writes, carries the marker. A child item anyone else
     // wrote with the marker is neither read nor written (ASDLC-52RQ).
     let mut tasks = Vec::new();
-    for i in &children {
+    for i in t.tracker.children(&item.key).map_err(|e| e.to_string())? {
         if texts::has_marker(&i.description, &marker) && identity::said(t, &i.key, &marker)? {
             tasks.push(i);
         }
     }
+    withdraw_requests(t, log, report, item, &marker)?;
     let default = t
         .github
         .default_branch(&t.repo)
         .map_err(|e| e.to_string())?;
-    let (problem, success) = match health(t, release, &default)? {
-        Health::Pending => (None, false),
-        Health::Delivered => (None, true),
-        Health::Problem(why, r) => (Some((why, r)), false),
-    };
-    let body = problem.as_ref().map(|(why, r)| {
-        for_tracker(
-            t,
-            &format!(
-                "{why}\n\n{}\n\n{marker}",
-                recipe(t, &release.tag, &default, *r)
-            ),
-        )
-    });
-    if decides {
-        for d in ours
-            .iter()
-            .filter(|d| d.is_open() && (success || body.as_ref().is_some_and(|b| *b != d.question)))
-        {
-            t.act(
-                log,
-                report,
-                &item.key,
-                "withdraw publication alert",
-                json!({"request": d.id}),
-                || {
-                    t.tracker
-                        .withdraw_decision(&item.key, &d.id)
-                        .map_err(|e| e.to_string())
-                },
-            )
-            .ok_or("could not withdraw publication alert")?;
-        }
-        if let Some(body) = body {
-            // An answered request is still a delivered signal. Re-raise
-            // only when the facts changed or a withdrawn incident recurs.
-            if !ours.iter().any(|d| !d.withdrawn && d.question == body) {
-                t.act(
-                    log,
-                    report,
-                    &item.key,
-                    "request publication decision",
-                    json!({"tag": release.tag}),
-                    || {
-                        t.tracker
-                            .request_decision(&item.key, &body)
-                            .map_err(|e| e.to_string())
-                    },
-                )
-                .ok_or("could not request publication decision")?;
-            }
-        }
+    let health = if closing {
+        Health::Delivered
     } else {
-        for alert in &tasks {
-            if success && alert.state.status != Some(Status::Done) {
+        health(t, release, &default)?
+    };
+    let (why, r) = match health {
+        Health::Pending => return Ok(()),
+        Health::Delivered => {
+            for alert in tasks
+                .iter()
+                .filter(|a| a.state.status != Some(Status::Done))
+            {
                 t.act(
                     log,
                     report,
@@ -345,53 +322,92 @@ fn reconcile(
                 )
                 .ok_or("could not resolve publication alert")?;
             }
+            return Ok(());
         }
-        if let Some(body) = body {
-            if let Some(alert) = tasks.iter().find(|i| i.state.status != Some(Status::Done)) {
-                if alert.description != body {
-                    t.act(
-                        log,
-                        report,
-                        &alert.key,
-                        "update publication alert",
-                        json!({}),
-                        || {
-                            t.tracker
-                                .update_description(&alert.key, &body)
-                                .map_err(|e| e.to_string())
-                        },
-                    )
-                    .ok_or("could not update publication alert")?;
-                }
-            } else {
-                let reference = t
-                    .config
-                    .release
-                    .coordinator_assignee
-                    .as_deref()
-                    .unwrap_or(&t.config.owner.tracker_user);
-                let assignee = t.tracker.user(reference).ok();
-                identity::create(
-                    t,
-                    log,
-                    report,
-                    &item.key,
-                    "create publication alert",
-                    json!({"tag": release.tag}),
-                    &NewItem {
-                        title: format!("Publication needs attention: {}", release.tag),
-                        description: body,
-                        labels: Vec::new(),
-                        status: Status::Ready,
-                        priority: Some(Priority::Urgent),
-                        assignee,
-                        parent: Some(item.key.clone()),
-                        kind: ItemKind::Task,
-                    },
-                )
-                .ok_or("could not create publication alert")?;
-            }
+        Health::Problem(why, r) => (why, r),
+    };
+    let body = for_tracker(
+        t,
+        &format!(
+            "{why}\n\n{}\n\n{marker}",
+            recipe(t, &release.tag, &default, r)
+        ),
+    );
+    if let Some(alert) = tasks.iter().find(|i| i.state.status != Some(Status::Done)) {
+        if alert.description != body {
+            t.act(
+                log,
+                report,
+                &alert.key,
+                "update publication alert",
+                json!({}),
+                || {
+                    t.tracker
+                        .update_description(&alert.key, &body)
+                        .map_err(|e| e.to_string())
+                },
+            )
+            .ok_or("could not update publication alert")?;
         }
+        return Ok(());
+    }
+    // A task somebody closed is still a delivered signal: raised again only
+    // when the facts changed.
+    if tasks.iter().any(|i| i.description == body) {
+        return Ok(());
+    }
+    identity::create(
+        t,
+        log,
+        report,
+        &item.key,
+        "create publication alert",
+        json!({"tag": release.tag}),
+        &NewItem {
+            title: format!("Publication needs attention: {}", release.tag),
+            description: body,
+            labels: Vec::new(),
+            status: Status::Ready,
+            priority: Some(Priority::Urgent),
+            assignee: lead(t),
+            parent: Some(item.key.clone()),
+            kind: ItemKind::Task,
+        },
+    )
+    .ok_or("could not create publication alert")?;
+    Ok(())
+}
+
+/// The decision requests an earlier bridge raised for this alert: it asks
+/// nobody to decide any more, so an open one is withdrawn.
+fn withdraw_requests(
+    t: &Tick,
+    log: &mut ActionLog,
+    report: &mut Report,
+    item: &Item,
+    marker: &str,
+) -> Result<(), String> {
+    if !t.tracker.holds_decisions() {
+        return Ok(());
+    }
+    let decisions = t.tracker.decisions(&item.key).map_err(|e| e.to_string())?;
+    for d in decisions
+        .iter()
+        .filter(|d| d.by_bridge && d.is_open() && texts::has_marker(&d.question, marker))
+    {
+        t.act(
+            log,
+            report,
+            &item.key,
+            "withdraw publication alert",
+            json!({"request": d.id}),
+            || {
+                t.tracker
+                    .withdraw_decision(&item.key, &d.id)
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .ok_or("could not withdraw publication alert")?;
     }
     Ok(())
 }
