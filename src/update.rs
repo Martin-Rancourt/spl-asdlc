@@ -715,6 +715,12 @@ fn wait_for_hints(
 /// per [`LocalWake::MIN_GAP`] (a file that comes sooner waits for it). A
 /// file's content is never read; a name no served repository has is left
 /// alone.
+///
+/// The directory is created with the process's own umask, so by default
+/// only this account can write into it; it is never widened here. A writer
+/// on another account (the tracker's own runner, on a multi-account host)
+/// needs the directory opened to it ahead of time through a shared group,
+/// not through a wider mode: see `docs/setup/bridge.md`, "Local wake".
 struct LocalWake {
     dir: PathBuf,
     repos: Vec<(String, PathBuf)>,
