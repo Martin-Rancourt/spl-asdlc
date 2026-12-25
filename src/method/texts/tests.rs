@@ -471,7 +471,139 @@ fn the_comment_says_so_when_nothing_is_reopened() {
     assert!(c.contains("- First candidate."));
     assert!(!has_marker(&c, &no_qa_angle_marker("acme-v1.2.3-rc.1")));
     assert!(c.contains("… and 5 more"));
-    assert!(c.contains(&marker("candidate", &[("tag", "acme-v1.2.3-rc.1")])));
+    assert!(has_marker(
+        &c,
+        &marker("candidate", &[("tag", "acme-v1.2.3-rc.1")])
+    ));
+}
+
+/// ASDLC-NPED: the candidate marker carries the candidate's facts, read
+/// back from the comment the bridge posts, hidden or made visible.
+#[test]
+fn the_candidate_marker_carries_the_candidates_facts() {
+    let mut paths: Vec<String> = (0..23).map(|i| format!("src/p{i}.rs")).collect();
+    paths[0] = "docs/a, b`c>d é.md".into();
+    let c = candidate_comment(
+        "acme-v1.2.3-rc.2",
+        "routine",
+        Some("acme-v1.2.3-rc.1"),
+        None,
+        &paths,
+        false,
+        &["security".into(), "design".into()],
+        AngleScope::Configured,
+    );
+    let line = c
+        .lines()
+        .find(|l| l.contains("spl-asdlc:candidate "))
+        .unwrap();
+    assert_eq!(
+        line,
+        "<!-- spl-asdlc:candidate tag=acme-v1.2.3-rc.2 class=routine paths_count=23 paths_cut=false \
+         paths=docs/a%2C%20b%60c%3Ed%20%C3%A9.md,src/p1.rs,src/p2.rs,src/p3.rs,src/p4.rs,src/p5.rs,\
+         src/p6.rs,src/p7.rs,src/p8.rs,src/p9.rs,src/p10.rs,src/p11.rs,src/p12.rs,src/p13.rs,src/p14.rs,\
+         src/p15.rs,src/p16.rs,src/p17.rs,src/p18.rs,src/p19.rs angles=security:*,design:* -->"
+    );
+    let want = CandidateFacts {
+        tag: "acme-v1.2.3-rc.2".into(),
+        class: Some("routine".into()),
+        paths_count: Some(23),
+        paths_cut: Some(false),
+        paths: paths[..CANDIDATE_MARKER_PATHS].to_vec(),
+        angles: vec![
+            ("security".into(), "*".into()),
+            ("design".into(), "*".into()),
+        ],
+        no_angle_reason: None,
+    };
+    assert_eq!(candidate_facts(&c).as_ref(), Some(&want));
+    assert_eq!(candidate_facts(&visible_markers(&c)).as_ref(), Some(&want));
+    // The prose is unchanged, and the marker of the tag alone still finds it.
+    assert!(c.starts_with("### Candidate `acme-v1.2.3-rc.2`\n\n- Class: routine\n"));
+    assert!(c.contains("  - … and 3 more\n"));
+    assert!(has_marker(
+        &c,
+        &marker("candidate", &[("tag", "acme-v1.2.3-rc.2")])
+    ));
+    assert!(!has_marker(
+        &c,
+        &marker("candidate", &[("tag", "acme-v1.2.3-rc")])
+    ));
+}
+
+/// ASDLC-NPED: a cut list is counted as a floor and makes the class
+/// `sensible`; a candidate with no angle says why, and a first candidate
+/// lists no path.
+#[test]
+fn the_candidate_marker_says_a_cut_list_and_why_no_angle_is_offered() {
+    let paths: Vec<String> = (0..300).map(|i| format!("p{i}")).collect();
+    let c = candidate_comment(
+        "acme-v1.2.3-rc.2",
+        "routine",
+        Some("acme-v1.2.3-rc.1"),
+        None,
+        &paths,
+        true,
+        &[],
+        AngleScope::LighterPass,
+    );
+    let f = candidate_facts(&c).unwrap();
+    assert_eq!(f.class.as_deref(), Some("sensible"));
+    assert_eq!((f.paths_count, f.paths_cut), (Some(300), Some(true)));
+    assert_eq!(f.paths.len(), CANDIDATE_MARKER_PATHS);
+    assert!(f.angles.is_empty());
+    assert_eq!(
+        f.no_angle_reason.as_deref(),
+        Some("later-passes-gate-and-coordinator")
+    );
+    for (scope, reason) in [
+        (AngleScope::NoQaAngle, "no-qa-angle"),
+        (AngleScope::Configured, "none-reopened"),
+    ] {
+        let c = candidate_comment(
+            "acme-v1.2.3-rc.1",
+            "unclassified",
+            None,
+            None,
+            &[],
+            false,
+            &[],
+            scope,
+        );
+        let f = candidate_facts(&c).unwrap();
+        assert_eq!(f.no_angle_reason.as_deref(), Some(reason), "{c}");
+        assert_eq!((f.paths_count, f.paths.len()), (Some(0), 0));
+        // The no-QA-angle marker that follows is not read as a field.
+        assert_eq!(f.tag, "acme-v1.2.3-rc.1");
+    }
+}
+
+/// ASDLC-NPED: a marker written before the facts stays valid: its tag
+/// alone, every fact unknown.
+#[test]
+fn an_older_candidate_marker_stays_valid() {
+    let old = format!(
+        "### Candidate `c1`\n\n- Class: routine\n\n{}",
+        marker("candidate", &[("tag", "c1")])
+    );
+    assert_eq!(
+        candidate_facts(&old),
+        Some(CandidateFacts {
+            tag: "c1".into(),
+            ..Default::default()
+        })
+    );
+    assert_eq!(candidate_facts(&visible_markers(&old)).unwrap().tag, "c1");
+    assert_eq!(candidate_facts("no marker"), None);
+    assert_eq!(
+        candidate_facts(&marker("candidate-held", &[("branch", "b")])),
+        None
+    );
+    // A field it cannot read is never half read.
+    assert_eq!(
+        candidate_facts("<!-- spl-asdlc:candidate tag=c1 paths=a%G1 -->"),
+        None
+    );
 }
 
 /// Rules G7CK, X4PV: a list GitHub cut at 300 is said cut, never counted
