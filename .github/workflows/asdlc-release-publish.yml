@@ -120,9 +120,10 @@ on:
         description: >-
           The slug of the bridge's App. The release must have been published by this App
           (its computed GO) or by a human account (a User); any other bot is no GO. Several
-          slugs, separated by commas, name the Apps the owner trusts with the go as well,
-          such as the App that runs a break-glass patch (`release patch --break-glass
-          --publish`, ASDLC-9J6P): the bridge's App first.
+          slugs, separated by commas, name the Apps the owner trusts with the go of a
+          break-glass patch (`release patch --break-glass --publish`, ASDLC-9J6P): the
+          bridge's App first. Such an App's release is a GO only when its tag annotation
+          carries `Release-Patch-From:`; any other release it publishes is no GO.
         type: string
         default: ''
       branch-prefix:
@@ -568,7 +569,8 @@ jobs:
           # Each App's two logins, built from its slug: `<slug>[bot]` as the
           # REST API spells the author, `app/<slug>` as gh spells it. Several
           # slugs, comma-separated: the bridge's App first, then the Apps the
-          # owner trusts with a break-glass go (ASDLC-9J6P).
+          # owner trusts with a break-glass go (ASDLC-9J6P), for a patch only
+          # (ASDLC-KH2Y, below).
           slugs=()
           IFS=, read -r -a entries <<< "$GO_PUBLISHER"
           for entry in "${entries[@]}"; do
@@ -614,7 +616,24 @@ jobs:
               break
             fi
           done
-          if [ -n "$kind" ]; then
+          if [ -n "$kind" ] && [ "$i" -gt 0 ]; then
+            # ASDLC-KH2Y: an App trusted with the go after the bridge's is
+            # trusted with a break-glass patch only, never with the GO of a
+            # candidate whose QA it would skip. Its release tag must be a tag
+            # object (a lightweight tag reads the commit's message) whose
+            # annotation carries `Release-Patch-From:`, as the patch writes it.
+            tag_type="$(git for-each-ref --format='%(objecttype)' "refs/tags/$RELEASE_TAG")"
+            patched=""
+            if [ "$tag_type" = "tag" ]; then
+              patched="$(git for-each-ref --format='%(contents)' "refs/tags/$RELEASE_TAG" |
+                sed -n 's/^Release-Patch-From:[[:space:]]*//p' | tail -n 1)"
+              patched="${patched%"${patched##*[![:space:]]}"}"
+            fi
+            if [ -z "$patched" ]; then
+              refuse "the release of $RELEASE_TAG was published by '$author', $who, but its tag carries no Release-Patch-From: annotation: such an App publishes a break-glass patch only, never another release. No GO."
+            fi
+            who="$who, for a patch of $patched"
+          elif [ -n "$kind" ]; then
             :
           elif [ -n "$author" ] && [ "$author_type" = "User" ]; then
             kind=human

@@ -99,7 +99,7 @@ It **stops before the tag**: it pushes nothing and creates no tag, and prints wh
 
 Any refusal stops before the release tag, and says what is already pushed and the commands that finish the go once the cause is fixed: nothing is ever half published. Set up once, so that no person is needed:
 - the identity that runs the patch (an agent's App, or the bridge's) is in the **bypass list** of every ruleset that covers the release branches and the release tags (Settings → Rules → Rulesets → Bypass list, "Always allow");
-- the publication accepts the release as a GO: published by the bridge's App, a human account, or an App the owner names after the bridge's in the publish caller's `go-publisher-login`, comma-separated (`<bridge app>,<break-glass app>`).
+- the publication accepts the release as a GO: published by the bridge's App, a human account, or an App the owner names after the bridge's in the publish caller's `go-publisher-login`, comma-separated (`<bridge app>,<break-glass app>`); such an App's release is a GO only when its tag annotation carries `Release-Patch-From:`, as the patch writes it, so it can ship a break-glass patch and never another release.
 
 Record the go on the fix's ticket.
 
