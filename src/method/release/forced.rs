@@ -10,9 +10,10 @@
 //! The request is a comment on the release item that opens with the
 //! marker `spl-asdlc:forced-go-request candidate=<tag>`. It counts only for
 //! the candidate it names, and only from a person (the tracker says its
-//! author is human) who is the release item's assignee or the configured
-//! owner; any other request is refused, once, with its reason on the
-//! release item.
+//! author is human) whom the configuration names: the configured owner or
+//! a configured release coordinator, never the release item's assignee as
+//! such, which anyone who writes to the tracker can set (ASDLC-24EF); any
+//! other request is refused, once, with its reason on the release item.
 
 use crate::method::texts;
 use crate::tracker::{Comment, User};
@@ -72,8 +73,8 @@ fn opens_a_request(body: &str) -> bool {
 }
 
 /// Every request comment of the release item judged against `candidate`,
-/// oldest first. `owners` are the people who may force the GO: the release
-/// item's assignee and the configured owner.
+/// oldest first. `owners` are the people who may force the GO: the
+/// configured owner and release coordinators (`tracker_verdict::signers`).
 pub fn requests(comments: &[Comment], candidate: &str, owners: &[User]) -> Vec<Request> {
     let marker = request_marker(candidate);
     comments

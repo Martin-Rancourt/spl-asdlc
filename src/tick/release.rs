@@ -4017,16 +4017,6 @@ pub fn decide(
     Some(decision)
 }
 
-/// The people who may force the GO on the release: the release item's
-/// assignee and the configured owner (ASDLC-BMWU).
-fn release_owners(t: &Tick, item: &Item) -> Vec<crate::tracker::User> {
-    let mut owners: Vec<crate::tracker::User> = item.assignee.clone().into_iter().collect();
-    if let Ok(owner) = t.tracker.user(&t.config.owner.tracker_user) {
-        owners.push(owner);
-    }
-    owners
-}
-
 /// The release item's requests for a forced GO, judged against the
 /// candidate; `None` when its comments cannot be read (said in `report`).
 fn forced_requests(
@@ -4039,7 +4029,11 @@ fn forced_requests(
         Ok(comments) => Some(forced::requests(
             &comments,
             &c.tag,
-            &release_owners(t, item),
+            // The people who may force the GO, read from the configuration
+            // and never from the release item's assignee, which anyone who
+            // writes to the tracker can set (ASDLC-24EF): the same signers
+            // as a verdict given in the tracker (ASDLC-SSWZ).
+            &crate::tick::tracker_verdict::signers(t),
         )),
         Err(e) => {
             t.unreadable(report, &item.key, format!("comments: {e}"));
