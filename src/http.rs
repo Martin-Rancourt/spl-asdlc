@@ -57,42 +57,6 @@ impl Default for UreqTransport {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{HttpRequest, Transport, UreqTransport};
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
-
-    #[test]
-    fn real_transport_returns_redirects_for_the_caller_to_validate() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0; 1024];
-            let _ = stream.read(&mut request).unwrap();
-            stream
-                .write_all(
-                    b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .unwrap();
-        });
-
-        let response = UreqTransport::default()
-            .send(HttpRequest {
-                method: "GET",
-                url: format!("http://{address}/redirect"),
-                headers: vec![],
-                body: None,
-            })
-            .unwrap();
-
-        assert_eq!(response.status, 302);
-        server.join().unwrap();
-    }
-}
-
 /// Bodies above this size are refused rather than read.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
 
@@ -302,5 +266,41 @@ impl Transport for ScriptedTransport {
                     .into_bytes(),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HttpRequest, Transport, UreqTransport};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn real_transport_returns_redirects_for_the_caller_to_validate() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        });
+
+        let response = UreqTransport::default()
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{address}/redirect"),
+                headers: vec![],
+                body: None,
+            })
+            .unwrap();
+
+        assert_eq!(response.status, 302);
+        server.join().unwrap();
     }
 }
