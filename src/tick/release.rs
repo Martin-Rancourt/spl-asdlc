@@ -663,6 +663,8 @@ fn step_round(
     without_angles: bool,
     round: Round,
 ) -> bool {
+    // The gate is green: the round opens, the release's note step with it.
+    let green = !matches!(round, Round::Wait);
     let mut steps = match round {
         Round::Wait => match t.tracker.release_steps(&item.key) {
             Ok(s) => s,
@@ -702,6 +704,14 @@ fn step_round(
             None => return false,
         },
     };
+    // The note is written once per release (ASDLC-MHAD), while the QA runs
+    // (ASDLC-8DRJ): its steps open with the angles' of a candidate whose
+    // gate is green, before the steps are read, so the GO is computed at
+    // the pass where the last of the verdict and the note comes in.
+    if green && !super::release_steps::open_note(t, log, report, shape, item, candidate, &mut steps)
+    {
+        note_step_failed(t, log, report, item, candidate);
+    }
     let read = super::release_steps::read(
         t,
         log,
@@ -744,14 +754,12 @@ fn step_round(
     ) else {
         return false;
     };
-    // The note is written once, for the candidate that passes (ASDLC-MHAD):
-    // its steps come only once every other GO condition holds. A forced GO
-    // skips the angles' and the verdict's steps, never the note.
+    // A forced GO skips the angles' and the verdict's steps, never the note:
+    // on a candidate whose gate is not green, its steps open with the GO.
     if decision.go
-        && (decision.forced
-            || super::release_steps::check_before_tag(candidate, offered, &read, verdict_asked)
-                .is_ok())
-        && !super::release_steps::open_note(t, log, report, item, candidate, &mut steps)
+        && decision.forced
+        && !green
+        && !super::release_steps::open_note(t, log, report, shape, item, candidate, &mut steps)
     {
         note_step_failed(t, log, report, item, candidate);
     }
@@ -862,9 +870,9 @@ fn first_pass_steps(
     Ok((read.states, false))
 }
 
-/// Says once on the release item that the candidate's release-note step could
-/// not be created, so the GO waiting for the note is never a silence
-/// (ASDLC-MHAD); the creation is retried at every pass.
+/// Says once on the release item that the release-note step could not be
+/// created for the candidate, so the GO waiting for the note is never a
+/// silence (ASDLC-MHAD); the creation is retried at every pass.
 fn note_step_failed(
     t: &Tick,
     log: &mut ActionLog,
@@ -879,7 +887,7 @@ fn note_step_failed(
             let body = for_tracker(
                 t,
                 &format!(
-                    "{marker}\n{} passed its QA, but the bridge could not create the step that writes its release note. The GO waits for that note; the bridge retries at every pass, and its log says why the creation failed.",
+                    "{marker}\nThe bridge could not create the step that writes the release note for {}. The GO waits for that note; the bridge retries at every pass, and its log says why the creation failed.",
                     candidate.tag
                 ),
             );
