@@ -537,6 +537,10 @@ pub struct WorkflowRun {
     pub head_sha: String,
     pub head_branch: String,
     pub event: String,
+    /// The run's name as GitHub shows it (`display_title`): the caller's
+    /// `run-name` when it sets one, else the workflow's name for a dispatch.
+    /// The only field of a run that can carry a dispatch's inputs.
+    pub display_title: String,
     pub status: String,
     /// `None` while the run has not concluded.
     pub conclusion: Option<String>,

@@ -19,6 +19,12 @@ name: release-publish
 # permissions of the job that calls it, and `verify` reads Actions runs.
 # Writes go through the App token, never GITHUB_TOKEN.
 
+# The run name carries the release tag: GitHub shows no dispatch input
+# through its API, and the bridge clears a publication alert on a dispatch
+# from the default branch only when the run name names that alert's tag
+# (another release's resume must not clear it).
+run-name: release-publish ${{ github.event.release.tag_name || inputs.release-tag }}
+
 on:
   release:
     types: [published]

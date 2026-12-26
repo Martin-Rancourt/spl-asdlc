@@ -890,6 +890,7 @@ fn a_publication_whose_build_failed_on_one_target_is_retracted_by_the_bridge() {
         head_sha: "c1".into(),
         head_branch: "v1.18.0".into(),
         event: "release".into(),
+        display_title: String::new(),
         status: "completed".into(),
         conclusion: Some("failure".into()),
         attempt: 3,

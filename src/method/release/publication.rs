@@ -198,6 +198,7 @@ mod tests {
             head_sha: "c1".into(),
             head_branch: "acme-v1.2.0".into(),
             event: "release".into(),
+            display_title: String::new(),
             status: status.into(),
             conclusion: conclusion.map(str::to_string),
             attempt: 1,
