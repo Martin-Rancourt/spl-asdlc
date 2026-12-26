@@ -277,7 +277,9 @@ fn the_agent_file_template_points_to_the_process_page_and_lets_it_win() {
     let setup = read("docs/setup/repository.md");
     assert!(setup.contains("**The process page**"), "repository.md");
     assert!(
-        setup.contains("raw.githubusercontent.com/<owner>/spl-asdlc/v1/docs/agents/process.md"),
+        setup.contains(
+            "raw.githubusercontent.com/<owner>/spl-asdlc/v<X.Y.Z>/docs/agents/process.md"
+        ),
         "repository.md gives the command"
     );
     assert!(setup.contains("templates/AGENTS.md"), "repository.md");

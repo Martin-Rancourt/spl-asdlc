@@ -46,7 +46,7 @@ jobs:
     if: github.event.pull_request.draft == false
     permissions:
       contents: read
-    uses: <owner>/spl-asdlc/.github/workflows/asdlc-pr-checks.yml@v1
+    uses: <owner>/spl-asdlc/.github/workflows/asdlc-pr-checks.yml@v<X.Y.Z>
     with:
       title: ${{ github.event.pull_request.title }}
       base-sha: ${{ github.event.pull_request.base.sha }}
@@ -86,7 +86,7 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - uses: <owner>/spl-asdlc/actions/required-check@v1
+      - uses: <owner>/spl-asdlc/actions/required-check@v<X.Y.Z>
         with:
           needs: ${{ toJSON(needs) }}
           may-skip: test

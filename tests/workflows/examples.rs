@@ -57,15 +57,15 @@ pub(crate) fn jobs(doc: &Yaml) -> Vec<(String, Yaml)> {
         .collect()
 }
 
-/// `<owner>/spl-asdlc/<path>@v1` -> `<path>`, refusing any other shape.
+/// `<owner>/spl-asdlc/<path>@v<X.Y.Z>` -> `<path>`, refusing any other shape.
 fn local(uses: &str, what: &str) -> String {
     let shape = Regex::new(
-        r"^<owner>/spl-asdlc/(\.github/workflows/asdlc-[a-z-]+\.yml|actions/[a-z-]+)@v1$",
+        r"^<owner>/spl-asdlc/(\.github/workflows/asdlc-[a-z-]+\.yml|actions/[a-z-]+)@v<X\.Y\.Z>$",
     )
     .unwrap();
     let caps = shape
         .captures(uses)
-        .unwrap_or_else(|| panic!("{what}: `{uses}` is not <owner>/spl-asdlc/<file>@v1"));
+        .unwrap_or_else(|| panic!("{what}: `{uses}` is not <owner>/spl-asdlc/<file>@v<X.Y.Z>"));
     caps[1].to_string()
 }
 
@@ -382,8 +382,8 @@ fn no_example_expands_an_expression_inside_a_script() {
 
 /// The callers of a project's setup PR (`spl_asdlc::setup::files`),
 /// written to a directory of their own: each passes the checks of an
-/// example, its method's repository and the embedded minor line in place
-/// of `<owner>/spl-asdlc` and `@v1`.
+/// example, its method's repository and the embedded release in place
+/// of `<owner>/spl-asdlc` and `@v<X.Y.Z>`.
 fn generated() -> Vec<PathBuf> {
     use spl_asdlc::config::TrackerKind;
     use spl_asdlc::setup::{Answers, ReviewAngle, files};
@@ -414,7 +414,7 @@ fn generated() -> Vec<PathBuf> {
         for l in f.content.lines() {
             let l = if l.contains("example-org/spl-asdlc/") {
                 assert!(l.ends_with(&line), "{}: {l}", f.path);
-                format!("{}@v1", &l[..l.len() - line.len()])
+                format!("{}@v<X.Y.Z>", &l[..l.len() - line.len()])
             } else {
                 l.to_string()
             };
@@ -573,13 +573,13 @@ fn one_job_runs_the_method_checks_and_an_edit_runs_the_edit_workflow() {
     let pr = example("pr.yml");
     check_the_method_checks(
         &pr,
-        "<owner>/spl-asdlc/.github/workflows/asdlc-pr-checks.yml@v1",
+        "<owner>/spl-asdlc/.github/workflows/asdlc-pr-checks.yml@v<X.Y.Z>",
         "the example pr.yml",
     );
     check_the_edit_workflow(
         &example("pr-edit.yml"),
         &pr,
-        "<owner>/spl-asdlc/.github/workflows/asdlc-pr-edit.yml@v1",
+        "<owner>/spl-asdlc/.github/workflows/asdlc-pr-edit.yml@v<X.Y.Z>",
         "the example pr-edit.yml",
     );
     // No example calls the two workflows it replaced, nor has a title
