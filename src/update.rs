@@ -11,10 +11,16 @@
 //! own token included, gets an attestation of `binaries.yml` at that tag for
 //! whatever the tag points to. So the commit the attestation names as its
 //! source must also be on the default branch or on a release branch
-//! (`release/…`), the branches the review and the release cycle guard
-//! (ASDLC-J8BB). That holds against a token the branch rulesets stop; a
-//! token on a ruleset's bypass list can still push to those branches, which
-//! only the repository's rulesets close.
+//! (`release/<YYYY-MM-DD-HH-MM>-utc`, the name the cut gives), the branches
+//! the review and the release cycle guard (ASDLC-J8BB). That holds against a
+//! token the branch rulesets stop; a token on a ruleset's bypass list can
+//! still push to those branches, which only the repository's rulesets close.
+//!
+//! What that check does not stop (ASDLC-N8W3, a risk the owner accepted):
+//! whoever holds the App's own token can create a branch of that name at a
+//! commit of their own. The App creates the release branches in the cut, so
+//! no rule can refuse it the creation, and every record of a cut is one the
+//! App writes. Closing it takes a second identity for the cut.
 //!
 //! What stays unverified: the updater reads the attestation from GitHub's
 //! store for this repository and checks its statement, not its Sigstore
@@ -52,6 +58,20 @@ const BUILD_WORKFLOW: &str = ".github/workflows/binaries.yml";
 /// The prefix of this repository's release branches: a release's source
 /// commit is on one of them, or on the default branch (ASDLC-J8BB).
 const RELEASE_BRANCHES: &str = "release/";
+
+/// Whether `branch` has the name the cut gives a release branch,
+/// `release/<YYYY-MM-DD-HH-MM>-utc`: no other branch under `release/` counts
+/// as one (ASDLC-N8W3).
+fn is_release_branch(branch: &str) -> bool {
+    let shape = "dddd-dd-dd-dd-dd-utc";
+    branch.strip_prefix(RELEASE_BRANCHES).is_some_and(|stamp| {
+        stamp.len() == shape.len()
+            && stamp.bytes().zip(shape.bytes()).all(|(b, s)| match s {
+                b'd' => b.is_ascii_digit(),
+                _ => b == s,
+            })
+    })
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -323,7 +343,7 @@ fn on_a_guarded_branch(fetch: Fetch, slug: &str, commit: &str) -> Result<(), Str
             .ok_or("the release branches are unreadable")?
             .iter()
             .filter_map(|r| r["ref"].as_str()?.strip_prefix("refs/heads/"))
-            .filter(|b| b.starts_with(RELEASE_BRANCHES))
+            .filter(|b| is_release_branch(b))
             .map(str::to_string),
     );
     for branch in &branches {
@@ -335,7 +355,7 @@ fn on_a_guarded_branch(fetch: Fetch, slug: &str, commit: &str) -> Result<(), Str
         }
     }
     Err(format!(
-        "its source commit {commit} is on neither {default} nor a {RELEASE_BRANCHES}… branch"
+        "its source commit {commit} is on neither {default} nor a {RELEASE_BRANCHES}<YYYY-MM-DD-HH-MM>-utc branch"
     ))
 }
 
@@ -1842,6 +1862,23 @@ mod tests {
         }
     }
 
+    /// ASDLC-N8W3: only the name the cut gives is a release branch.
+    #[test]
+    fn a_release_branch_is_one_the_cut_names() {
+        assert!(is_release_branch("release/2026-01-01-00-00-utc"));
+        for other in [
+            "release/1.1",
+            "release/crafted",
+            "release/2026-01-01-00-00",
+            "release/2026-01-01-00-00-utc-x",
+            "release/x/2026-01-01-00-00-utc",
+            "release/2026-0a-01-00-00-utc",
+            "2026-01-01-00-00-utc",
+        ] {
+            assert!(!is_release_branch(other), "{other}");
+        }
+    }
+
     /// ASDLC-J8BB. update: an archive whose attestation names binaries.yml at
     /// the release tag but a source commit outside the default and release
     /// branches is not installed.
@@ -1863,11 +1900,13 @@ mod tests {
         };
         let heads: &[(&str, &[&str])] = &[
             ("main", &[ON_MAIN]),
-            ("release/1.1", &[on_release]),
+            ("release/2026-01-01-00-00-utc", &[on_release]),
+            ("release/crafted", &[pushed]),
             ("feature/x", &[pushed]),
         ];
         // A tag on a commit no guarded branch holds, an unprotected
-        // branch's included: the attestation is genuine, the release refused.
+        // branch's and one under release/ the cut did not name included
+        // (ASDLC-N8W3): the attestation is genuine, the release refused.
         let (result, replaced) = try_update(&fx, &publisher(), of(pushed), heads);
         let e = result.unwrap_err();
         assert!(

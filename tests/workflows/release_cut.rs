@@ -425,7 +425,11 @@ pub(crate) fn gh_releases(stubs: &Path, serve: &Path, latest: &str) {
     if [ -f "{serve}/$tag/source" ]; then source="$(cat "{serve}/$tag/source")"; fi
     printf '[{{"verificationResult":{{"statement":{{"predicate":{{"buildDefinition":{{"resolvedDependencies":[{{"uri":"git+https://github.com/%s@%s","digest":{{"gitCommit":"%s"}}}}]}}}}}}}}}}]\n' "$repo" "$source" "$commit"
     ;;
-  "api repos/"*"/git/matching-refs/heads/release/") echo "{RELEASE_BRANCH}" ;;
+  "api repos/"*"/git/matching-refs/heads/release/")
+    # The cut's branch, and any other `{serve}/release-branches` lists.
+    echo "{RELEASE_BRANCH}"
+    if [ -f "{serve}/release-branches" ]; then cat "{serve}/release-branches"; fi
+    ;;
   "api repos/"*"/compare/"*)
     # A commit is on main, or on the one branch `{serve}/on-<commit>` names.
     range="${{2##*/compare/}}"; commit="${{range%%...*}}"; branch="${{range#*...}}"
@@ -458,7 +462,7 @@ esac"#,
 /// another branch (ASDLC-GDGT).
 pub(crate) const ON_MAIN: &str = "1111111111111111111111111111111111111111";
 
-/// The one release branch the fake `gh` lists.
+/// The release branch the fake `gh` always lists.
 pub(crate) const RELEASE_BRANCH: &str = "release/2026-01-01-00-00-utc";
 
 /// The login of the App that publishes the method's releases: the
@@ -959,7 +963,7 @@ pub(crate) fn an_archive_built_from_a_commit_no_guarded_branch_holds_never_runs(
     refused(
         &r,
         &format!(
-            "spl-asdlc-v1.20.3-{t}.tar.gz of v1.20.3 was built from {STRAY} which is on neither the default branch of example-org/spl-asdlc nor a release/ branch"
+            "spl-asdlc-v1.20.3-{t}.tar.gz of v1.20.3 was built from {STRAY} which is on neither the default branch of example-org/spl-asdlc nor a release/<YYYY-MM-DD-HH-MM>-utc branch"
         ),
     );
     assert!(r.output("bin").is_none());
@@ -982,6 +986,29 @@ pub(crate) fn an_archive_built_from_a_commit_no_guarded_branch_holds_never_runs(
         "{:?}",
         calls(&stubs.0, "gh")
     );
+    // ASDLC-N8W3. The same commit on branches under release/ that the cut
+    // did not name: refused, and none of them is even compared.
+    std::fs::remove_file(serve.0.join("v1.20.3/source")).unwrap();
+    let others = [
+        "release/crafted",
+        "release/2026-01-01-00-00-utc-x",
+        "release/x/2026-01-01-00-00-utc",
+    ];
+    std::fs::write(serve.0.join("release-branches"), others.join("\n")).unwrap();
+    for other in others {
+        std::fs::write(serve.0.join(format!("on-{STRAY}")), other).unwrap();
+        let stubs = Scratch::new("stubs");
+        gh_releases(&stubs.0, &serve.0, "v1.20.3");
+        let r = binary(&stubs.0, "v1.20.3");
+        refused(&r, "nor a release/<YYYY-MM-DD-HH-MM>-utc branch");
+        assert!(r.output("bin").is_none(), "{other}");
+        assert!(
+            !calls(&stubs.0, "gh")
+                .iter()
+                .any(|c| c.contains(&format!("...{other}"))),
+            "{other}"
+        );
+    }
 }
 
 #[test]
