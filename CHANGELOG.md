@@ -1,5 +1,54 @@
 # Changelog
 
+## [2.7.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.6.0...v2.7.0) (2026-12-26)
+
+
+### Features
+
+* **release:** open the release-note step with the angles (ASDLC-8DRJ) ([#408](https://github.com/Martin-Rancourt/spl-asdlc/issues/408)) ([3dc5c40](https://github.com/Martin-Rancourt/spl-asdlc/commit/3dc5c40beac5ca6621e57e8842c5b767b44d8edf))
+* **release:** the candidate marker carries the candidate's facts (ASDLC-NPED) ([#413](https://github.com/Martin-Rancourt/spl-asdlc/issues/413)) ([fbbd390](https://github.com/Martin-Rancourt/spl-asdlc/commit/fbbd39018165ff11189f6b237fcce5e882ac1f78))
+* **update:** verify the Sigstore signature of the archive's provenance attestation (ASDLC-BAJR) ([#424](https://github.com/Martin-Rancourt/spl-asdlc/issues/424)) ([082f267](https://github.com/Martin-Rancourt/spl-asdlc/commit/082f267fa62a830a9632b42f6d26eaadd475406f))
+
+
+### Bug Fixes
+
+* **auto-candidate:** a gate-fix marker needs the bridge's own identity comment (ASDLC-JSPA) ([#416](https://github.com/Martin-Rancourt/spl-asdlc/issues/416)) ([e30116b](https://github.com/Martin-Rancourt/spl-asdlc/commit/e30116b61ae7cd6e4a3cddbdb9620621316c56e3))
+* **config:** name the binaries workflow and the build jobs of this repository (ASDLC-U4BT) ([#420](https://github.com/Martin-Rancourt/spl-asdlc/issues/420)) ([d545733](https://github.com/Martin-Rancourt/spl-asdlc/commit/d5457330e28010cc2debb0a50d09e1e75218dbdf))
+* **escalation:** make the PR's wait reason inert in the escalation comment (ASDLC-ATGM) ([#404](https://github.com/Martin-Rancourt/spl-asdlc/issues/404)) ([7ebd29b](https://github.com/Martin-Rancourt/spl-asdlc/commit/7ebd29b8a06abf3a06c0f51970114c97cdc426ba))
+* **http:** move the test module last so clippy 1.101 passes (ASDLC-Y4JA) ([#403](https://github.com/Martin-Rancourt/spl-asdlc/issues/403)) ([c0cf726](https://github.com/Martin-Rancourt/spl-asdlc/commit/c0cf726aff3b4eed730e03bb1f1e7cafd8c19992))
+* **provenance:** only a release branch the cut names vouches for a release's commit (ASDLC-N8W3) ([#421](https://github.com/Martin-Rancourt/spl-asdlc/issues/421)) ([90985c8](https://github.com/Martin-Rancourt/spl-asdlc/commit/90985c843936fc6c27ad24c752eb601dea7c0803))
+* **publication-alert:** a dispatch clears an alert only when its run name names the tag (ASDLC-NXXK) ([#417](https://github.com/Martin-Rancourt/spl-asdlc/issues/417)) ([3245801](https://github.com/Martin-Rancourt/spl-asdlc/commit/32458010f24a48cf63de21ea54837f5d1232978d))
+* **release:** a forced GO is the configured signers', never the release item's assignee (ASDLC-24EF) ([#414](https://github.com/Martin-Rancourt/spl-asdlc/issues/414)) ([6ad9262](https://github.com/Martin-Rancourt/spl-asdlc/commit/6ad92629ad8aaf15e462732567bb6671dd088648))
+* **release:** a release in trouble goes to its coordinator, never to a decision request (ASDLC-YHCF) ([#411](https://github.com/Martin-Rancourt/spl-asdlc/issues/411)) ([c9fd06b](https://github.com/Martin-Rancourt/spl-asdlc/commit/c9fd06b19b98590b506a4b6748e4f2d9131cef6a))
+* **release:** an unresolvable coordinator never silences the escalation (ASDLC-PAGM) ([#415](https://github.com/Martin-Rancourt/spl-asdlc/issues/415)) ([0ae9607](https://github.com/Martin-Rancourt/spl-asdlc/commit/0ae9607de45051e817c20289bebca7d9a631de31))
+* **release:** let the consolidation set a finding's irreversible_risk, and grade a data exposure (ASDLC-DU3C) ([#412](https://github.com/Martin-Rancourt/spl-asdlc/issues/412)) ([0dad0d9](https://github.com/Martin-Rancourt/spl-asdlc/commit/0dad0d93d30ee1f0fe8cb8c9dc7648dbf1e43e63))
+* **release-note:** read forbidden words with grep -w boundaries (ASDLC-6EWP) ([#410](https://github.com/Martin-Rancourt/spl-asdlc/issues/410)) ([5194348](https://github.com/Martin-Rancourt/spl-asdlc/commit/5194348e2d8a2a1f810a46c06714c5d173ce3d37))
+* **release-note:** say when SPL_ASDLC_FORBIDDEN_WORDS is unset (ASDLC-PRNF) ([#418](https://github.com/Martin-Rancourt/spl-asdlc/issues/418)) ([6e1c374](https://github.com/Martin-Rancourt/spl-asdlc/commit/6e1c3748a3072b441e6d52f1cebe8010f759117e))
+* **release-publish:** an App trusted with the go publishes only a patch (ASDLC-KH2Y) ([#407](https://github.com/Martin-Rancourt/spl-asdlc/issues/407)) ([9736a9b](https://github.com/Martin-Rancourt/spl-asdlc/commit/9736a9bfd48c992f6534c670572d893e9da22783))
+
+
+### Documentation
+
+* **rules:** the workflow assignee receives the ticket, it holds no merge (ASDLC-ZKBG) ([#422](https://github.com/Martin-Rancourt/spl-asdlc/issues/422)) ([b9277be](https://github.com/Martin-Rancourt/spl-asdlc/commit/b9277be92e3c56a639f61957b73b88a2ed8a3963))
+* **setup:** name wake/'s expected owner, group and mode for a cross-account writer (ASDLC-7D4D) ([#409](https://github.com/Martin-Rancourt/spl-asdlc/issues/409)) ([5bfc806](https://github.com/Martin-Rancourt/spl-asdlc/commit/5bfc8064392159a54cd8cb97e724dc94d48e64a6))
+
+
+### Chores
+
+* **deps:** bump taiki-e/install-action from 2.91.4 to 2.91.5 ([#401](https://github.com/Martin-Rancourt/spl-asdlc/issues/401)) ([38f54f3](https://github.com/Martin-Rancourt/spl-asdlc/commit/38f54f3bf00900287641f06a27bee2e33a4d9009))
+* **deps:** bump taiki-e/install-action from 2.91.5 to 2.91.6 ([#402](https://github.com/Martin-Rancourt/spl-asdlc/issues/402)) ([195eed9](https://github.com/Martin-Rancourt/spl-asdlc/commit/195eed99352d49ac45af7ebfff290c97d14bb7ed))
+* **pin:** run the method at v2.6.0, attested from its tag (ASDLC-F6B7) ([#419](https://github.com/Martin-Rancourt/spl-asdlc/issues/419)) ([f7cb726](https://github.com/Martin-Rancourt/spl-asdlc/commit/f7cb7265df3fc6415adf6531e0f505a4c856df39))
+
+
+### Tests
+
+* **update:** stage the supervisor runner in the build directory, not the shared temp dir (ASDLC-RT6Q) ([#406](https://github.com/Martin-Rancourt/spl-asdlc/issues/406)) ([93f364b](https://github.com/Martin-Rancourt/spl-asdlc/commit/93f364ba8653fe6e32ba861436d806871e1d8024))
+
+
+### Continuous Integration
+
+* **deps:** delay third-party GitHub Actions bumps by a 7-day Dependabot cooldown (ASDLC-952U) ([#405](https://github.com/Martin-Rancourt/spl-asdlc/issues/405)) ([162ab0d](https://github.com/Martin-Rancourt/spl-asdlc/commit/162ab0d3d3d7e04cd293cc11dce7d21428325991))
+
 ## [2.6.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.5.0...v2.6.0) (2026-12-22)
 
 ## v2.6.0
