@@ -1257,6 +1257,7 @@ dependencies = [
  "libc",
  "rand 0.10.5",
  "regex",
+ "ring",
  "rsa",
  "semver",
  "serde",

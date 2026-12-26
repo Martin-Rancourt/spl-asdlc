@@ -20,6 +20,7 @@ pub mod prepare;
 pub mod quota;
 pub mod rules_check;
 pub mod setup;
+pub mod sigstore;
 pub mod sync;
 pub mod tick;
 pub mod tracker;
