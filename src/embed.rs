@@ -245,15 +245,23 @@ impl<'a> Project<'a> {
     /// `doctor` for a host that embeds this crate: every check of the
     /// procedure, and whether the workflow callers name the minor line of
     /// the embedded version. `host` names the host in the report.
+    /// The host's `SPL_ASDLC_FORBIDDEN_WORDS` is checked last, read
+    /// through the project's environment (ASDLC-PRNF).
     pub fn doctor(&self, instance: Option<&Source>, host: &str) -> Vec<Check> {
-        crate::doctor::run_embedded(
+        let mut out = crate::doctor::run_embedded(
             self.config,
             instance,
             self.github,
             self.tracker,
             host,
             Some(VERSION),
-        )
+        );
+        out.push(crate::doctor::forbidden_words(
+            self.config,
+            self.tracker,
+            (self.env)(crate::tick::release_note::FORBIDDEN_WORDS_ENV).as_deref(),
+        ));
+        out
     }
 
     /// `release status`: the cycle in flight and its GO, read-only.

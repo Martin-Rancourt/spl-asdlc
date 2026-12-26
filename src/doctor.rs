@@ -185,6 +185,48 @@ fn checks(
     out
 }
 
+/// The doctor check of the host's `SPL_ASDLC_FORBIDDEN_WORDS`
+/// (ASDLC-PRNF), read from `raw`: on a tracker that holds release steps
+/// with `release.note_writer` set, the bridge commits the note through no
+/// PR, so this list is the only check of the installation's own words in
+/// it; unset there, the check is `missing` and says that only identifier
+/// forms are checked, as `scripts/check-no-instance-names.sh` says in the
+/// same case. Elsewhere no note goes through the bridge's check, and the
+/// list is optional.
+pub fn forbidden_words(config: &Config, tracker: &dyn Tracker, raw: Option<&str>) -> Check {
+    use crate::tick::release_note::{FORBIDDEN_WORDS_ENV, parse_forbidden_words};
+    let words = parse_forbidden_words(raw).len();
+    let reads = tracker.holds_release_steps() && config.release.note_writer.is_some();
+    let mut out = if words > 0 {
+        check(
+            FORBIDDEN_WORDS,
+            Verdict::Ok,
+            format!("{FORBIDDEN_WORDS_ENV} lists {words} word(s)"),
+        )
+    } else if reads {
+        check(
+            FORBIDDEN_WORDS,
+            Verdict::Missing,
+            format!(
+                "{FORBIDDEN_WORDS_ENV} is not set on this host: the release note step is committed through no PR, and only identifier forms are checked in it, no forbidden word (BR-ASDLC-001)"
+            ),
+        )
+    } else {
+        check(
+            FORBIDDEN_WORDS,
+            Verdict::Ok,
+            format!("{FORBIDDEN_WORDS_ENV} not set; no release note step is checked by the bridge"),
+        )
+    };
+    if out.verdict != Verdict::Ok {
+        out.fix = Some(fix_of(&out.name, config));
+    }
+    out
+}
+
+/// The name of the [`forbidden_words`] check.
+pub const FORBIDDEN_WORDS: &str = "forbidden words";
+
 /// The pause switch (`crate::tick::pause`): a paused project is reported,
 /// as is a switch the App cannot read, which pauses nothing.
 fn pause_check(github: &dyn GitHub, repo: &RepoSlug) -> Check {
@@ -1657,6 +1699,10 @@ fn fix_of(name: &str, config: &Config) -> Fix {
             "Check queue_url, the queue_token environment variable, the repository allowlist and the deployed relay.",
             "docs/setup/webhook-relay.md",
         ),
+        FORBIDDEN_WORDS => (
+            "Set SPL_ASDLC_FORBIDDEN_WORDS on the bridge's host, comma separated, the same list as the CI secret or variable of that name.",
+            "docs/setup/bridge.md",
+        ),
         "pause" => (
             "Set the repository variable SPL_ASDLC_PAUSED to `true` or unset it, and give the App Variables: read.",
             "docs/setup/manual-gestures.md",
@@ -1822,6 +1868,51 @@ mod tests {
 
     fn config() -> Config {
         crate::config::spec_example::config()
+    }
+
+    /// ASDLC-PRNF (release_note / doctor): with SPL_ASDLC_FORBIDDEN_WORDS
+    /// unset, the bridge reports that only identifier forms were checked,
+    /// as `missing` where the bridge checks the release note step (a
+    /// tracker that holds release steps, `release.note_writer` set); `ok`
+    /// once the host lists words, and `ok` where no note goes through the
+    /// bridge's check.
+    #[test]
+    fn with_spl_asdlc_forbidden_words_unset_doctor_reports_that_only_identifier_forms_are_checked()
+    {
+        let mut c = config();
+        c.release.note_writer = Some("writer-handle".into());
+        let steps = FakeTracker {
+            release_steps: true,
+            ..FakeTracker::default()
+        };
+        for raw in [None, Some(""), Some(" , ")] {
+            let line = forbidden_words(&c, &steps, raw);
+            assert_eq!(line.name, FORBIDDEN_WORDS);
+            assert_eq!(line.verdict, Verdict::Missing, "{raw:?}");
+            assert!(
+                line.detail.contains("SPL_ASDLC_FORBIDDEN_WORDS is not set")
+                    && line.detail.contains("only identifier forms are checked"),
+                "{}",
+                line.detail
+            );
+            let fix = line.fix.expect("a fix");
+            assert_eq!(fix.page, "docs/setup/bridge.md");
+        }
+        let set = forbidden_words(&c, &steps, Some("Acme, Someone"));
+        assert_eq!(set.verdict, Verdict::Ok);
+        assert!(set.detail.contains("2 word"), "{}", set.detail);
+        assert!(set.fix.is_none());
+        assert_eq!(
+            forbidden_words(&c, &FakeTracker::default(), None).verdict,
+            Verdict::Ok,
+            "no release steps: the note goes through a PR and its guards"
+        );
+        c.release.note_writer = None;
+        assert_eq!(
+            forbidden_words(&c, &steps, None).verdict,
+            Verdict::Ok,
+            "no note writer: no note step"
+        );
     }
 
     /// A repository on an older major, or holding a step PR of the previous
