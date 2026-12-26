@@ -844,20 +844,11 @@ fn this_repository_names_its_binaries_workflow() {
     );
 }
 
-/// The `build_jobs` this repository's configuration names, from its line
-/// (a comment until the bridge that serves it knows the key).
+/// The `build_jobs` this repository's configuration names.
 fn configured_build_jobs() -> Vec<String> {
     let text = std::fs::read_to_string(root().join(".spl-asdlc/config.toml")).unwrap();
-    let line = text
-        .lines()
-        .find_map(|l| {
-            l.trim_start_matches('#')
-                .trim()
-                .strip_prefix("build_jobs = ")
-        })
-        .expect("a build_jobs line in .spl-asdlc/config.toml");
-    let value: toml::Value = toml::from_str(&format!("v = {line}")).unwrap();
-    value["v"]
+    let config: toml::Value = toml::from_str(&text).unwrap();
+    config["release"]["build_jobs"]
         .as_array()
         .unwrap()
         .iter()
