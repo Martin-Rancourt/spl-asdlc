@@ -42,7 +42,7 @@ jobs:
     permissions:
       actions: read
       pull-requests: read
-    uses: <owner>/spl-asdlc/.github/workflows/asdlc-pr-edit.yml@v1
+    uses: <owner>/spl-asdlc/.github/workflows/asdlc-pr-edit.yml@v<X.Y.Z>
     with:
       title: ${{ github.event.pull_request.title }}
       head-ref: ${{ github.event.pull_request.head.ref }}

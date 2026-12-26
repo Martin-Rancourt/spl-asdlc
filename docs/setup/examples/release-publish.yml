@@ -56,7 +56,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: <owner>/spl-asdlc/.github/workflows/asdlc-release-publish.yml@v1
+    uses: <owner>/spl-asdlc/.github/workflows/asdlc-release-publish.yml@v<X.Y.Z>
     with:
       stage: verify
       release-tag: ${{ github.event.release.tag_name || inputs.release-tag }}
@@ -103,7 +103,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: <owner>/spl-asdlc/.github/workflows/asdlc-release-publish.yml@v1
+    uses: <owner>/spl-asdlc/.github/workflows/asdlc-release-publish.yml@v<X.Y.Z>
     with:
       stage: close
       release-tag: ${{ github.event.release.tag_name || inputs.release-tag }}

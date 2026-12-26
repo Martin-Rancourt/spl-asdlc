@@ -81,7 +81,7 @@ jobs:
   release:
     permissions:
       contents: read
-    uses: <owner>/spl-asdlc/.github/workflows/asdlc-release-cut.yml@v1
+    uses: <owner>/spl-asdlc/.github/workflows/asdlc-release-cut.yml@v<X.Y.Z>
     with:
       action: ${{ inputs.action }}
       class: ${{ inputs.class }}
