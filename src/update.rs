@@ -16,19 +16,32 @@
 //! token on a ruleset's bypass list can still push to those branches, which
 //! only the repository's rulesets close.
 //!
-//! What stays unverified: the updater reads the attestation from GitHub's
-//! store for this repository and checks its statement, not its Sigstore
-//! signature, certificate chain or transparency-log entry, which would need
-//! a Sigstore client. `gh attestation verify <archive> --repo <owner>/<repo>`
-//! checks those by hand (`docs/setup/bridge.md`, "The binary").
+//! The attestation is read from GitHub's store for this repository, but is
+//! trusted only once its Sigstore bundle verifies against the pinned
+//! public-good trust root (`crate::sigstore`, ASDLC-BAJR): the DSSE
+//! signature by the signing certificate's key, the certificate chained to
+//! Sigstore's Fulcio, valid when Rekor integrated the entry, and Rekor's
+//! signed inclusion promise for this very envelope. The certificate's
+//! identity must be [`BUILD_WORKFLOW`] at the release's tag in this
+//! repository, issued by GitHub Actions' OIDC, on a GitHub-hosted runner,
+//! for the same source commit as the statement. Storing an attestation in
+//! GitHub's API is no longer enough: it must be signed by a certificate
+//! Fulcio issued to that workflow run.
+//!
+//! What stays trusted: Sigstore's public-good Fulcio and Rekor (the pinned
+//! keys), GitHub Actions' OIDC issuer, and GitHub's answers about the
+//! repository's branches. The Rekor entry's Merkle inclusion proof is not
+//! checked (its signed inclusion promise is), and a bundle that carries no
+//! inclusion promise, such as one from Rekor v2, is refused.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use base64::Engine;
 use semver::Version;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+use crate::sigstore::{self, Trust};
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -227,25 +240,24 @@ const GITHUB_WORKFLOW_BUILD: &str = "https://actions.github.io/buildtypes/workfl
 /// `digest`, built on a GitHub-hosted runner by `builder`
 /// (`https://github.com/<owner>/<repo>/<workflow>@<ref>`) in `repository`
 /// (`https://github.com/<owner>/<repo>`) from its `source` ref
-/// (`refs/tags/<tag>`). Its statement is read, not its signature (module
+/// (`refs/tags/<tag>`). The bundle must verify against `trust`, signed by
+/// a certificate Fulcio issued to `builder` for that same run (module
 /// documentation). Returns the source commit the statement names.
 fn attests(
     bundle: &Value,
+    trust: &Trust,
     repository: &str,
     builder: &str,
     source: &str,
     name: &str,
     digest: &str,
 ) -> Result<String, String> {
-    let envelope = &bundle["dsseEnvelope"];
-    if envelope["payloadType"].as_str() != Some("application/vnd.in-toto+json") {
+    let verified = sigstore::verify(bundle, trust)?;
+    if verified.payload_type != "application/vnd.in-toto+json" {
         return Err("not an in-toto statement".into());
     }
-    let payload = base64::engine::general_purpose::STANDARD
-        .decode(envelope["payload"].as_str().unwrap_or_default())
-        .map_err(|e| format!("statement: {e}"))?;
     let statement: Value =
-        serde_json::from_slice(&payload).map_err(|e| format!("statement: {e}"))?;
+        serde_json::from_slice(&verified.payload).map_err(|e| format!("statement: {e}"))?;
     if statement["_type"].as_str() != Some("https://in-toto.io/Statement/v1")
         || statement["predicateType"].as_str() != Some(PROVENANCE)
     {
@@ -292,12 +304,49 @@ fn attests(
         .filter(|d| same(&d["uri"], &uri))
         .filter_map(|d| d["digest"]["gitCommit"].as_str())
         .collect();
-    match commits[..] {
+    let commit = match commits[..] {
         [commit] if commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()) => {
-            Ok(commit.to_ascii_lowercase())
+            commit.to_ascii_lowercase()
         }
-        _ => Err(format!("it names no single source commit of {uri}")),
+        _ => return Err(format!("it names no single source commit of {uri}")),
+    };
+    signed_by(&verified.identity, repository, builder, source, &commit)?;
+    Ok(commit)
+}
+
+/// The OIDC issuer of GitHub Actions' workflow tokens.
+const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent.com";
+
+/// Whether the signing certificate's `identity` is the run the statement
+/// describes: `builder` in `repository`, issued by GitHub Actions, on a
+/// GitHub-hosted runner, building `source` at `commit`.
+fn signed_by(
+    identity: &sigstore::Identity,
+    repository: &str,
+    builder: &str,
+    source: &str,
+    commit: &str,
+) -> Result<(), String> {
+    let is =
+        |v: &Option<String>, want: &str| v.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(want));
+    if !is(&identity.issuer, GITHUB_ACTIONS_ISSUER) {
+        return Err("its signing certificate was not issued to a GitHub Actions run".into());
     }
+    if !identity.san.eq_ignore_ascii_case(builder) {
+        return Err(format!("signed by {}, not {builder}", identity.san));
+    }
+    if !is(&identity.source_repository, repository)
+        || !is(&identity.source_ref, source)
+        || !is(&identity.source_digest, commit)
+    {
+        return Err(format!(
+            "its signing certificate is not for {source} at {commit} of {repository}"
+        ));
+    }
+    if !is(&identity.runner_environment, "github-hosted") {
+        return Err("its signing certificate is not of a GitHub-hosted runner".into());
+    }
+    Ok(())
 }
 
 /// Whether `commit` is on the default branch or on a release branch of this
@@ -342,9 +391,16 @@ fn on_a_guarded_branch(fetch: Fetch, slug: &str, commit: &str) -> Result<(), Str
 /// Check that the archive `name` of the release `tag` has a build provenance
 /// attestation of [`BUILD_WORKFLOW`] run at `tag` in this repository, whose
 /// source commit is on the default branch or a release branch
-/// ([`on_a_guarded_branch`]). A release published before its workflow
-/// attested its archives has none, and is not installed.
-fn attested(fetch: Fetch, tag: &str, name: &str, archive: &[u8]) -> Result<(), String> {
+/// ([`on_a_guarded_branch`]), and whose bundle verifies against `trust`. A
+/// release published before its workflow attested its archives has none,
+/// and is not installed.
+fn attested(
+    fetch: Fetch,
+    trust: &Trust,
+    tag: &str,
+    name: &str,
+    archive: &[u8],
+) -> Result<(), String> {
     let slug = slug()?;
     let digest = format!("{:x}", Sha256::digest(archive));
     let repository = format!("https://github.com/{slug}");
@@ -368,7 +424,7 @@ fn attested(fetch: Fetch, tag: &str, name: &str, archive: &[u8]) -> Result<(), S
             _ => Err("an attestation with no bundle".to_string()),
         };
         match bundle
-            .and_then(|b| attests(&b, &repository, &builder, &source, name, &digest))
+            .and_then(|b| attests(&b, trust, &repository, &builder, &source, name, &digest))
             .and_then(|commit| on_a_guarded_branch(fetch, slug, &commit))
         {
             Ok(()) => return Ok(()),
@@ -472,14 +528,20 @@ impl Drop for Stage {
 /// the caller explicitly selected it; even then an older version is refused.
 /// The caller must run the returned executable on its next pass.
 pub fn update(path: &Path, major: u64) -> Result<Option<Version>, String> {
-    update_from(&download, path, major)
+    update_from(&download, &Trust::public_good(), path, major)
 }
 
 /// [`update`], reading through `fetch`. Only a release the App published,
 /// whose archive matches its `SHA256SUMS` and has a build provenance
 /// attestation of [`BUILD_WORKFLOW`] at the release's tag, from a commit on
-/// the default branch or a release branch, is installed.
-fn update_from(fetch: Fetch, path: &Path, major: u64) -> Result<Option<Version>, String> {
+/// the default branch or a release branch, signed as `trust` verifies, is
+/// installed.
+fn update_from(
+    fetch: Fetch,
+    trust: &Trust,
+    path: &Path,
+    major: u64,
+) -> Result<Option<Version>, String> {
     let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
     let lock_path = crate::lock::TickLock::beside(&path);
     let _lock = crate::lock::TickLock::try_acquire(&lock_path)
@@ -496,7 +558,7 @@ fn update_from(fetch: Fetch, path: &Path, major: u64) -> Result<Option<Version>,
     let archive = fetch(&format!("{url}/{name}"))?;
     let sums = fetch(&format!("{url}/SHA256SUMS"))?;
     verify(&archive, &sums, &name)?;
-    attested(fetch, &format!("v{next}"), &name, &archive)?;
+    attested(fetch, trust, &format!("v{next}"), &name, &archive)?;
     install(&path, &current, &next, &base, &name, &archive, &sums)?;
     Ok(Some(next))
 }
@@ -986,6 +1048,8 @@ pub fn runner(file: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sigstore::testing::{Forgery, TestSigstore};
+    use base64::Engine;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -1558,8 +1622,39 @@ mod tests {
         bundle_of(subject, builder, runner, ON_MAIN)
     }
     fn bundle_of(subject: (&str, &str), builder: &str, runner: &str, commit: &str) -> Value {
+        signed(
+            &statement(subject, builder, runner, commit),
+            &identity(builder, runner, commit),
+            &Forgery::default(),
+        )
+    }
+    /// The test Sigstore every update test signs with, and the trust that
+    /// verifies it.
+    fn test_sigstore() -> &'static TestSigstore {
+        static SIGSTORE: std::sync::OnceLock<TestSigstore> = std::sync::OnceLock::new();
+        SIGSTORE.get_or_init(TestSigstore::new)
+    }
+    /// The identity Fulcio gives the run of `builder` on `runner` at the tag
+    /// v1.1.0, from `commit`.
+    fn identity(builder: &str, runner: &str, commit: &str) -> sigstore::Identity {
+        sigstore::Identity {
+            san: builder.to_string(),
+            issuer: Some(GITHUB_ACTIONS_ISSUER.to_string()),
+            runner_environment: Some(runner.to_string()),
+            source_repository: Some(REPOSITORY.to_string()),
+            source_digest: Some(commit.to_string()),
+            source_ref: Some("refs/tags/v1.1.0".to_string()),
+        }
+    }
+    /// `statement` in a bundle signed by a certificate of `identity`, as
+    /// `forgery` departs from an honest Sigstore.
+    fn signed(statement: &Value, identity: &sigstore::Identity, forgery: &Forgery) -> Value {
+        test_sigstore().bundle(statement.to_string().as_bytes(), identity, forgery)
+    }
+    /// A build provenance statement of `subject`, as [`bundle_of`] signs it.
+    fn statement(subject: (&str, &str), builder: &str, runner: &str, commit: &str) -> Value {
         let repository = REPOSITORY;
-        let statement = serde_json::json!({
+        serde_json::json!({
             "_type": "https://in-toto.io/Statement/v1",
             "subject": [
                 {"name": "other.tar.gz", "digest": {"sha256": "00"}},
@@ -1584,16 +1679,6 @@ mod tests {
                     }]
                 },
                 "runDetails": {"builder": {"id": builder}}
-            }
-        });
-        serde_json::json!({
-            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
-            "verificationMaterial": {"certificate": {"rawBytes": ""}},
-            "dsseEnvelope": {
-                "payload": base64::engine::general_purpose::STANDARD
-                    .encode(statement.to_string()),
-                "payloadType": "application/vnd.in-toto+json",
-                "signatures": [{"sig": ""}]
             }
         })
     }
@@ -1729,7 +1814,7 @@ mod tests {
                 Err(format!("unexpected {url}"))
             }
         };
-        let result = update_from(&fetch, path, 1);
+        let result = update_from(&fetch, &test_sigstore().trust(), path, 1);
         (result, std::fs::read(path).unwrap() != OLD)
     }
 
@@ -1880,27 +1965,20 @@ mod tests {
         );
         assert!(!replaced);
         // No source commit, a short one, or one of another ref: refused.
-        let mut no_source = bundle((&release.name, digest), builder, "github-hosted");
-        let mut other_ref = no_source.clone();
-        for (b, deps) in [
-            (&mut no_source, serde_json::json!([])),
-            (
-                &mut other_ref,
-                serde_json::json!([{
-                    "uri": format!("git+{REPOSITORY}@refs/heads/feature/x"),
-                    "digest": {"gitCommit": ON_MAIN}
-                }]),
-            ),
-        ] {
-            let payload = base64::engine::general_purpose::STANDARD
-                .decode(b["dsseEnvelope"]["payload"].as_str().unwrap())
-                .unwrap();
-            let mut statement: Value = serde_json::from_slice(&payload).unwrap();
-            statement["predicate"]["buildDefinition"]["resolvedDependencies"] = deps;
-            b["dsseEnvelope"]["payload"] = base64::engine::general_purpose::STANDARD
-                .encode(statement.to_string())
-                .into();
-        }
+        let without = |deps: Value| {
+            let mut s = statement((&release.name, digest), builder, "github-hosted", ON_MAIN);
+            s["predicate"]["buildDefinition"]["resolvedDependencies"] = deps;
+            signed(
+                &s,
+                &identity(builder, "github-hosted", ON_MAIN),
+                &Forgery::default(),
+            )
+        };
+        let no_source = without(serde_json::json!([]));
+        let other_ref = without(serde_json::json!([{
+            "uri": format!("git+{REPOSITORY}@refs/heads/feature/x"),
+            "digest": {"gitCommit": ON_MAIN}
+        }]));
         for attestations in [
             Some(listing(&[no_source])),
             Some(listing(&[other_ref])),
@@ -1918,6 +1996,236 @@ mod tests {
             assert!(replaced, "{commit}");
         }
         drop(fx.stage);
+    }
+
+    /// ASDLC-BAJR. update: an attestation whose statement is the right
+    /// provenance but whose Sigstore signature, certificate or log entry is
+    /// not genuine, or whose certificate names another run, is refused, and
+    /// nothing is installed.
+    #[test]
+    #[cfg(unix)]
+    fn an_attestation_whose_payload_matches_but_whose_signature_is_invalid_is_refused() {
+        let fx = fixture("signature");
+        let (release, digest, builder) = (&fx.release, &fx.digest, &fx.builder);
+        let slug = slug().unwrap();
+        let heads: &[(&str, &[&str])] = &[("main", &[ON_MAIN])];
+        let honest = statement((&release.name, digest), builder, "github-hosted", ON_MAIN);
+        let id = identity(builder, "github-hosted", ON_MAIN);
+        let forged = |f: Forgery| signed(&honest, &id, &f);
+        let issued_to = |i: sigstore::Identity| signed(&honest, &i, &Forgery::default());
+        let mut no_signature = forged(Forgery::default());
+        no_signature["dsseEnvelope"]["signatures"][0]["sig"] = "".into();
+        let mut swapped = forged(Forgery::default());
+        swapped["dsseEnvelope"]["payload"] = base64::engine::general_purpose::STANDARD
+            .encode(format!("{honest:#}"))
+            .into();
+        let refused = [
+            (
+                "signed by a key that is not the certificate's",
+                forged(Forgery {
+                    other_key: true,
+                    ..Forgery::default()
+                }),
+                "DSSE signature is not",
+            ),
+            (
+                "no signature",
+                forged(Forgery {
+                    unsigned: true,
+                    ..Forgery::default()
+                }),
+                "exactly one signature",
+            ),
+            ("an empty signature", no_signature, "empty signature"),
+            (
+                "the statement re-encoded after signing",
+                swapped,
+                "another payload",
+            ),
+            (
+                "a certificate of another CA",
+                forged(Forgery {
+                    foreign_ca: true,
+                    ..Forgery::default()
+                }),
+                "not the pinned Fulcio's",
+            ),
+            (
+                "an inclusion promise of another log",
+                forged(Forgery {
+                    foreign_log: true,
+                    ..Forgery::default()
+                }),
+                "not the pinned log's",
+            ),
+            (
+                "no inclusion promise",
+                forged(Forgery {
+                    no_promise: true,
+                    ..Forgery::default()
+                }),
+                "no inclusion promise",
+            ),
+            (
+                "a log entry of another payload",
+                forged(Forgery {
+                    other_logged_payload: true,
+                    ..Forgery::default()
+                }),
+                "another payload",
+            ),
+            (
+                "a certificate expired when logged",
+                forged(Forgery {
+                    expired: true,
+                    ..Forgery::default()
+                }),
+                "not valid when the log integrated",
+            ),
+            (
+                "a certificate of another workflow",
+                issued_to(sigstore::Identity {
+                    san: format!(
+                        "https://github.com/{slug}/.github/workflows/evil.yml@refs/tags/v1.1.0"
+                    ),
+                    ..id.clone()
+                }),
+                "signed by",
+            ),
+            (
+                "a certificate of another issuer",
+                issued_to(sigstore::Identity {
+                    issuer: Some("https://issuer.example".into()),
+                    ..id.clone()
+                }),
+                "not issued to a GitHub Actions run",
+            ),
+            (
+                "a certificate with no issuer",
+                issued_to(sigstore::Identity {
+                    issuer: None,
+                    ..id.clone()
+                }),
+                "not issued to a GitHub Actions run",
+            ),
+            (
+                "a certificate of another commit",
+                issued_to(sigstore::Identity {
+                    source_digest: Some("2".repeat(40)),
+                    ..id.clone()
+                }),
+                "is not for refs/tags/v1.1.0",
+            ),
+            (
+                "a certificate of another ref",
+                issued_to(sigstore::Identity {
+                    source_ref: Some("refs/heads/x".into()),
+                    ..id.clone()
+                }),
+                "is not for refs/tags/v1.1.0",
+            ),
+            (
+                "a certificate of another repository",
+                issued_to(sigstore::Identity {
+                    source_repository: Some("https://github.com/someone/fork".into()),
+                    ..id.clone()
+                }),
+                "is not for refs/tags/v1.1.0",
+            ),
+            (
+                "a certificate of a self-hosted runner",
+                issued_to(sigstore::Identity {
+                    runner_environment: Some("self-hosted".into()),
+                    ..id.clone()
+                }),
+                "not of a GitHub-hosted runner",
+            ),
+        ];
+        for (what, bundle, why) in refused {
+            let (result, replaced) = try_update(&fx, &publisher(), Some(listing(&[bundle])), heads);
+            let e = result.unwrap_err();
+            assert!(
+                e.contains("has no valid build provenance attestation") && e.contains(why),
+                "{what}: {e}"
+            );
+            assert!(!replaced, "{what}");
+        }
+        // The same statement, honestly signed: installed.
+        let (result, replaced) = try_update(
+            &fx,
+            &publisher(),
+            Some(listing(&[forged(Forgery::default())])),
+            heads,
+        );
+        assert_eq!(result, Ok(Some(Version::new(1, 1, 0))));
+        assert!(replaced);
+        drop(fx.stage);
+    }
+
+    /// The attestation GitHub stores for the Linux archive of the published
+    /// release v2.6.0, as its API served it (base64, so that its log ids
+    /// are not read as instance identifiers). A fork that publishes its own
+    /// releases records one of its own.
+    fn recorded_v2_6_0() -> Value {
+        let text: String = include_str!("sigstore/v2.6.0-x86_64-unknown-linux-gnu.bundle.b64")
+            .lines()
+            .collect();
+        let json = base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .unwrap();
+        serde_json::from_slice(&json).unwrap()
+    }
+
+    /// ASDLC-BAJR. The real attestation of a published release verifies
+    /// against the pinned public-good trust; altered, or against another
+    /// trust, it does not.
+    #[test]
+    fn the_recorded_attestation_of_v2_6_0_verifies_against_the_pinned_public_good_trust() {
+        let bundle = recorded_v2_6_0();
+        let name = "spl-asdlc-v2.6.0-x86_64-unknown-linux-gnu.tar.gz";
+        let digest = "510fc2034a5bfb910d6a1c5e10a4fccdf4f509cf32b2374a42a394b25416a643";
+        let source = "refs/tags/v2.6.0";
+        let builder = format!("{REPOSITORY}/{BUILD_WORKFLOW}@{source}");
+        let check = |b: &Value, trust: &Trust| {
+            attests(b, trust, REPOSITORY, &builder, source, name, digest)
+        };
+        let public_good = Trust::public_good();
+        assert_eq!(
+            check(&bundle, &public_good),
+            Ok("f9152f2c9a8fb1cbf0106837a01475987ca2833f".to_string())
+        );
+        // Another trust root.
+        assert!(check(&bundle, &test_sigstore().trust()).is_err());
+        // Its statement altered, re-encoded with no other change.
+        let mut altered = bundle.clone();
+        let payload = base64::engine::general_purpose::STANDARD
+            .decode(bundle["dsseEnvelope"]["payload"].as_str().unwrap())
+            .unwrap();
+        let mut statement: Value = serde_json::from_slice(&payload).unwrap();
+        statement["predicate"]["runDetails"]["builder"]["id"] = builder.clone().into();
+        altered["dsseEnvelope"]["payload"] = base64::engine::general_purpose::STANDARD
+            .encode(statement.to_string())
+            .into();
+        assert!(check(&altered, &public_good).is_err());
+        // Its signature swapped for its log's inclusion promise.
+        let mut resigned = bundle.clone();
+        resigned["dsseEnvelope"]["signatures"][0]["sig"] = bundle["verificationMaterial"]
+            ["tlogEntries"][0]["inclusionPromise"]["signedEntryTimestamp"]
+            .clone();
+        assert!(check(&resigned, &public_good).is_err());
+        // Another release's archive.
+        assert!(
+            attests(
+                &bundle,
+                &public_good,
+                REPOSITORY,
+                &builder.replace("v2.6.0", "v2.6.1"),
+                "refs/tags/v2.6.1",
+                name,
+                digest
+            )
+            .is_err()
+        );
     }
 
     #[test]
