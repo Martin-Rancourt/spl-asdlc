@@ -817,7 +817,7 @@ jobs:
           # The release $1, whose archive $2 matched its SHA256SUMS line: published
           # by the method's App, and the archive attested by the method's binaries
           # workflow run at that release's tag on a GitHub-hosted runner, from a
-          # source commit on the default branch or a release/ branch, as
+          # source commit on the default branch or a cut's release/ branch, as
           # `spl-asdlc update` requires of a release it installs (ASDLC-9FEC,
           # ASDLC-9CS7, ASDLC-J8BB). A tag name is no barrier: whoever may push a
           # tag gets an attestation at that tag for whatever it points to, so the
@@ -865,6 +865,11 @@ jobs:
             if ! branches="$(gh api "repos/$SPL_REPOSITORY/git/matching-refs/heads/release/" --jq '.[].ref | ltrimstr("refs/heads/")')"; then
               refuse "Could not list the release/ branches of $SPL_REPOSITORY: nothing unverified runs."
             fi
+            # Only a branch the cut names, release/<YYYY-MM-DD-HH-MM>-utc, counts.
+            # That narrows the check, it does not close it: whoever holds the
+            # App's token can create a branch of that name (ASDLC-N8W3, a risk
+            # the owner accepted), since the App itself creates them in the cut.
+            branches="$(grep -E '^release/[0-9]{4}(-[0-9]{2}){4}-utc$' <<< "$branches" || true)"
             # A commit is on a branch when the branch's head is it or a descendant
             # of it: their compare reads `identical` or `ahead`.
             while read -r commit; do
@@ -878,7 +883,7 @@ jobs:
                 fi
               done < <(printf '%s\n%s\n' "$default" "$branches")
             done <<< "$commits"
-            refuse "$(basename "$archive") of $release was built from $(printf '%s' "$commits" | tr '\n' ' ') which is on neither the default branch of $SPL_REPOSITORY nor a release/ branch: only a release built from a guarded branch runs (ASDLC-GDGT)."
+            refuse "$(basename "$archive") of $release was built from $(printf '%s' "$commits" | tr '\n' ' ') which is on neither the default branch of $SPL_REPOSITORY nor a release/<YYYY-MM-DD-HH-MM>-utc branch: only a release built from a guarded branch runs (ASDLC-GDGT)."
           }
           # A minor line is its newest published release that carries the
           # binary, a release tag is itself, anything else (a branch, a

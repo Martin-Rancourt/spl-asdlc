@@ -167,6 +167,7 @@ fn the_fetch_step_of_each_reusable_workflow_refuses_an_archive_whose_attestation
             r#"built_from="git+https://github.com/$SPL_REPOSITORY@refs/tags/$release""#,
             r#"gh api "repos/$SPL_REPOSITORY" --jq '.default_branch // ""'"#,
             r#"gh api "repos/$SPL_REPOSITORY/git/matching-refs/heads/release/""#,
+            r"grep -E '^release/[0-9]{4}(-[0-9]{2}){4}-utc$'",
             r#"gh api "repos/$SPL_REPOSITORY/compare/$commit...$branch" --jq '.status'"#,
             r#"[ "$status" = identical ] || [ "$status" = ahead ]"#,
         ] {
