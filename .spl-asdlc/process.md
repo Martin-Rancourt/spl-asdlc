@@ -112,7 +112,7 @@ Each fix merged to the release branch makes the next candidate: the coordinator 
 
 ## Drafts are out of the flow
 
-The bridge ignores a draft PR entirely: it moves no ticket for it, opens no review for it, never merges it, does not read its CI. No CI runs on a draft. A person takes a PR out of the flow by putting it in draft, and back in by marking it ready.
+The bridge ignores a draft PR entirely: it moves no ticket for it, opens no review for it, never merges it, does not read its CI. No CI runs on a draft. A person takes a PR out of the flow by putting it in draft, and back in by marking it ready. When a ready PR's head has no real verification and nothing runs on it for a while (its `required-check` skipped, or no required check reported), the event that marked it ready ran nothing: the bridge returns the PR to draft and marks it ready once for that head, with a comment, so that its CI runs; if nothing runs after that either, it says so on the PR for a person to check the PR workflow. That round trip is the bridge's: it moves no ticket.
 
 ## What you never do by hand
 

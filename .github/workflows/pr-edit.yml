@@ -37,7 +37,7 @@ jobs:
     permissions:
       actions: read
       pull-requests: read
-    uses: Martin-Rancourt/spl-asdlc/.github/workflows/asdlc-pr-edit.yml@v2.0.0
+    uses: Martin-Rancourt/spl-asdlc/.github/workflows/asdlc-pr-edit.yml@v2.6.0
     with:
       title: ${{ github.event.pull_request.title }}
       head-ref: ${{ github.event.pull_request.head.ref }}
