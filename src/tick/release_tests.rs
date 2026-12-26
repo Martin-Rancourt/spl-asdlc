@@ -107,6 +107,7 @@ fn gate_run(id: u64, candidate: &str, sha: &str, conclusion: Option<&str>) -> Wo
         head_sha: sha.into(),
         head_branch: candidate.into(),
         event: "push".into(),
+        display_title: String::new(),
         status: if conclusion.is_some() {
             "completed".into()
         } else {

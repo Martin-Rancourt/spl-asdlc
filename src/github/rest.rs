@@ -1714,6 +1714,7 @@ impl GitHub for RestGitHub {
                 head_sha: str_of(r, "head_sha"),
                 head_branch: str_of(r, "head_branch"),
                 event: str_of(r, "event"),
+                display_title: str_of(r, "display_title"),
                 status: str_of(r, "status"),
                 conclusion: opt_str(r, "conclusion"),
                 // Absent reads as the first attempt: a rerun is then

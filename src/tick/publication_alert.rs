@@ -66,9 +66,13 @@ fn health(t: &Tick, release: &Release, default: &str) -> Result<Health, String> 
         ))
     };
     // Only this tag's publication, or a dispatch on the default branch after
-    // publication that holds the tag's commit, at its head or, once it
-    // succeeded, on the default branch now (a resumed publication merges the
-    // release branch back): another release's run cannot clear it.
+    // publication that names this tag in its run name and holds the tag's
+    // commit, at its head or, once it succeeded, on the default branch now (a
+    // resumed publication merges the release branch back). Every older
+    // release's commit is on the default branch once its close merged back:
+    // only the run name, the caller's `run-name` built from its `release-tag`
+    // input, ties a dispatch to a release, so another release's run cannot
+    // clear it (ASDLC-NXXK).
     let mut default_holds_tag = None;
     let mut relevant = Vec::new();
     for run in &runs {
@@ -77,6 +81,7 @@ fn health(t: &Tick, release: &Release, default: &str) -> Result<Health, String> 
             && matches!(run.event.as_str(), "release" | "workflow_dispatch");
         let dispatched = run.event == "workflow_dispatch"
             && run.head_branch == default
+            && names_tag(&run.display_title, &release.tag)
             && run
                 .created_at
                 .zip(release.published_at)
@@ -158,6 +163,19 @@ fn health(t: &Tick, release: &Release, default: &str) -> Result<Health, String> 
         ),
         recipe,
     ))
+}
+
+/// Whether a run name names `tag` as a whole word: `release-publish v1.2.0`
+/// names `v1.2.0`, never `v1.2.0-rc.1` nor `v1.2`. Quotes, backticks,
+/// brackets and separators around a word are not part of it.
+fn names_tag(title: &str, tag: &str) -> bool {
+    !tag.is_empty()
+        && title
+            .split(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '`' | '\'' | '"')
+            })
+            .any(|word| word.trim_end_matches([':', '.']) == tag)
 }
 
 /// Whether the run published everything and only its merge back concluded
@@ -249,9 +267,11 @@ fn recipe(t: &Tick, tag: &str, default: &str, recipe: Recipe) -> String {
     };
     let clears = match binaries {
         Some(b) => format!(
-            "a publication run succeeds on the tag, or on `{default}` followed by a successful run of `{b}` on the tag"
+            "a publication run succeeds on the tag, or on `{default}` with `{tag}` in its run name followed by a successful run of `{b}` on the tag"
         ),
-        None => format!("a publication run succeeds on the tag or on `{default}`"),
+        None => format!(
+            "a publication run succeeds on the tag or on `{default}` with `{tag}` in its run name"
+        ),
     };
     format!(
         "Recommended action: {action} Never dispatch on the release branch: the publication's environments admit the default branch and the release tags only, and binaries built on a branch are attested from it, which the updaters refuse. Retry now, or investigate first when the cause is not clear. The bridge closes this task itself once {clears}."

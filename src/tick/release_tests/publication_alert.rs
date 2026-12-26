@@ -150,6 +150,8 @@ fn dispatch(id: u64, branch: &str, sha: &str, conclusion: Option<&str>, at: &str
     let mut run = publication_run(id, sha, conclusion);
     run.event = "workflow_dispatch".into();
     run.head_branch = branch.into();
+    // The caller's `run-name` names the `release-tag` input.
+    run.display_title = format!("release-publish {RELEASE_TAG}");
     run.created_at = Timestamp::parse(at);
     run.updated_at = Timestamp::parse(at);
     run
@@ -232,6 +234,47 @@ fn publication_alert_a_default_branch_dispatch_clears_it_once_the_default_branch
     compare(&w, "c1", "main", CompareStatus::Ahead);
     assert!(w.tick_at("2026-10-05T12:13:00Z").ok());
     assert!(alerts(&w).is_empty());
+}
+
+/// ASDLC-NXXK. Every older release's tag commit is on the default branch
+/// once its close merged back: a green dispatch on the default branch after
+/// publication clears this release's alert only when its run name names this
+/// release's tag, never another release's, nor a run name with no tag (a
+/// caller with no `run-name`).
+#[test]
+fn publication_alert_a_successful_dispatch_on_the_default_branch_for_another_release_tag_does_not_clear_this_release_s_alert()
+ {
+    let w = world();
+    assert!(w.tick_at("2026-10-05T12:10:00Z").ok());
+    assert_eq!(alerts(&w).len(), 1);
+    compare(&w, "c1", "m1", CompareStatus::Ahead);
+    compare(&w, "c1", "main", CompareStatus::Ahead);
+    for (i, title) in [
+        "release-publish other-v1.3.0".to_string(),
+        format!("release-publish {RELEASE_TAG}-rc.1"),
+        "release-publish".to_string(),
+        String::new(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut other = dispatch(
+            70 + i as u64,
+            "main",
+            "m1",
+            Some("success"),
+            "2026-10-05T12:11:00Z",
+        );
+        other.display_title = title.clone();
+        runs(&w, vec![other]);
+        assert!(w.tick_at("2026-10-05T12:12:00Z").ok());
+        assert_eq!(alerts(&w).len(), 1, "{title:?} is not this release's run");
+    }
+    let mut ours = dispatch(80, "main", "m1", Some("success"), "2026-10-05T12:13:00Z");
+    ours.display_title = format!("release-publish `{RELEASE_TAG}`");
+    runs(&w, vec![ours]);
+    assert!(w.tick_at("2026-10-05T12:14:00Z").ok());
+    assert!(alerts(&w).is_empty(), "this release's own resume clears it");
 }
 
 /// ASDLC-Z655. The recipe dispatches on the default branch or on the tag,
