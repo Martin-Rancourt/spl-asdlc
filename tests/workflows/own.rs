@@ -828,20 +828,27 @@ fn publication_jobs(concluded: impl Fn(&str) -> &'static str) -> Vec<spl_asdlc::
         .collect()
 }
 
-/// The `build_jobs` this repository's configuration names, from its line
-/// (a comment until the bridge that serves it knows the key).
+/// ASDLC-U4BT: a repository that builds its binaries in `binaries.yml` names
+/// it in its own configuration, or its publication alert clears on binaries
+/// attested from the default branch.
+#[test]
+fn this_repository_names_its_binaries_workflow() {
+    assert!(root().join(".github/workflows/binaries.yml").is_file());
+    let text = std::fs::read_to_string(root().join(".spl-asdlc/config.toml")).unwrap();
+    let config: toml::Value = toml::from_str(&text).unwrap();
+    assert_eq!(
+        config["release"]
+            .get("binaries_workflow")
+            .and_then(|v| v.as_str()),
+        Some("binaries.yml")
+    );
+}
+
+/// The `build_jobs` this repository's configuration names.
 fn configured_build_jobs() -> Vec<String> {
     let text = std::fs::read_to_string(root().join(".spl-asdlc/config.toml")).unwrap();
-    let line = text
-        .lines()
-        .find_map(|l| {
-            l.trim_start_matches('#')
-                .trim()
-                .strip_prefix("build_jobs = ")
-        })
-        .expect("a build_jobs line in .spl-asdlc/config.toml");
-    let value: toml::Value = toml::from_str(&format!("v = {line}")).unwrap();
-    value["v"]
+    let config: toml::Value = toml::from_str(&text).unwrap();
+    config["release"]["build_jobs"]
         .as_array()
         .unwrap()
         .iter()
