@@ -1,5 +1,43 @@
 # Changelog
 
+## [2.7.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.6.0...v2.7.0) (2026-12-26)
+
+## v2.7.0-rc.1
+
+A security-hardening release for spl-asdlc, tightening who can approve or publish a release and closing several ways a release's process could be nudged off course. No breaking changes expected.
+
+**Security**
+- Only the people your configuration names as owner or release coordinators can now force a release's GO from the tracker — being assigned the release item is no longer enough.
+- An App trusted to publish a break-glass patch can no longer publish any other kind of release; it's now accepted only for releases explicitly tagged as a patch.
+- Self-update now verifies the cryptographic signature and certificate of each release's build provenance, not just its unsigned content — a forged attestation can no longer get a binary installed.
+- A release can no longer get stuck silently when the configured coordinator can't be resolved: it still escalates to the owner.
+- The release-note check for forbidden words now catches words that start or end with a symbol (an @handle, a bot login, a host name), matching what the pull-request guard already caught; if the word list isn't configured, you're now told instead of it failing silently.
+- Dependabot now waits seven days before proposing a new release of a third-party GitHub Action, giving time to catch a compromised upstream release before it runs with the release App's key.
+- Several other internal hardening fixes to release-cut timing, publication-alert accuracy, and gate-fix detection.
+
+**Process**
+- Release notes are now written while QA reviews are still running, instead of waiting for them to finish — releases publish sooner.
+- A release coordinator can correct a QA angle's risk rating, with a reason, if it under-rated a finding.
+- A release in trouble now always goes to its coordinator, never to a decision request.
+
+## v2.7.0-rc.1
+
+Une release de renforcement de sécurité pour spl-asdlc, qui resserre qui peut approuver ou publier une release et corrige plusieurs façons de détourner le processus. Aucun changement cassant attendu.
+
+**Sécurité**
+- Seules les personnes nommées dans ta configuration (owner ou coordinators de release) peuvent désormais forcer le GO d'une release depuis le tracker — être assigné à l'item de release ne suffit plus.
+- Une App autorisée à publier un patch d'urgence (break-glass) ne peut plus publier aucun autre type de release ; elle n'est acceptée que pour une release explicitement taguée comme patch.
+- La mise à jour automatique vérifie maintenant la signature cryptographique et le certificat de la provenance de chaque release, pas seulement son contenu non signé — une attestation forgée ne peut plus faire installer un binaire.
+- Une release ne peut plus rester bloquée silencieusement quand le coordinator configuré est introuvable : elle remonte quand même au owner.
+- La vérification des mots interdits dans les notes de version détecte maintenant les mots commençant ou finissant par un symbole (un @pseudo, un login de bot, un nom d'hôte), comme le fait déjà le garde-fou des pull requests ; si la liste de mots n'est pas configurée, c'est maintenant signalé plutôt que silencieux.
+- Dependabot attend maintenant sept jours avant de proposer une nouvelle version d'une GitHub Action tierce, laissant le temps de détecter une release upstream compromise avant qu'elle ne roule avec la clé de l'App de release.
+- Plusieurs autres correctifs internes de robustesse sur le minutage des candidates, la précision des alertes de publication et la détection des tickets de correction de gate.
+
+**Processus**
+- Les notes de version s'écrivent maintenant pendant que les revues QA sont en cours, plutôt que d'attendre leur fin — les releases sortent plus vite.
+- Un coordinator de release peut désormais corriger l'évaluation de risque d'un angle QA, avec une raison, si elle avait sous-évalué une trouvaille.
+- Une release en difficulté remonte toujours à son coordinator, jamais sous forme de demande de décision.
+
 ## [2.6.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.5.0...v2.6.0) (2026-12-22)
 
 ## v2.6.0
