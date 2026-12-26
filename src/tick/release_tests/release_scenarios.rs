@@ -1082,6 +1082,56 @@ fn with_a_forbidden_words_list_configured_a_note_step_result_carrying_one_of_the
     s.assert_tagged("c1");
 }
 
+/// ASDLC-PRNF (release_note / doctor): with SPL_ASDLC_FORBIDDEN_WORDS
+/// unset, the bridge reports that only identifier forms were checked. The
+/// list is optional, so the note is committed and tagged all the same, but
+/// the note step says once, and never again, that no forbidden word was
+/// checked, as `scripts/check-no-instance-names.sh` says in the same case;
+/// with the list set, nothing of the kind is said.
+#[test]
+fn with_spl_asdlc_forbidden_words_unset_the_bridge_reports_that_only_identifier_forms_were_checked()
+{
+    let told = |s: &Scenario, key: &str| -> Vec<String> {
+        s.world
+            .tracker
+            .comments(key)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.body.contains("note-forbidden-words-unset"))
+            .map(|c| c.body)
+            .collect()
+    };
+    let mut s = Scenario::new();
+    s.cut_is_observed(CAND);
+    s.give_clean_reports(CAND);
+    s.give_verdict(CAND, "go", "");
+    s.approve_note(CAND);
+    s.tick("tag release after the note");
+    s.tick("a second pass says nothing again");
+    s.assert_tagged("c1");
+    let note = s.step_item(crate::tracker::steps::StepSpec::release_note(CAND));
+    let said = told(&s, &note.key);
+    let [said] = said.as_slice() else {
+        panic!("told once on the note step: {said:#?}");
+    };
+    assert!(
+        said.contains("SPL_ASDLC_FORBIDDEN_WORDS is not set")
+            && said.contains("only identifier forms were checked"),
+        "{said}"
+    );
+
+    let mut s = Scenario::new();
+    s.world.forbid_words(&["Acme"]);
+    s.cut_is_observed(CAND);
+    s.give_clean_reports(CAND);
+    s.give_verdict(CAND, "go", "");
+    s.approve_note(CAND);
+    s.tick("tag release after the note");
+    s.assert_tagged("c1");
+    let note = s.step_item(crate::tracker::steps::StepSpec::release_note(CAND));
+    assert!(told(&s, &note.key).is_empty(), "the list is set");
+}
+
 /// ASDLC-AW5J: what was seen at a candidate of a real release, replayed. The
 /// coordinator's agent asks for its next item right after each write of the
 /// pass that creates the steps, and is never given the consolidation; once

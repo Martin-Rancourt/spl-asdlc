@@ -212,6 +212,42 @@ fn say_invalid(
     }
 }
 
+/// Says once on the note step that the host sets no
+/// `SPL_ASDLC_FORBIDDEN_WORDS` (ASDLC-PRNF): its note was checked for the
+/// identifier forms only, never for the installation's own words, which
+/// `scripts/check-no-instance-names.sh` says in the same case. Not a hold:
+/// the list is optional; this is what keeps it from being forgotten
+/// silently.
+fn say_words_unset(t: &Tick, log: &mut ActionLog, report: &mut Report, step: &ReleaseStep) {
+    let marker = texts::marker("note-forbidden-words-unset", &[("step", &step.item.key)]);
+    match tracker_said(t, &step.item.key, &marker) {
+        Ok(true) => {}
+        Ok(false) => {
+            let body = for_tracker(
+                t,
+                &format!(
+                    "{marker}\n{} is not set on the bridge's host: only identifier forms were checked in this release note, no forbidden word (BR-ASDLC-001). Set it on the host, the same list as the CI secret or variable of that name (docs/setup/bridge.md).",
+                    super::release_note::FORBIDDEN_WORDS_ENV
+                ),
+            );
+            t.act(
+                log,
+                report,
+                &step.item.key,
+                "comment note forbidden words unset",
+                json!({"env": super::release_note::FORBIDDEN_WORDS_ENV}),
+                || {
+                    t.tracker
+                        .comment(&step.item.key, &body)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                },
+            );
+        }
+        Err(e) => t.unreadable(report, &step.item.key, format!("comments: {e}")),
+    }
+}
+
 fn create(
     t: &Tick,
     log: &mut ActionLog,
@@ -853,6 +889,9 @@ pub fn read(
             Some((step, w)) => {
                 match super::release_note::Approved::parse(&w.value, &t.forbidden_words) {
                     Ok(note) => {
+                        if t.forbidden_words.is_empty() {
+                            say_words_unset(t, log, report, step);
+                        }
                         out.note = Some(note);
                         note_at = Some(w.at);
                     }
