@@ -17,9 +17,11 @@ name: release-cut
 # file on the default branch before the cut (one commit written with the
 # App's token through GitHub's API, such as `PUT repos/<repo>/contents/<path>`,
 # before the `release` job) passes that commit's SHA in `carry`: the patch
-# cherry-picks it after the PRs, so the candidate carries the file. Only the
-# App's own commits of the default branch are carried, and only those GitHub
-# verified: a commit pushed with `git push` is not signed, and is refused.
+# cherry-picks it after the PRs, so the candidate carries the file. The
+# API request omits both author and committer so GitHub signs the commit.
+# The cut requires the App as author (<slug>[bot] with its users.noreply.github.com
+# address, with or without the numeric id), GitHub as committer (noreply at
+# github.com) and a true commit.verification.verified from GitHub.
 #
 # `open` creates the release branch, prepares the release on it with the
 # published `spl-asdlc` binary of the channel `spl-asdlc-version` names

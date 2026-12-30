@@ -123,7 +123,7 @@ on:
         type: string
         default: ''
       carry:
-        description: '`patch` only: full SHAs of commits of the default branch, comma-separated, each authored and committed by the App (its own bookkeeping, such as the release-notes file the caller writes before the cut), cherry-picked after the PRs; empty carries none.'
+        description: '`patch` only: full SHAs of commits of the default branch, comma-separated, each authored by the App and committed and verified by GitHub (for example, the caller’s release notes), cherry-picked after the PRs; empty carries none.'
         type: string
         default: ''
       dry-run:
@@ -508,7 +508,7 @@ jobs:
       # bridge maps the copy back to its PR and its ticket. Then the commits
       # of `carry`, the App's own bookkeeping on the default branch (the
       # release-notes file its caller writes before the cut, ASDLC-7SWR):
-      # each one authored and committed by the App and verified by GitHub
+      # each one authored by the App, committed and verified by GitHub
       # (written through its API), never a merge, not yet in production,
       # also with `-x`; no PR merged it, so the bridge
       # counts no ticket from it. Nothing is pushed here; a conflict or a
@@ -578,8 +578,8 @@ jobs:
             echo "Picked #$n: $(git log -1 --format='%h %s')"
           done < "$work/sorted"
           pulls="$(awk '{ print $3 }' "$work/sorted" | paste -sd, -)"
-          # The App's own commits: its identity on both sides, as its token
-          # writes it (`<slug>[bot]`, with or without its user id).
+          # GitHub signs API writes with the App as author and GitHub as
+          # committer. The bot's address may include its numeric user id.
           : > "$work/carries"
           if [ -n "${CARRY:-}" ]; then
             if ! [[ "${APP_SLUG:-}" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
@@ -587,6 +587,7 @@ jobs:
             fi
             app="${APP_SLUG}[bot]"
             email_re="^([0-9]+\+)?${APP_SLUG}\[bot\]@users\.noreply\.github\.com$"
+            github_email="noreply"@github.com
             IFS=, read -ra carried <<< "$CARRY"
             for sha in "${carried[@]}"; do
               if ! git cat-file -e "$sha^{commit}" 2> /dev/null || ! git merge-base --is-ancestor "$sha" "refs/remotes/origin/$DEFAULT_BRANCH"; then
@@ -599,8 +600,8 @@ jobs:
                 refuse "The commit $sha to carry is a merge: a patch carries a PR by its number in pulls. Nothing was pushed."
               fi
               IFS=$'\x1f' read -r an ae cn ce <<< "$(git log -1 --format='%an%x1f%ae%x1f%cn%x1f%ce' "$sha")"
-              if [ "$an" != "$app" ] || [ "$cn" != "$app" ] || ! [[ "$ae" =~ $email_re ]] || ! [[ "$ce" =~ $email_re ]]; then
-                refuse "The commit $sha to carry is by '$an <$ae>', committed by '$cn <$ce>', not $app: a patch carries only the App's own commits beside merged PRs. Nothing was pushed."
+              if [ "$an" != "$app" ] || ! [[ "$ae" =~ $email_re ]] || [ "$cn" != GitHub ] || [ "$ce" != "$github_email" ]; then
+                refuse "The commit $sha to carry is by '$an <$ae>', committed by '$cn <$ce>', expected $app as author and GitHub <$github_email> as committer. Nothing was pushed."
               fi
               # Author and committer are text anyone writes: GitHub's own
               # verification of the commit (signed by GitHub for the
