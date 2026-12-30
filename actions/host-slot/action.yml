@@ -1,0 +1,44 @@
+name: host-slot
+description: >-
+  Takes one of a machine's slots for the heavy steps of a job (a build, a
+  test suite), so that the self-hosted runners that share one machine, under
+  one Unix account or several, run them a few at a time. The slot is a lock
+  file in a directory every account shares (`/dev/shm` by default), opened
+  read-only, which needs no privilege. Put it as a step of its own just
+  before the heavy steps: it waits for a free slot, then holds it until the
+  job ends, cancelled or failed included. The wait is this step's, never the
+  heavy step's: give the heavy step its own `timeout-minutes`, and the job a
+  timeout that adds `wait-minutes` to the work. It fails open: past
+  `wait-minutes`, or when the lock cannot be used, it warns and the job goes
+  on without a slot. A no-op on a runner GitHub hosts. It writes the wait,
+  the slot and the previous holder to the job's summary.
+
+inputs:
+  name:
+    description: >-
+      The slots' name: jobs that give the same name share the same slots,
+      whatever their repository or account. Letters, digits, `.`, `_`, `-`.
+    required: false
+    default: ci-heavy
+  slots:
+    description: How many jobs of this name may hold a slot at once (1 to 64).
+    required: false
+    default: '1'
+  wait-minutes:
+    description: >-
+      The longest wait for a slot, in minutes. Past it the job goes on without
+      a slot, with a warning.
+    required: false
+    default: '90'
+  lock-dir:
+    description: >-
+      The directory of the lock files, shared by every account of the
+      machine: world-writable and sticky, as `/dev/shm` and `/tmp` are.
+    required: false
+    default: /dev/shm
+
+runs:
+  using: node24
+  main: main.js
+  post: post.js
+  post-if: always()

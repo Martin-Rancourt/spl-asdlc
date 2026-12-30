@@ -22,7 +22,7 @@ The App on the bypass lists automates the flow; it is never the only actor (`doc
 
 | Example | Calls | Trigger |
 |---|---|---|
-| `docs/setup/examples/pr.yml` | `asdlc-pr-checks.yml` (the title, the branch's name and the guards, in one job), the project's tests, the `required-check` action | `pull_request` on `main` and `release/**` (`opened`, `synchronize`, `reopened`, `ready_for_review`; never `edited`) |
+| `docs/setup/examples/pr.yml` | `asdlc-pr-checks.yml` (the title, the branch's name and the guards, in one job), the project's tests, the `host-slot` action before them (`host-slot.md`), the `required-check` action | `pull_request` on `main` and `release/**` (`opened`, `synchronize`, `reopened`, `ready_for_review`; never `edited`) |
 | `docs/setup/examples/pr-edit.yml` | `asdlc-pr-edit.yml` (the title the PR has now, and the base its checks ran against, in one short job) | `pull_request` on `main` and `release/**`: `edited`, `reopened`, `ready_for_review` |
 | `docs/setup/examples/release-cut.yml` | `asdlc-release-cut.yml`, which runs the published `spl-asdlc` binary of its channel (`spl-asdlc-version`) | `workflow_dispatch` (`action`, `class`, the reasons, `version` to force one, `dry_run`), dispatched by the bridge |
 | `docs/setup/examples/release-gate.yml` | `asdlc-release-gate.yml`, after the project's build | `push` of an RC tag |
