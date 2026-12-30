@@ -2543,10 +2543,13 @@ fn a_patch_is_prepared_classed_since_production_and_pushed_with_its_first_candid
 
 // ------------------------------------------------------------ patch carry
 
-/// A commit on the current branch of `repo`, authored and committed as
-/// `name <email>`.
-fn commit_as(repo: &Repo, name: &str, email: &str, message: &str) -> String {
-    commit_by(repo, (name, email), (name, email), message)
+/// GitHub commits the App's API writes under its own identity.
+fn commit_as_app(repo: &Repo, email: &str, message: &str) -> String {
+    commit_by(repo, (&app(), email), ("GitHub", &github_email()), message)
+}
+
+fn github_email() -> String {
+    format!("noreply@{}", "github.com")
 }
 
 /// A commit on the current branch of `repo` by `author`, committed by
@@ -2590,9 +2593,8 @@ fn production_with_notes() -> (
 ) {
     let (repo, origin, merged) = production();
     repo.write("changelog/1.0.1.json", "[{\"en\":\"It works again.\"}]\n");
-    let notes = commit_as(
+    let notes = commit_as_app(
         &repo,
-        &app(),
         &app_email(),
         "chore(changelog): the release notes of v1.0.1",
     );
@@ -2631,9 +2633,8 @@ fn a_patch_carries_the_apps_commit_after_its_prs() {
     // The short form of the App's address is its own too.
     let (repo, _origin, merged) = production();
     repo.write("changelog/1.0.1.json", "[]\n");
-    let short = commit_as(
+    let short = commit_as_app(
         &repo,
-        &app(),
         &format!("{APP_SLUG}[bot]@{}", "users.noreply.github.com"),
         "chore(changelog): the release notes of v1.0.1",
     );
@@ -2689,33 +2690,28 @@ fn carry_refused(
 fn a_patch_refuses_a_commit_not_by_the_app() {
     let (app, app_email) = (app(), app_email());
     let someone = format!("someone@{}", "example.org");
-    let github = format!("noreply@{}", "github.com");
+    let github_email = github_email();
+    let github = ("GitHub", github_email.as_str());
+    let bot = (app.as_str(), app_email.as_str());
     let cases = [
-        (("someone", someone.as_str()), ("someone", someone.as_str())),
-        (
-            (app.as_str(), someone.as_str()),
-            (app.as_str(), someone.as_str()),
-        ),
-        // Authored by the App, committed by another hand (a PR's squash).
-        (
-            (app.as_str(), app_email.as_str()),
-            ("GitHub", github.as_str()),
-        ),
+        (("someone", someone.as_str()), github),
+        (("someone", bot.1), github),
+        ((bot.0, someone.as_str()), github),
+        (bot, bot),
+        (bot, ("someone", github.1)),
+        (bot, ("GitHub", someone.as_str())),
     ];
     for (author, committer) in cases {
         let (repo, origin, merged) = production();
         repo.write("changelog/1.0.1.json", "[]\n");
         let sha = commit_by(&repo, author, committer, "chore(changelog): notes");
         repo.git(&["push", "-q", "origin", "main"]);
-        carry_refused(&repo, &origin, &merged, &sha, &format!("not {app}"));
+        carry_refused(&repo, &origin, &merged, &sha, &format!("expected {app}"));
     }
 }
 
-/// release_cut: a carry commit whose author and committer forge the App
-/// identity but whose GitHub verification is unverified is refused, nothing
-/// pushed (ASDLC-CZBU). Author and committer are text anyone writes; only
-/// GitHub's verification proves the App wrote it. A commit GitHub cannot be
-/// asked about is refused too.
+/// Matching author and committer fields alone are forgeable (ASDLC-CZBU).
+/// Refuse the commit if verification fails or GitHub cannot be reached.
 #[test]
 fn a_patch_refuses_a_carried_commit_that_forges_the_apps_identity_unverified() {
     for verified in [Some(false), None] {
@@ -2746,7 +2742,7 @@ fn a_patch_refuses_a_commit_not_on_the_default_branch() {
     let (repo, origin, merged) = production();
     repo.git(&["checkout", "-q", "-b", "elsewhere"]);
     repo.write("changelog/1.0.1.json", "[]\n");
-    let sha = commit_as(&repo, &app(), &app_email(), "chore(changelog): notes");
+    let sha = commit_as_app(&repo, &app_email(), "chore(changelog): notes");
     repo.git(&["push", "-q", "origin", "elsewhere"]);
     repo.git(&["checkout", "-q", "main"]);
     carry_refused(&repo, &origin, &merged, &sha, "is not on origin/main");
@@ -2771,7 +2767,7 @@ fn a_carried_commit_that_does_not_apply_refuses_the_patch() {
     // production nor #11 has.
     let (repo, origin, merged) = production();
     repo.write("src/big.rs", "pub fn big() { unimplemented!() }\n");
-    let sha = commit_as(&repo, &app(), &app_email(), "chore: touch big");
+    let sha = commit_as_app(&repo, &app_email(), "chore: touch big");
     repo.git(&["push", "-q", "origin", "main"]);
     carry_refused(&repo, &origin, &merged, &sha, "does not apply on the patch");
     assert_eq!(
