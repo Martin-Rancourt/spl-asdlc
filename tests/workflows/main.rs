@@ -11,6 +11,8 @@
 mod binary;
 mod examples;
 mod harness;
+#[cfg(target_os = "linux")]
+mod host_slot;
 mod lints;
 mod own;
 #[cfg(unix)]

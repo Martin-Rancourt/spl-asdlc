@@ -26,3 +26,7 @@ The method has one procedure (`docs/agents/process.md`, BR-ASDLC-027). A project
 In every configuration, `release.fix_assignee` names the tracker participant who fixes release problems: the bridge assigns them the urgent fix ticket of a red release CI and, with QA angles, that of each blocking finding. Left unset, those tickets are unassigned, taken by role. Likewise `automation.assignee` (and, optionally, `automation.workflow_assignee` for a PR that changes a workflow file) names who receives the tickets of the PRs an App of `review.ticketless_authors` opens, such as Dependabot's: left unset, they are unassigned too, and `doctor` warns.
 
 The optional steps are independent: a project may add them in either order, or neither. Adding one needs no migration: the bridge applies it from its next tick, tickets already Done stay Done, and release angles apply from the next candidate.
+
+## Self-hosted runners that share a machine
+
+Runners that share one machine can take turns on their heavy steps with the `host-slot` action: `host-slot.md`.
