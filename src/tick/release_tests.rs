@@ -79,8 +79,10 @@ fn cmp(status: CompareStatus, commits: &[&str], files: &[&str]) -> crate::github
         behind_by: 0,
         commits: commits
             .iter()
-            .map(|c| CommitSummary {
+            .enumerate()
+            .map(|(i, c)| CommitSummary {
                 sha: c.to_string(),
+                first_parent: i.checked_sub(1).map(|j| commits[j].to_string()),
                 subject: format!("feat: {c}"),
                 committed_at: None,
                 picked_from: None,
@@ -1888,6 +1890,68 @@ fn the_brief_lists_no_commit_as_outside_the_notes() {
     );
 }
 
+#[test]
+fn a_merge_back_keeps_the_earlier_squash_and_the_later_cut_in_order() {
+    let mut range = cmp(
+        CompareStatus::Ahead,
+        &["prior", "side", "squash", "import", "merge-back", "cut"],
+        &[],
+    )
+    .unwrap();
+    range.commits[2].first_parent = Some("prior".into());
+    range.commits[4].first_parent = Some("squash".into());
+    let line = super::release::first_parent_line(&range.commits);
+    assert_eq!(
+        line.iter().map(|c| c.sha.as_str()).collect::<Vec<_>>(),
+        ["prior", "squash", "merge-back", "cut"]
+    );
+}
+
+/// Only the import merge has a scripted PR. Even one lookup on the
+/// imported line fails the read. Exercise both compare and since_root.
+#[test]
+fn a_merge_importing_two_thousand_commits_costs_one_pull_lookup() {
+    for first in [false, true] {
+        let w = if first {
+            first_release(&[])
+        } else {
+            World::new()
+        };
+        {
+            let mut s = w.github.state.borrow_mut();
+            let range = if first {
+                s.histories.get_mut(&(repo(), "c1".into()))
+            } else {
+                s.compares
+                    .get_mut(&(repo(), "acme-v1.1.0".into(), "c1".into()))
+            }
+            .unwrap()
+            .as_mut()
+            .unwrap();
+            let mut merge = range.commits.pop().unwrap();
+            merge.first_parent = Some("outside".into());
+            range.commits = (0usize..2000)
+                .map(|i| CommitSummary {
+                    sha: format!("side-{i}"),
+                    first_parent: i.checked_sub(1).map(|j| format!("side-{j}")),
+                    subject: "feat: imported".into(),
+                    committed_at: None,
+                    picked_from: None,
+                })
+                .collect();
+            range.commits.push(merge);
+            range.ahead_by = range.commits.len() as u64;
+        }
+        let t = w.tick_ctx();
+        let shape =
+            crate::method::release::shape::Shape::of(&t.config.product.name, &t.config.release);
+        let (candidate, _) = crate::tick::release::newest(&t, &shape).unwrap().unwrap();
+        let items = crate::tick::release::embarked_items(&t, &shape, &candidate).unwrap();
+        assert_eq!(w.github.state.borrow().commit_pull_reads, ["m1"]);
+        assert_eq!(items.tickets, vec![("ABC-5".to_string(), vec![5])]);
+    }
+}
+
 /// The product's first release: no published release below the candidate,
 /// so its range is the whole history, read from the repository's root, and
 /// no tag was set by hand. `extra` commits follow PR #5's feature.
@@ -1914,8 +1978,10 @@ fn first_release(extra: &[(&str, &str)]) -> World {
                 behind_by: 0,
                 commits: commits
                     .iter()
-                    .map(|(sha, subject)| CommitSummary {
+                    .enumerate()
+                    .map(|(i, (sha, subject))| CommitSummary {
                         sha: sha.to_string(),
+                        first_parent: i.checked_sub(1).map(|j| commits[j].0.to_string()),
                         subject: subject.to_string(),
                         committed_at: Timestamp::parse("2026-10-05T10:00:00Z"),
                         picked_from: None,

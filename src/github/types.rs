@@ -256,6 +256,8 @@ impl Commit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitSummary {
     pub sha: String,
+    /// The first parent, even when outside the comparison. Only a root has none.
+    pub first_parent: Option<String>,
     pub subject: String,
     /// The commit `git cherry-pick -x` copied, from the last
     /// `(cherry picked from commit <sha>)` line of the message: a patch's
