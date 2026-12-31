@@ -1569,8 +1569,27 @@ pub fn release_range(
     }
 }
 
+/// Both ranges are oldest first, ending at the candidate. Follow only
+/// first parents within the range, preserving the order of the brief.
+/// Keep the full range for copied_pull's check against in-range sources.
+pub(super) fn first_parent_line(
+    commits: &[crate::github::CommitSummary],
+) -> Vec<&crate::github::CommitSummary> {
+    let mut line = Vec::new();
+    let mut next = commits.last().map(|c| c.sha.as_str());
+    for commit in commits.iter().rev() {
+        if next == Some(commit.sha.as_str()) {
+            line.push(commit);
+            next = commit.first_parent.as_deref();
+        }
+    }
+    line.reverse();
+    line
+}
+
 pub fn embarked_items(t: &Tick, shape: &Shape, c: &Candidate) -> Result<Embarked, String> {
     let commits = release_range(t, shape, c)?.1.commits;
+    let line = first_parent_line(&commits);
     let team = t.tracker.team_key().map_err(|e| e.to_string())?;
     let mut keys = t.config.tracker.team_keys.clone();
     if keys.is_empty() {
@@ -1581,7 +1600,7 @@ pub fn embarked_items(t: &Tick, shape: &Shape, c: &Candidate) -> Result<Embarked
     // commits only: anywhere else it is text a PR's author wrote, which
     // never redirects a commit to another PR (ASDLC-SK34).
     let patch =
-        commits.iter().any(|k| k.picked_from.is_some()) && cycle_patches(t, shape, c)?.is_some();
+        line.iter().any(|k| k.picked_from.is_some()) && cycle_patches(t, shape, c)?.is_some();
     let default_branch = if patch {
         Some(
             t.github
@@ -1591,7 +1610,7 @@ pub fn embarked_items(t: &Tick, shape: &Shape, c: &Candidate) -> Result<Embarked
     } else {
         None
     };
-    for commit in &commits {
+    for commit in line {
         // A patch's commit is a cherry-pick of a PR merged on the default
         // branch: the PR is found through the commit it copied (ASDLC-MG26).
         let copied = match (commit.picked_from.as_deref(), default_branch.as_deref()) {

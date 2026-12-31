@@ -428,7 +428,7 @@ fn a_comparison_reads_every_commit_and_marks_a_cut_file_list() {
         200,
         r#"{"status":"ahead","ahead_by":2,"behind_by":0,"total_commits":2,
             "base_commit":{"sha":"r0","commit":{"committer":{"date":"2026-10-11T13:46:10Z"}}},
-            "commits":[{"sha":"a1","commit":{"message":"feat: one\n\nbody",
+            "commits":[{"sha":"a1","parents":[{"sha":"r0"}],"commit":{"message":"feat: one\n\nbody",
                 "committer":{"date":"2026-10-11T12:19:55Z"}}}],
             "files":[{"filename":"src/x.rs"}]}"#,
     );
@@ -436,7 +436,7 @@ fn a_comparison_reads_every_commit_and_marks_a_cut_file_list() {
         "GET",
         &url(&format!("{path}&page=2")),
         200,
-        r#"{"status":"ahead","total_commits":2,"commits":[{"sha":"b2","commit":{"message":"fix: two"}}],"files":[]}"#,
+        r#"{"status":"ahead","total_commits":2,"commits":[{"sha":"b2","parents":[{"sha":"a1"},{"sha":"side"}],"commit":{"message":"fix: two"}}],"files":[]}"#,
     );
     let c = gh
         .compare(&repo(), "acme-v1.0.0", "acme-v1.1.0-rc.1")
@@ -449,6 +449,7 @@ fn a_comparison_reads_every_commit_and_marks_a_cut_file_list() {
             .collect::<Vec<_>>(),
         vec!["feat: one", "fix: two"]
     );
+    assert_eq!(c.commits[1].first_parent.as_deref(), Some("a1"));
     assert_eq!(c.files, vec!["src/x.rs"]);
     // The committer dates; one GitHub did not give
     // is unknown, never a guess.
@@ -474,7 +475,7 @@ fn a_comparison_reads_every_commit_and_marks_a_cut_file_list() {
             &url(path),
             200,
             &format!(
-                r#"{{"status":"ahead","total_commits":1,"commits":[{{"sha":"a1","commit":{{"message":"feat: one"}}}}],"files":[{}]}}"#,
+                r#"{{"status":"ahead","total_commits":1,"commits":[{{"sha":"a1","parents":[],"commit":{{"message":"feat: one"}}}}],"files":[{}]}}"#,
                 files.join(",")
             ),
         );
@@ -519,10 +520,21 @@ fn a_comparison_status_is_read_past_300_files() {
 }
 
 #[test]
+fn a_missing_first_parent_is_not_a_root() {
+    for commit in [
+        r#"{"sha":"m"}"#,
+        r#"{"sha":"m","parents":[{},{"sha":"side"}]}"#,
+    ] {
+        let value: Value = serde_json::from_str(commit).unwrap();
+        assert!(commit_summary("range", &value).is_err());
+    }
+}
+
+#[test]
 fn a_comparison_github_lists_partially_is_unreadable() {
     let (gh, t) = client();
     let path = "/repos/example-org/acme/compare/a...b?per_page=100";
-    t.on("GET", &url(path), 200, r#"{"status":"ahead","total_commits":5,"commits":[{"sha":"a","commit":{"message":"x"}}],"files":[]}"#);
+    t.on("GET", &url(path), 200, r#"{"status":"ahead","total_commits":5,"commits":[{"sha":"a","parents":[],"commit":{"message":"x"}}],"files":[]}"#);
     t.on(
         "GET",
         &url(&format!("{path}&page=2")),
@@ -541,8 +553,8 @@ fn the_history_from_the_root_reads_every_commit_and_every_path_or_refuses() {
         "GET",
         &url(commits),
         200,
-        r#"[{"sha":"c2","commit":{"message":"feat: two\n\nbody","committer":{"date":"2026-10-12T10:00:00Z"}}},
-            {"sha":"c1","commit":{"message":"initial"}}]"#,
+        r#"[{"sha":"c2","parents":[{"sha":"c1"}],"commit":{"message":"feat: two\n\nbody","committer":{"date":"2026-10-12T10:00:00Z"}}},
+            {"sha":"c1","parents":[],"commit":{"message":"initial"}}]"#,
     );
     t.on(
         "GET",
@@ -557,6 +569,8 @@ fn the_history_from_the_root_reads_every_commit_and_every_path_or_refuses() {
         c.commits.iter().map(|c| c.sha.as_str()).collect::<Vec<_>>(),
         vec!["c1", "c2"]
     );
+    assert_eq!(c.commits[1].first_parent.as_deref(), Some("c1"));
+    assert_eq!(c.commits[0].first_parent, None);
     assert_eq!(c.commits[1].subject, "feat: two");
     assert_eq!(
         c.commits[1].committed_at,
@@ -576,7 +590,7 @@ fn the_history_from_the_root_reads_every_commit_and_every_path_or_refuses() {
             "GET",
             &url(commits),
             200,
-            r#"[{"sha":"c2","commit":{"message":"x"}}]"#,
+            r#"[{"sha":"c2","parents":[{"sha":"c1"}],"commit":{"message":"x"}}]"#,
         );
         t.on("GET", &url(tree), 200, answer);
         assert!(gh.since_root(&repo(), "c2").is_err(), "{answer}");

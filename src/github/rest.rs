@@ -549,6 +549,27 @@ fn time_of(v: &Value, key: &str) -> Option<Timestamp> {
         .and_then(Timestamp::parse)
 }
 
+fn commit_summary(what: &str, c: &Value) -> Read<CommitSummary> {
+    let sha =
+        opt_str(c, "sha").ok_or_else(|| ReadError::unreadable(what, "a commit without its sha"))?;
+    let first_parent = match c["parents"].as_array().map(Vec::as_slice) {
+        Some([]) => None,
+        Some([parent, ..]) => Some(
+            opt_str(parent, "sha")
+                .ok_or_else(|| ReadError::unreadable(what, "a parent without its sha"))?,
+        ),
+        None => return Err(ReadError::unreadable(what, "a commit without its parents")),
+    };
+    let message = str_of(&c["commit"], "message");
+    Ok(CommitSummary {
+        sha,
+        first_parent,
+        subject: message.lines().next().unwrap_or_default().to_string(),
+        committed_at: time_of(&c["commit"]["committer"], "date"),
+        picked_from: picked_from(&message),
+    })
+}
+
 /// The `status` of a compare answer.
 fn compare_status_of(what: &str, v: &Value) -> Read<CompareStatus> {
     match v["status"].as_str() {
@@ -1032,34 +1053,27 @@ impl GitHub for RestGitHub {
         let total = first["total_commits"]
             .as_u64()
             .ok_or_else(|| ReadError::unreadable(&what, "no commit count in the answer"))?;
-        let summary = |c: &Value| CommitSummary {
-            sha: str_of(c, "sha"),
-            subject: str_of(&c["commit"], "message")
-                .lines()
-                .next()
-                .unwrap_or("")
-                .to_string(),
-            committed_at: time_of(&c["commit"]["committer"], "date"),
-            picked_from: picked_from(&str_of(&c["commit"], "message")),
+        let mut commits = Vec::new();
+        let append_page = |commits: &mut Vec<CommitSummary>, page: &Value| -> Read<()> {
+            if let Some(list) = page["commits"].as_array() {
+                for commit in list {
+                    commits.push(commit_summary(&what, commit)?);
+                }
+            }
+            Ok(())
         };
-        let mut commits: Vec<CommitSummary> = first["commits"]
-            .as_array()
-            .map(|a| a.iter().map(summary).collect())
-            .unwrap_or_default();
+        append_page(&mut commits, &first)?;
         let mut page = 2;
         while (commits.len() as u64) < total {
             let (v, _) = self.get_json(repo, &what, &format!("{path}&page={page}"))?;
-            let more: Vec<CommitSummary> = v["commits"]
-                .as_array()
-                .map(|a| a.iter().map(summary).collect())
-                .unwrap_or_default();
-            if more.is_empty() {
+            let before = commits.len();
+            append_page(&mut commits, &v)?;
+            if commits.len() == before {
                 return Err(ReadError::unreadable(
                     &what,
                     format!("GitHub listed {} of {total} commits", commits.len()),
                 ));
             }
-            commits.extend(more);
             page += 1;
         }
         let files: Vec<String> = first["files"]
@@ -1111,20 +1125,7 @@ impl GitHub for RestGitHub {
         )?;
         let mut commits = listed
             .iter()
-            .map(|c| {
-                let sha = opt_str(c, "sha")
-                    .ok_or_else(|| ReadError::unreadable(&what, "a commit without its sha"))?;
-                Ok(CommitSummary {
-                    sha,
-                    subject: str_of(&c["commit"], "message")
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_string(),
-                    committed_at: time_of(&c["commit"]["committer"], "date"),
-                    picked_from: picked_from(&str_of(&c["commit"], "message")),
-                })
-            })
+            .map(|c| commit_summary(&what, c))
             .collect::<Read<Vec<CommitSummary>>>()?;
         commits.reverse();
         // Every path at `head`: the tree, whole or refused.

@@ -66,6 +66,7 @@ pub struct FakeState {
     /// pass reads it, so a budget never depends on the runner's speed.
     pub elapsed: std::time::Duration,
     pub pull_files: HashMap<(RepoSlug, u64), Read<Vec<String>>>,
+    pub commit_pull_reads: Vec<String>,
     pub commit_pulls: HashMap<(RepoSlug, String), Read<Vec<CommitPull>>>,
     pub required_checks: HashMap<(RepoSlug, String), Read<RequiredChecks>>,
     pub rulesets: BTreeMap<RepoSlug, Read<Vec<Ruleset>>>,
@@ -605,12 +606,9 @@ impl GitHub for FakeGitHub {
     }
 
     fn commit_pulls(&self, repo: &RepoSlug, sha: &str) -> Read<Vec<CommitPull>> {
-        match self
-            .state
-            .borrow()
-            .commit_pulls
-            .get(&(repo.clone(), sha.to_string()))
-        {
+        let mut state = self.state.borrow_mut();
+        state.commit_pull_reads.push(sha.to_string());
+        match state.commit_pulls.get(&(repo.clone(), sha.to_string())) {
             Some(p) => p.clone(),
             None => not_scripted(format!("PRs of commit {sha}")),
         }
@@ -1063,6 +1061,7 @@ impl GitHub for FakeGitHub {
             behind_by: 0,
             commits: vec![CommitSummary {
                 sha: sha.clone(),
+                first_parent: Some(parent.to_string()),
                 subject: message.lines().next().unwrap_or_default().to_string(),
                 picked_from: None,
                 committed_at: None,

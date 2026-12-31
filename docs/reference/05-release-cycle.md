@@ -57,6 +57,8 @@ GitHub lists at most 300 files of a comparison. A range whose list GitHub cut is
 
 A candidate's range is Git's: the commits of the candidate that the highest published release below its version does not contain. The version and the notes `release prepare` writes (§1), the release class the cut computes, the gate's evidence pack, the embarked tickets, the brief and the closure (§11) all read this one range.
 
+Within that range the bridge finds tickets by following the candidate's first parents, stopping when it leaves the range. A merge brings its own PR's tickets, even when its second parent imports an entire repository. The bridge lists the full range but skips PR lookups for commits reachable only through secondary parents. A patch still checks the source of each cherry-pick against the full range (§15).
+
 **A product's first release needs no base tagged by hand.** With no published release below the candidate, the range is the candidate's whole history, measured from the repository's root, and each step says so:
 
 - the cut computes the class on every file of the history and records the base `root` in the tag (`Release-Class-Base: root`), so a first release whose history holds a reviewed path is `sensible` (the reviewed paths are the union of the `paths` of `[[review.angles]]` in the configuration at the candidate: with none, no path is reviewed apart and the class is `routine`; a configuration whose angles' paths cannot be read makes it `sensible`);
