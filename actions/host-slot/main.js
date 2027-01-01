@@ -20,20 +20,21 @@ const POLL_MS = 250;
  * fs.protected_regular = 2, that is refused on another account's file.
  */
 function openLock(file) {
-  const { O_RDONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
-  const nofollow = O_NOFOLLOW || 0;
+  const { O_RDONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  // A FIFO would wait for a writer before fstat could reject it.
+  const flags = O_RDONLY | (O_NOFOLLOW || 0) | O_NONBLOCK;
   let fd;
   try {
-    fd = fs.openSync(file, O_RDONLY | nofollow);
+    fd = fs.openSync(file, flags);
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
     try {
-      fd = fs.openSync(file, O_RDONLY | O_CREAT | O_EXCL | nofollow, 0o644);
+      fd = fs.openSync(file, flags | O_CREAT | O_EXCL, 0o644);
       // The umask may have taken read bits away; every account needs them.
       fs.fchmodSync(fd, 0o644);
     } catch (e2) {
       if (e2.code !== 'EEXIST') throw e2;
-      fd = fs.openSync(file, O_RDONLY | nofollow);
+      fd = fs.openSync(file, flags);
     }
   }
   if (!fs.fstatSync(fd).isFile()) {
