@@ -195,8 +195,11 @@ jobs:
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
           echo "target=$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[2], sys.argv[1]))' "$GITHUB_WORKSPACE" "$RUNNER_TEMP/target")" >> "$GITHUB_OUTPUT"
+      # The whole history, tags included: the examples' action refs are
+      # resolved against this repository's release tags (ASDLC-C8M2).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -209,6 +212,10 @@ jobs:
           cache-bin: "false"
           workspaces: ". -> ${{ steps.scratch.outputs.target }}"
       - run: cargo test --locked
+      # Ignored everywhere else, which a shallow clone would fail: it needs
+      # the tags this job fetched.
+      - name: The examples' action refs
+        run: cargo test --locked --test setup_files -- --ignored --exact every_action_ref_in_the_examples_resolves_to_a_ref_that_contains_that_action
 
   # The dependency audit (ASDLC-47B8): every crate of Cargo.lock against the
   # RustSec advisory database, which the tool fetches at each run, so an

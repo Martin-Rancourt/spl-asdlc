@@ -296,6 +296,13 @@ fn caller(
     match name {
         "pr.yml" => {
             edit(&mut text, "@v1\n", &format!("@{line}\n"));
+            // The example pins host-slot at the first release that has it
+            // (the major tag predates it): the project's at its line too.
+            edit(
+                &mut text,
+                "/actions/host-slot@v2.8.0\n",
+                &format!("/actions/host-slot@{line}\n"),
+            );
             edit(
                 &mut text,
                 "guard-commands: '[{\"name\": \"lint\", \"run\": \"make lint\"}]'",

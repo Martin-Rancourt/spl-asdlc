@@ -57,16 +57,19 @@ pub(crate) fn jobs(doc: &Yaml) -> Vec<(String, Yaml)> {
         .collect()
 }
 
-/// `<owner>/spl-asdlc/<path>@v1` -> `<path>`, refusing any other shape.
+/// `<owner>/spl-asdlc/<path>@<ref>` -> `<path>`, refusing any other shape:
+/// a reusable workflow at `v1`, an action at `v1` or at an exact release (the
+/// first that has it when `v1` predates it: tests/setup_files.rs checks the
+/// ref carries the action, ASDLC-C8M2).
 fn local(uses: &str, what: &str) -> String {
     let shape = Regex::new(
-        r"^<owner>/spl-asdlc/(\.github/workflows/asdlc-[a-z-]+\.yml|actions/[a-z-]+)@v1$",
+        r"^<owner>/spl-asdlc/(?:(\.github/workflows/asdlc-[a-z-]+\.yml)@v1|(actions/[a-z-]+)@v(?:1|[0-9]+\.[0-9]+\.[0-9]+))$",
     )
     .unwrap();
-    let caps = shape
-        .captures(uses)
-        .unwrap_or_else(|| panic!("{what}: `{uses}` is not <owner>/spl-asdlc/<file>@v1"));
-    caps[1].to_string()
+    let caps = shape.captures(uses).unwrap_or_else(|| {
+        panic!("{what}: `{uses}` is not <owner>/spl-asdlc/<file>@v1 (or an action at vX.Y.Z)")
+    });
+    caps.get(1).or(caps.get(2)).unwrap().as_str().to_string()
 }
 
 /// The inputs a called unit declares: name -> required.
