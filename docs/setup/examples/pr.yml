@@ -66,7 +66,8 @@ jobs:
   # its machine with others, host-slot first waits for the machine's slot (a
   # no-op on GitHub's runners, docs/setup/host-slot.md): the wait counts in
   # the job's timeout (its wait-minutes, 90, plus the work), never in the
-  # suite's own.
+  # suite's own. host-slot is pinned at a full release that carries it,
+  # v2.8.0 the first: the major tag v1 predates it, and a major tag moves.
   test:
     needs: guards
     if: github.event.pull_request.draft == false && needs.guards.outputs.code == 'true'
@@ -79,7 +80,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: <owner>/spl-asdlc/actions/host-slot@v1
+      - uses: <owner>/spl-asdlc/actions/host-slot@v2.8.0
       - name: Test
         timeout-minutes: 30
         run: make test

@@ -391,3 +391,83 @@ fn the_default_changelog_sections_are_the_allowed_title_types() {
     allowed_sorted.sort();
     assert_eq!(sections, allowed_sorted);
 }
+
+// ---- the examples' action references ----
+
+/// Every `spl-asdlc/actions/<name>@<ref>` in the files under `dir`, with the
+/// file it is in.
+fn action_refs_under(dir: &str) -> Vec<(String, String, String)> {
+    let mut files = Vec::new();
+    texts_under(&root().join(dir), &mut files);
+    files.sort();
+    let mut found = Vec::new();
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        let rel = f.strip_prefix(root()).unwrap().display().to_string();
+        let needle = "spl-asdlc/actions/";
+        let mut rest = text.as_str();
+        while let Some(i) = rest.find(needle) {
+            rest = &rest[i + needle.len()..];
+            let end = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`'))
+                .unwrap_or(rest.len());
+            let (name, git_ref) = rest[..end]
+                .split_once('@')
+                .unwrap_or_else(|| panic!("{rel}: an action with no ref: {}", &rest[..end]));
+            found.push((rel.clone(), name.to_string(), git_ref.to_string()));
+        }
+    }
+    found
+}
+
+fn git_has(object: &str) -> bool {
+    Command::new("git")
+        .args(["cat-file", "-e", object])
+        .current_dir(root())
+        .output()
+        .expect("git runs")
+        .status
+        .success()
+}
+
+/// An example names an action at a ref a project can resolve: a ref of this
+/// repository that carries that action (ASDLC-C8M2). It reads the release
+/// tags, which a shallow clone lacks, so it runs on purpose: pr.yml's test
+/// job fetches the whole history and runs it with `--ignored`, where a
+/// missing ref is a failure, never a pass.
+#[test]
+#[ignore = "needs this repository's release tags: pr.yml's test job runs it"]
+fn every_action_ref_in_the_examples_resolves_to_a_ref_that_contains_that_action() {
+    let refs = action_refs_under("docs/setup/examples");
+    assert!(
+        refs.iter().any(|(_, name, _)| name == "host-slot"),
+        "the examples name host-slot: {refs:?}"
+    );
+    let mut wrong = Vec::new();
+    for (file, name, git_ref) in &refs {
+        if !git_has(&format!("{git_ref}^{{commit}}")) {
+            wrong.push(format!(
+                "{file}: {name}@{git_ref}: no such ref in this clone (git fetch --tags?)"
+            ));
+        } else if !git_has(&format!("{git_ref}:actions/{name}/action.yml")) {
+            wrong.push(format!(
+                "{file}: {name}@{git_ref}: that ref has no actions/{name}/action.yml"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The test above is ignored by default: pr.yml runs it by its exact name, so
+/// a rename that forgot the workflow would run nothing and pass.
+#[test]
+fn pr_yml_runs_the_examples_action_refs_test_by_its_name() {
+    let pr = read(".github/workflows/pr.yml");
+    assert!(
+        pr.contains(
+            "--ignored --exact every_action_ref_in_the_examples_resolves_to_a_ref_that_contains_that_action"
+        ),
+        "pr.yml's test job runs the ignored test by its name"
+    );
+    assert!(pr.contains("fetch-depth: 0"), "with the tags it needs");
+}
