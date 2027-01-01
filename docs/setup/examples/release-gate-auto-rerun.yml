@@ -22,4 +22,4 @@ jobs:
     permissions:
       contents: read
       actions: write
-    uses: <owner>/spl-asdlc/.github/workflows/asdlc-release-gate-auto-rerun.yml@v1
+    uses: <owner>/spl-asdlc/.github/workflows/asdlc-release-gate-auto-rerun.yml@v<X.Y.Z>

@@ -53,7 +53,7 @@ jobs:
     permissions:
       contents: read
       statuses: write
-    uses: <owner>/spl-asdlc/.github/workflows/asdlc-release-gate.yml@v1
+    uses: <owner>/spl-asdlc/.github/workflows/asdlc-release-gate.yml@v<X.Y.Z>
     with:
       candidate-tag: acme-v{version}-rc.{rc}
       release-tag: acme-v{version}

@@ -271,7 +271,7 @@ fn edit(text: &mut String, from: &str, to: &str) {
 }
 
 /// An example caller made the project's: the method's repository and the
-/// minor line, the product's tag patterns, the test command, and the
+/// release, the product's tag patterns, the test command, and the
 /// layers chosen.
 fn caller(
     name: &str,
@@ -292,10 +292,10 @@ fn caller(
         "{head}\n\n# Set up by spl-asdlc {VERSION} from docs/setup/examples/{name}, pinned at {line}.\n\n{body}"
     );
     edit(&mut text, "<owner>/spl-asdlc", method);
-    edit(&mut text, ".yml@v1\n", &format!(".yml@{line}\n"));
+    edit(&mut text, ".yml@v<X.Y.Z>\n", &format!(".yml@{line}\n"));
     match name {
         "pr.yml" => {
-            edit(&mut text, "@v1\n", &format!("@{line}\n"));
+            edit(&mut text, "@v<X.Y.Z>\n", &format!("@{line}\n"));
             edit(
                 &mut text,
                 "guard-commands: '[{\"name\": \"lint\", \"run\": \"make lint\"}]'",
