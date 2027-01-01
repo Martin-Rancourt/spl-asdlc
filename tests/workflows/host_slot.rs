@@ -354,6 +354,58 @@ fn a_lock_file_this_account_cannot_write_is_still_a_slot() {
 }
 
 #[test]
+fn fifo_and_socket_locks_fail_open_with_a_warning_before_the_deadline() {
+    let m = Machine::new("slot-special");
+    let locks = m.locks();
+    let fifo = format!("{locks}/spl-asdlc-pipe.0.lock");
+    assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
+
+    // Keep the socket address short even under a long runner temp path.
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixListener;
+    let dir = std::fs::File::open(&locks).unwrap();
+    let _socket = UnixListener::bind(format!(
+        "/proc/self/fd/{}/spl-asdlc-sock.0.lock",
+        dir.as_raw_fd()
+    ))
+    .unwrap();
+
+    for name in ["pipe", "sock"] {
+        let job = m.job(name);
+        let inputs = [
+            ("name", name),
+            ("lock-dir", &locks),
+            ("wait-minutes", "0.1"),
+        ];
+        // A blocking open happens before the action starts its own six-second timer.
+        let mut child = job
+            .command("main.js", "self-hosted", &inputs)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("host-slot blocked on {name}");
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let r = finish(child.wait_with_output().unwrap());
+        assert_eq!(r.code, 0, "{}", r.log);
+        assert!(
+            r.log
+                .contains("::warning title=host-slot::No lock file of this name can be opened"),
+            "{}",
+            r.log
+        );
+        assert_eq!(job.file("state"), "");
+    }
+}
+
+#[test]
 fn a_lock_that_cannot_be_used_fails_open_with_a_warning() {
     let m = Machine::new("slot-broken");
     let locks = m.locks();
