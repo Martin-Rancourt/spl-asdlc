@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.8.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.7.0...v2.8.0) (2027-01-01)
+
+- Self-hosted CI runners sharing one machine now take turns on heavy build and test steps with the new `host-slot` action, so concurrent jobs stop timing out when the disk is busy.
+- Patch releases can carry their release-notes commit again when GitHub has verified it as the bot's own.
+- Release briefs and closures no longer spend one GitHub API call per commit brought in by a history import, so large merges don't stall the release cycle.
+
+- Les runners CI self-hosted qui partagent une machine passent maintenant à tour de rôle sur les étapes lourdes de build et de tests grâce à la nouvelle action `host-slot`, évitant les timeouts quand le disque est occupé.
+- Les releases patch peuvent de nouveau emporter leur commit de notes de version lorsque GitHub l'a vérifié comme venant du bot.
+- Les briefs et clôtures de release ne consomment plus un appel GitHub par commit importé lors d'une fusion d'historique, évitant que les gros imports bloquent le cycle de release.
+
 ## [2.7.0](https://github.com/Martin-Rancourt/spl-asdlc/compare/v2.6.0...v2.7.0) (2026-12-26)
 
 ## v2.7.0-rc.1
